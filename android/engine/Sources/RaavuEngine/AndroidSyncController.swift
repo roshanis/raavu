@@ -780,7 +780,8 @@ public final class AndroidSyncController: @unchecked Sendable {
     public func readTrendsHistorySync(
         now: Date,
         timeZone: TimeZone,
-        batterySince: WallMinute?
+        batterySince: WallMinute?,
+        ownSleepNeed: Int? = nil
     ) throws -> TrendsHistoryData {
         openStoreIfNeeded()
         let (store, problem): (AndroidRingStore?, SyncProblem?) = lock.withLock {
@@ -802,7 +803,8 @@ public final class AndroidSyncController: @unchecked Sendable {
                 let data = try await store.readTrendsData(
                     now: now,
                     timeZone: timeZone,
-                    batterySince: batterySince
+                    batterySince: batterySince,
+                    ownSleepNeed: ownSleepNeed
                 )
                 box.result = .success(data)
             } catch {
@@ -816,6 +818,96 @@ public final class AndroidSyncController: @unchecked Sendable {
         case .failure(let err): throw err
         case nil: throw AndroidRingStore.StoreError.cannotOpen
         }
+    }
+
+    // MARK: - Part 4a Setup, Settings & Sleep Times Hooks
+
+    public func clearSearchListForSetup() {
+        let snap: SyncStatusSnapshot = lock.withLock {
+            searchTracker.leave()
+            candidates = []
+            searched = false
+            choiceMessage = nil
+            confirming = nil
+            return buildSnapshotLocked()
+        }
+        notify(snap)
+    }
+
+    public func keepSavedRingForSetup() {
+        let snap: SyncStatusSnapshot? = lock.withLock {
+            guard stateStore.state.pinnedRing != nil, !isFinding else { return nil }
+            searchTracker.leave()
+            candidates = []
+            searched = false
+            choiceMessage = nil
+            confirming = nil
+            return buildSnapshotLocked()
+        }
+        if let snap { notify(snap) }
+    }
+
+    public func setWakeMinuteFromSettings(_ wakeMinute: Int) {
+        let clamped = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
+        let snap: SyncStatusSnapshot? = lock.withLock {
+            guard stateStore.state.wakeMinute != clamped else { return nil }
+            _ = try? stateStore.update { $0.wakeMinute = clamped }
+            return buildSnapshotLocked()
+        }
+        if let snap { notify(snap) }
+    }
+
+    public func setOwnSleepNeedFromSettings(_ minutes: Int?) {
+        let store = lock.withLock { ringStore }
+        guard let store else { return }
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await store.setOwnSleepNeed(minutes)
+            sem.signal()
+        }
+        sem.wait()
+    }
+
+    public func sleepTimeChoicesSync(dayISO: String) -> SleepTimeChoices? {
+        openStoreIfNeeded()
+        let store = lock.withLock { ringStore }
+        guard let store else { return nil }
+        final class Box: @unchecked Sendable { var value: SleepTimeChoices? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            box.value = try? await store.sleepTimeChoices(dayISO)
+            sem.signal()
+        }
+        sem.wait()
+        return box.value
+    }
+
+    public func correctSleepSync(dayISO: String, to correction: SleepCorrection?) -> Bool {
+        openStoreIfNeeded()
+        let store = lock.withLock { ringStore }
+        guard let store else { return false }
+        final class Box: @unchecked Sendable { var ok = false }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            do {
+                try await store.correctSleep(dayISO, to: correction)
+                box.ok = true
+            } catch {
+                box.ok = false
+            }
+            sem.signal()
+        }
+        sem.wait()
+        if box.ok {
+            let snap = lock.withLock { () -> SyncStatusSnapshot in
+                dataGeneration += 1
+                return buildSnapshotLocked()
+            }
+            notify(snap)
+        }
+        return box.ok
     }
 
     /// Synchronously reads Today data from the live WAL-enabled `AndroidRingStore` actor

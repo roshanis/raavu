@@ -1,0 +1,576 @@
+package local.example.raavu.engine
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Immutable Kotlin models and JSON parser for Settings, Setup, Example Morning, Android Feature
+ * Tour, Privacy Cover, and Sleep Times Correction payloads returned by the Swift engine
+ * (`AndroidSetupAndSettings.swift`). Kotlin formats nothing that Swift already formats.
+ */
+data class SettingsOption(
+    val value: String,
+    val label: String
+)
+
+data class SettingsMorningsSection(
+    val title: String,
+    val wakeTitle: String,
+    val wakeMinute: Int,
+    val wakeValueLabel: String,
+    val wakeNote: String,
+    val wakeChoices: List<SettingsOption>,
+    val sleepNeedTitle: String,
+    val sleepNeedMinutes: Int?,
+    val sleepNeedValueLabel: String,
+    val sleepNeedFooter: String,
+    val sleepNeedChoices: List<SettingsOption>
+)
+
+data class SettingsDisplaySection(
+    val title: String,
+    val unitsTitle: String,
+    val effectiveUnits: String,
+    val unitsChoices: List<SettingsOption>,
+    val lookTitle: String,
+    val effectiveLook: String,
+    val lookNote: String,
+    val lookChoices: List<SettingsOption>,
+    val compactTitle: String,
+    val compactDashboard: Boolean,
+    val foldCardsTitle: String,
+    val foldCards: Boolean,
+    val sameOrderTitle: String,
+    val sameOrderNote: String,
+    val sameOrderAllDay: Boolean,
+    val hideStressTitle: String,
+    val hideStress: Boolean,
+    val hideCaloriesTitle: String,
+    val hideCalories: Boolean,
+    val privacyModeTitle: String,
+    val privacyModeNote: String,
+    val privacyMode: Boolean,
+    val footer: String
+)
+
+data class SettingsAboutSection(
+    val title: String,
+    val versionLabel: String,
+    val versionText: String,
+    val whatRaavuCanDoLabel: String,
+    val paragraphs: List<String>
+)
+
+data class SetupNextLine(
+    val title: String,
+    val detail: String
+)
+
+data class SetupStateInfo(
+    val isShown: Boolean,
+    val step: String?,
+    val phase: String,
+    val title: String,
+    val promise: String,
+    val notMedical: String,
+    val question: String,
+    val supported: String,
+    val yesLabel: String,
+    val noLabel: String,
+    val backLabel: String,
+    val laterLabel: String,
+    val chooseAnotherLabel: String,
+    val chooseAnotherTitle: String,
+    val chooseAnotherNote: String,
+    val keepSavedLabel: String,
+    val pairedFirstNote: String,
+    val steps: List<String>,
+    val beforeTheSearch: String,
+    val changesTitle: String,
+    val changes: List<String>,
+    val exactChangesLabel: String,
+    val exactChangesLines: List<String>,
+    val onlyYours: String,
+    val keepClose: String,
+    val searchButtonLabel: String?,
+    val allowBluetoothTitle: String,
+    val allowBluetoothHow: String,
+    val openSettingsLabel: String,
+    val bluetoothRefused: Boolean,
+    val ringSavedLabel: String,
+    val firstSyncRunning: Boolean,
+    val firstSyncDone: Boolean,
+    val firstSyncOffersSync: Boolean,
+    val firstSyncReadInWhole: Boolean,
+    val firstSyncUnfinishedLine: String,
+    val firstSyncDetailsLabel: String,
+    val firstSyncResultLines: List<String>,
+    val firstSyncRunningNote: String,
+    val firstSyncProblemText: String?,
+    val firstSyncNeedsSettingsButton: Boolean,
+    val nextLines: List<SetupNextLine>,
+    val goOnLabel: String,
+    val syncAgainLabel: String,
+    val doneLabel: String,
+    val openWithoutRingLabel: String,
+    val haveRingLabel: String
+)
+
+data class ExampleMorningRow(
+    val name: String,
+    val value: String,
+    val usual: String
+)
+
+data class ExampleMorningInfo(
+    val title: String,
+    val label: String,
+    val openLabel: String,
+    val readiness: Int,
+    val readinessBand: String,
+    val sleep: Int,
+    val sleepBand: String,
+    val activity: Int,
+    val activityBand: String,
+    val comparedWithYou: String,
+    val note: String,
+    val nightTitle: String,
+    val night: List<ExampleMorningRow>,
+    val usual: String
+)
+
+data class FeatureItem(
+    val id: String,
+    val title: String,
+    val line: String,
+    val place: String,
+    val symbol: String
+)
+
+data class FeatureTourPage(
+    val title: String,
+    val features: List<FeatureItem>
+)
+
+data class FeatureTourInfo(
+    val title: String,
+    val staysIn: String,
+    val nextLabel: String,
+    val skipLabel: String,
+    val newsTitle: String,
+    val seeAllLabel: String,
+    val currentPage: Int,
+    val positionLabel: String,
+    val pages: List<FeatureTourPage>,
+    val unseenFeatures: List<FeatureItem>
+)
+
+data class PrivacyCoverInfo(
+    val title: String = "Readings hidden",
+    val detail: String = "Privacy mode is on. Turn it off in Ring tab > Settings > Display to see your readings.",
+    val symbol: String = "eye.slash"
+)
+
+data class SettingsSnapshot(
+    val settingsTitle: String,
+    val settingsProblemCode: String?,
+    val settingsProblemMessage: String?,
+    val canSaveSettings: Boolean,
+    val privacyMode: Boolean,
+    val compactDashboard: Boolean,
+    val foldCards: Boolean,
+    val sameOrderAllDay: Boolean,
+    val hideStress: Boolean,
+    val hideCalories: Boolean,
+    val effectiveUnits: String,
+    val effectiveLook: String,
+    val wakeMinute: Int,
+    val ownSleepNeedMinutes: Int?,
+    val tourSeen: Boolean,
+    val mornings: SettingsMorningsSection,
+    val display: SettingsDisplaySection,
+    val about: SettingsAboutSection,
+    val setup: SetupStateInfo,
+    val exampleMorning: ExampleMorningInfo,
+    val tour: FeatureTourInfo,
+    val privacyCover: PrivacyCoverInfo
+)
+
+data class SleepTimeOption(
+    val iso: String,
+    val label: String
+)
+
+data class SleepTimeChoicesInfo(
+    val dayIso: String,
+    val available: Boolean,
+    val sheetTitle: String,
+    val fellAsleepLabel: String,
+    val wokeUpLabel: String,
+    val useRingsLabel: String,
+    val notNowMessage: String,
+    val notSavedMessage: String,
+    val nothingToChooseMessage: String,
+    val tooShortMessage: String,
+    val shortNightMessage: String,
+    val defaultFooterMessage: String,
+    val earlierLost: Boolean,
+    val earlierLostMessage: String,
+    val corrected: Boolean,
+    val currentStartIso: String?,
+    val currentEndIso: String?,
+    val starts: List<SleepTimeOption>,
+    val ends: List<SleepTimeOption>,
+    val fitsMatrix: List<List<Boolean>>,
+    val shortMatrix: List<List<Boolean>>
+) {
+    fun fits(startIdx: Int, endIdx: Int): Boolean =
+        fitsMatrix.getOrNull(startIdx)?.getOrNull(endIdx) ?: false
+
+    fun isShort(startIdx: Int, endIdx: Int): Boolean =
+        shortMatrix.getOrNull(startIdx)?.getOrNull(endIdx) ?: false
+
+    fun footerFor(startIdx: Int, endIdx: Int): String {
+        if (starts.size == 1 && ends.size == 1) return nothingToChooseMessage
+        if (!fits(startIdx, endIdx)) return tooShortMessage
+        return if (isShort(startIdx, endIdx)) shortNightMessage else defaultFooterMessage
+    }
+}
+
+data class SleepTimeCorrectionResult(
+    val saved: Boolean,
+    val errorMessage: String?,
+    val refreshedChoices: SleepTimeChoicesInfo?
+)
+
+/**
+ * Synchronous Frame-1 reader for `privacyMode` from `<filesDir>/raavu-settings.json` used in
+ * `MainActivity.onCreate` BEFORE `setContent` so `FLAG_SECURE` and `setRecentsScreenshotEnabled`
+ * are armed before the first frame ever draws (Promise P2). Never writes to disk.
+ */
+object EarlyPrivacyModeReader {
+    const val SETTINGS_FILE_NAME = "raavu-settings.json"
+    private const val EXPECTED_KIND = "raavu-android-settings"
+    private const val MAX_SCHEMA = 1
+
+    fun readPrivacyModeSync(storageDir: File): Boolean {
+        val file = File(storageDir, SETTINGS_FILE_NAME)
+        if (!file.isFile) return false
+        return try {
+            val raw = file.readText(Charsets.UTF_8)
+            val root = JSONObject(raw)
+            if (root.optString("kind") != EXPECTED_KIND) return false
+            val schema = root.optInt("schema", -1)
+            if (schema < 1 || schema > MAX_SCHEMA) return false
+            root.optBoolean("privacyMode", false)
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
+object SettingsJsonParser {
+    fun parseSettingsSnapshot(rawJson: String): EngineResult<SettingsSnapshot> = parseEnvelope(rawJson) { d ->
+        val mObj = d.getJSONObject("mornings")
+        val mornings = SettingsMorningsSection(
+            title = mObj.getString("title"),
+            wakeTitle = mObj.getString("wakeTitle"),
+            wakeMinute = mObj.getInt("wakeMinute"),
+            wakeValueLabel = mObj.getString("wakeValueLabel"),
+            wakeNote = mObj.getString("wakeNote"),
+            wakeChoices = parseOptions(mObj.optJSONArray("wakeChoices")),
+            sleepNeedTitle = mObj.getString("sleepNeedTitle"),
+            sleepNeedMinutes = optInt(mObj, "sleepNeedMinutes"),
+            sleepNeedValueLabel = mObj.getString("sleepNeedValueLabel"),
+            sleepNeedFooter = mObj.getString("sleepNeedFooter"),
+            sleepNeedChoices = parseOptions(mObj.optJSONArray("sleepNeedChoices"))
+        )
+
+        val dObj = d.getJSONObject("display")
+        val display = SettingsDisplaySection(
+            title = dObj.getString("title"),
+            unitsTitle = dObj.getString("unitsTitle"),
+            effectiveUnits = dObj.getString("effectiveUnits"),
+            unitsChoices = parseOptions(dObj.optJSONArray("unitsChoices")),
+            lookTitle = dObj.getString("lookTitle"),
+            effectiveLook = dObj.getString("effectiveLook"),
+            lookNote = dObj.getString("lookNote"),
+            lookChoices = parseOptions(dObj.optJSONArray("lookChoices")),
+            compactTitle = dObj.getString("compactTitle"),
+            compactDashboard = dObj.getBoolean("compactDashboard"),
+            foldCardsTitle = dObj.getString("foldCardsTitle"),
+            foldCards = dObj.getBoolean("foldCards"),
+            sameOrderTitle = dObj.getString("sameOrderTitle"),
+            sameOrderNote = dObj.getString("sameOrderNote"),
+            sameOrderAllDay = dObj.getBoolean("sameOrderAllDay"),
+            hideStressTitle = dObj.getString("hideStressTitle"),
+            hideStress = dObj.getBoolean("hideStress"),
+            hideCaloriesTitle = dObj.getString("hideCaloriesTitle"),
+            hideCalories = dObj.getBoolean("hideCalories"),
+            privacyModeTitle = dObj.getString("privacyModeTitle"),
+            privacyModeNote = dObj.getString("privacyModeNote"),
+            privacyMode = dObj.getBoolean("privacyMode"),
+            footer = dObj.getString("footer")
+        )
+
+        val aObj = d.getJSONObject("about")
+        val about = SettingsAboutSection(
+            title = aObj.getString("title"),
+            versionLabel = aObj.getString("versionLabel"),
+            versionText = aObj.getString("versionText"),
+            whatRaavuCanDoLabel = aObj.getString("whatRaavuCanDoLabel"),
+            paragraphs = stringList(aObj.optJSONArray("paragraphs"))
+        )
+
+        val sObj = d.getJSONObject("setup")
+        val setup = SetupStateInfo(
+            isShown = sObj.getBoolean("isShown"),
+            step = optStr(sObj, "step"),
+            phase = sObj.getString("phase"),
+            title = sObj.getString("title"),
+            promise = sObj.getString("promise"),
+            notMedical = sObj.getString("notMedical"),
+            question = sObj.getString("question"),
+            supported = sObj.getString("supported"),
+            yesLabel = sObj.getString("yesLabel"),
+            noLabel = sObj.getString("noLabel"),
+            backLabel = sObj.getString("backLabel"),
+            laterLabel = sObj.getString("laterLabel"),
+            chooseAnotherLabel = sObj.getString("chooseAnotherLabel"),
+            chooseAnotherTitle = sObj.getString("chooseAnotherTitle"),
+            chooseAnotherNote = sObj.getString("chooseAnotherNote"),
+            keepSavedLabel = sObj.getString("keepSavedLabel"),
+            pairedFirstNote = sObj.getString("pairedFirstNote"),
+            steps = stringList(sObj.optJSONArray("steps")),
+            beforeTheSearch = sObj.getString("beforeTheSearch"),
+            changesTitle = sObj.getString("changesTitle"),
+            changes = stringList(sObj.optJSONArray("changes")),
+            exactChangesLabel = sObj.getString("exactChangesLabel"),
+            exactChangesLines = stringList(sObj.optJSONArray("exactChangesLines")),
+            onlyYours = sObj.getString("onlyYours"),
+            keepClose = sObj.getString("keepClose"),
+            searchButtonLabel = optStr(sObj, "searchButtonLabel"),
+            allowBluetoothTitle = sObj.getString("allowBluetoothTitle"),
+            allowBluetoothHow = sObj.getString("allowBluetoothHow"),
+            openSettingsLabel = sObj.getString("openSettingsLabel"),
+            bluetoothRefused = sObj.getBoolean("bluetoothRefused"),
+            ringSavedLabel = sObj.getString("ringSavedLabel"),
+            firstSyncRunning = sObj.getBoolean("firstSyncRunning"),
+            firstSyncDone = sObj.getBoolean("firstSyncDone"),
+            firstSyncOffersSync = sObj.getBoolean("firstSyncOffersSync"),
+            firstSyncReadInWhole = sObj.getBoolean("firstSyncReadInWhole"),
+            firstSyncUnfinishedLine = sObj.getString("firstSyncUnfinishedLine"),
+            firstSyncDetailsLabel = sObj.getString("firstSyncDetailsLabel"),
+            firstSyncResultLines = stringList(sObj.optJSONArray("firstSyncResultLines")),
+            firstSyncRunningNote = sObj.getString("firstSyncRunningNote"),
+            firstSyncProblemText = optStr(sObj, "firstSyncProblemText"),
+            firstSyncNeedsSettingsButton = sObj.getBoolean("firstSyncNeedsSettingsButton"),
+            nextLines = mapObjects(sObj.optJSONArray("nextLines")) {
+                SetupNextLine(title = it.getString("title"), detail = it.getString("detail"))
+            },
+            goOnLabel = sObj.getString("goOnLabel"),
+            syncAgainLabel = sObj.getString("syncAgainLabel"),
+            doneLabel = sObj.getString("doneLabel"),
+            openWithoutRingLabel = sObj.getString("openWithoutRingLabel"),
+            haveRingLabel = sObj.getString("haveRingLabel")
+        )
+
+        val eObj = d.getJSONObject("exampleMorning")
+        val example = ExampleMorningInfo(
+            title = eObj.getString("title"),
+            label = eObj.getString("label"),
+            openLabel = eObj.getString("openLabel"),
+            readiness = eObj.getInt("readiness"),
+            readinessBand = eObj.getString("readinessBand"),
+            sleep = eObj.getInt("sleep"),
+            sleepBand = eObj.getString("sleepBand"),
+            activity = eObj.getInt("activity"),
+            activityBand = eObj.getString("activityBand"),
+            comparedWithYou = eObj.getString("comparedWithYou"),
+            note = eObj.getString("note"),
+            nightTitle = eObj.getString("nightTitle"),
+            night = mapObjects(eObj.optJSONArray("night")) {
+                ExampleMorningRow(
+                    name = it.getString("name"),
+                    value = it.getString("value"),
+                    usual = it.getString("usual")
+                )
+            },
+            usual = eObj.getString("usual")
+        )
+
+        val tObj = d.getJSONObject("tour")
+        val tour = FeatureTourInfo(
+            title = tObj.getString("title"),
+            staysIn = tObj.getString("staysIn"),
+            nextLabel = tObj.getString("nextLabel"),
+            skipLabel = tObj.getString("skipLabel"),
+            newsTitle = tObj.getString("newsTitle"),
+            seeAllLabel = tObj.getString("seeAllLabel"),
+            currentPage = tObj.getInt("currentPage"),
+            positionLabel = tObj.getString("positionLabel"),
+            pages = mapObjects(tObj.optJSONArray("pages")) { p ->
+                FeatureTourPage(
+                    title = p.getString("title"),
+                    features = parseFeatures(p.optJSONArray("features"))
+                )
+            },
+            unseenFeatures = parseFeatures(tObj.optJSONArray("unseenFeatures"))
+        )
+
+        val cObj = d.getJSONObject("privacyCover")
+        val cover = parsePrivacyCover(cObj)
+
+        SettingsSnapshot(
+            settingsTitle = d.getString("settingsTitle"),
+            settingsProblemCode = optStr(d, "settingsProblemCode"),
+            settingsProblemMessage = optStr(d, "settingsProblemMessage"),
+            canSaveSettings = d.getBoolean("canSaveSettings"),
+            privacyMode = d.getBoolean("privacyMode"),
+            compactDashboard = d.getBoolean("compactDashboard"),
+            foldCards = d.getBoolean("foldCards"),
+            sameOrderAllDay = d.getBoolean("sameOrderAllDay"),
+            hideStress = d.getBoolean("hideStress"),
+            hideCalories = d.getBoolean("hideCalories"),
+            effectiveUnits = d.getString("effectiveUnits"),
+            effectiveLook = d.getString("effectiveLook"),
+            wakeMinute = d.getInt("wakeMinute"),
+            ownSleepNeedMinutes = optInt(d, "ownSleepNeedMinutes"),
+            tourSeen = d.getBoolean("tourSeen"),
+            mornings = mornings,
+            display = display,
+            about = about,
+            setup = setup,
+            exampleMorning = example,
+            tour = tour,
+            privacyCover = cover
+        )
+    }
+
+    fun parseSleepTimeChoices(rawJson: String): EngineResult<SleepTimeChoicesInfo> =
+        parseEnvelope(rawJson, ::parseSleepTimeChoicesObject)
+
+    fun parseSleepTimeCorrectionResult(rawJson: String): EngineResult<SleepTimeCorrectionResult> =
+        parseEnvelope(rawJson) { d ->
+            SleepTimeCorrectionResult(
+                saved = d.getBoolean("saved"),
+                errorMessage = optStr(d, "errorMessage"),
+                refreshedChoices = optObj(d, "refreshedChoices")?.let(::parseSleepTimeChoicesObject)
+            )
+        }
+
+    internal fun parsePrivacyCover(o: JSONObject) = PrivacyCoverInfo(
+        title = o.getString("title"),
+        detail = o.getString("detail"),
+        symbol = o.getString("symbol")
+    )
+
+    private fun parseSleepTimeChoicesObject(d: JSONObject) = SleepTimeChoicesInfo(
+        dayIso = d.getString("dayIso"),
+        available = d.getBoolean("available"),
+        sheetTitle = d.getString("sheetTitle"),
+        fellAsleepLabel = d.getString("fellAsleepLabel"),
+        wokeUpLabel = d.getString("wokeUpLabel"),
+        useRingsLabel = d.getString("useRingsLabel"),
+        notNowMessage = d.getString("notNowMessage"),
+        notSavedMessage = d.getString("notSavedMessage"),
+        nothingToChooseMessage = d.getString("nothingToChooseMessage"),
+        tooShortMessage = d.getString("tooShortMessage"),
+        shortNightMessage = d.getString("shortNightMessage"),
+        defaultFooterMessage = d.getString("defaultFooterMessage"),
+        earlierLost = d.getBoolean("earlierLost"),
+        earlierLostMessage = d.getString("earlierLostMessage"),
+        corrected = d.getBoolean("corrected"),
+        currentStartIso = optStr(d, "currentStartIso"),
+        currentEndIso = optStr(d, "currentEndIso"),
+        starts = mapObjects(d.optJSONArray("starts")) {
+            SleepTimeOption(iso = it.getString("iso"), label = it.getString("label"))
+        },
+        ends = mapObjects(d.optJSONArray("ends")) {
+            SleepTimeOption(iso = it.getString("iso"), label = it.getString("label"))
+        },
+        fitsMatrix = parseBoolMatrix(d.optJSONArray("fitsMatrix")),
+        shortMatrix = parseBoolMatrix(d.optJSONArray("shortMatrix"))
+    )
+
+    private fun parseOptions(arr: JSONArray?): List<SettingsOption> = mapObjects(arr) {
+        SettingsOption(value = it.getString("value"), label = it.getString("label"))
+    }
+
+    private fun parseFeatures(arr: JSONArray?): List<FeatureItem> = mapObjects(arr) {
+        FeatureItem(
+            id = it.getString("id"),
+            title = it.getString("title"),
+            line = it.getString("line"),
+            place = it.getString("place"),
+            symbol = it.getString("symbol")
+        )
+    }
+
+    private fun parseBoolMatrix(arr: JSONArray?): List<List<Boolean>> {
+        if (arr == null) return emptyList()
+        val rows = ArrayList<List<Boolean>>(arr.length())
+        for (i in 0 until arr.length()) {
+            val rowArr = arr.getJSONArray(i)
+            val row = ArrayList<Boolean>(rowArr.length())
+            for (j in 0 until rowArr.length()) {
+                row.add(rowArr.getBoolean(j))
+            }
+            rows.add(row)
+        }
+        return rows
+    }
+
+    private fun optObj(o: JSONObject, key: String): JSONObject? =
+        if (!o.has(key) || o.isNull(key)) null else o.optJSONObject(key)
+
+    private fun optStr(o: JSONObject, key: String): String? =
+        if (!o.has(key) || o.isNull(key)) null else o.getString(key)
+
+    private fun optInt(o: JSONObject, key: String): Int? =
+        if (!o.has(key) || o.isNull(key)) null else o.getInt(key)
+
+    private fun stringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) out.add(arr.getString(i))
+        return out
+    }
+
+    private inline fun <T> mapObjects(arr: JSONArray?, mapper: (JSONObject) -> T): List<T> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<T>(arr.length())
+        for (i in 0 until arr.length()) out.add(mapper(arr.getJSONObject(i)))
+        return out
+    }
+
+    private inline fun <T> parseEnvelope(
+        rawJson: String,
+        parseData: (JSONObject) -> T
+    ): EngineResult<T> {
+        if (rawJson.isBlank()) {
+            return EngineResult.Failure(EngineError("empty_response", "Engine returned an empty response."))
+        }
+        return try {
+            val root = JSONObject(rawJson)
+            if (root.optBoolean("ok", false)) {
+                val data = root.optJSONObject("data")
+                    ?: return EngineResult.Failure(
+                        EngineError("missing_data", "Engine response succeeded without a data object.")
+                    )
+                EngineResult.Success(parseData(data))
+            } else {
+                val err = root.optJSONObject("error")
+                val code = err?.optString("code", "engine_error")?.ifBlank { "engine_error" } ?: "engine_error"
+                val message = err?.optString("message", "Engine returned an error.")
+                    ?.ifBlank { "Engine returned an error." }
+                    ?: "Engine returned an error."
+                EngineResult.Failure(EngineError(code, message))
+            }
+        } catch (e: JSONException) {
+            EngineResult.Failure(EngineError("invalid_json", e.message ?: "Could not parse engine JSON."))
+        }
+    }
+}

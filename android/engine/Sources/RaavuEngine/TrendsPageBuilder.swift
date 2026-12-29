@@ -301,7 +301,8 @@ public enum TrendsPageBuilder {
 
         let clampedRange = (rangeDays == 30) ? 30 : 7
         let now = nowUnixSeconds > 0 ? Date(timeIntervalSince1970: TimeInterval(nowUnixSeconds)) : Date()
-        let units: UnitSystem = useImperialUnits ? .imperial : .metric
+        let appSettings = AndroidSettingsStore.read(storageDir: trimmedStorage).effectiveSettings
+        let units: UnitSystem = appSettings.effectiveUnits(phoneUseImperial: useImperialUnits)
         let locale = AndroidWording.resolveLocale(localeID)
         let useLive = (liveController != nil && liveController!.dbPath == trimmedDB)
 
@@ -313,6 +314,36 @@ public enum TrendsPageBuilder {
         }
 
         var syncContext = readContext()
+
+        // Privacy mode (Promise P2): omit all scores, readings, Last week, charts, and explainers.
+        if let cover = DisplayPreferences.privacyCover(enabled: appSettings.privacyMode) {
+            let privacyBattery = RingBatteryBuilder.fetch(
+                storageDir: trimmedStorage,
+                dbPath: trimmedDB,
+                timeZoneID: timeZoneID,
+                nowUnixSeconds: nowUnixSeconds,
+                use24HourClock: use24HourClock,
+                localeID: localeID,
+                liveController: liveController
+            ).data
+            return .success(buildEmptySnapshot(
+                emptyState: "privacy_mode",
+                emptyMessage: cover.detail,
+                emptyDetail: nil,
+                emptySpinning: false,
+                rangeDays: clampedRange,
+                now: now,
+                timeZone: timeZone,
+                use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
+                syncProblemText: nil,
+                ringBattery: privacyBattery,
+                privacyCover: PrivacyCoverPayload(title: cover.title, detail: cover.detail, symbol: cover.symbol),
+                includeExplainers: false,
+                includeFooter: false
+            ))
+        }
         if syncContext.stateErrorCode == "newer_format" {
             let msg = AndroidWording.syncProblemText(for: .dataFromNewerVersion)
                 ?? RingWording.dataFromNewerVersion
@@ -342,7 +373,8 @@ public enum TrendsPageBuilder {
                     let read = try liveController.readTrendsHistorySync(
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince
+                        batterySince: syncContext.batterySince,
+                        ownSleepNeed: appSettings.ownSleepNeedMinutes
                     )
                     let genAfter = liveController.currentDataGeneration()
                     historyData = read
@@ -355,7 +387,8 @@ public enum TrendsPageBuilder {
                         dbPath: trimmedDB,
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince
+                        batterySince: syncContext.batterySince,
+                        ownSleepNeed: appSettings.ownSleepNeedMinutes
                     )
                     break
                 }
@@ -479,6 +512,7 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 units: units,
+                hideStress: appSettings.hideStress,
                 locale: locale,
                 ringBattery: ringBattery,
                 isSampleData: isSampleData
@@ -521,7 +555,8 @@ public enum TrendsPageBuilder {
         dbPath: String,
         now: Date,
         timeZone: TimeZone,
-        batterySince: WallMinute?
+        batterySince: WallMinute?,
+        ownSleepNeed: Int? = nil
     ) throws -> TrendsHistoryData {
         let store = try RingHistory(path: dbPath)
         store.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: dbPath)
@@ -529,7 +564,8 @@ public enum TrendsPageBuilder {
             from: store,
             now: now,
             timeZone: timeZone,
-            batterySince: batterySince
+            batterySince: batterySince,
+            ownSleepNeed: ownSleepNeed
         )
     }
 
@@ -545,7 +581,10 @@ public enum TrendsPageBuilder {
         locale: Locale,
         lastSync: StoredLastSync?,
         syncProblemText: String?,
-        ringBattery: RingBatteryPayload?
+        ringBattery: RingBatteryPayload?,
+        privacyCover: PrivacyCoverPayload? = nil,
+        includeExplainers: Bool = true,
+        includeFooter: Bool = true
     ) -> TrendsPageSnapshot {
         TodayPageBuilder.formatLock.withLock {
             let previousStyle = ClockText.style
@@ -566,7 +605,10 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 syncProblemText: syncProblemText,
-                ringBattery: resolvedBattery
+                ringBattery: resolvedBattery,
+                privacyCover: privacyCover,
+                includeExplainers: includeExplainers,
+                includeFooter: includeFooter
             )
         }
     }
@@ -580,7 +622,10 @@ public enum TrendsPageBuilder {
         now: Date,
         timeZone: TimeZone,
         syncProblemText: String?,
-        ringBattery: RingBatteryPayload?
+        ringBattery: RingBatteryPayload?,
+        privacyCover: PrivacyCoverPayload? = nil,
+        includeExplainers: Bool = true,
+        includeFooter: Bool = true
     ) -> TrendsPageSnapshot {
         let todayISO = WallClock.today(timeZone: timeZone, now: now)
         return TrendsPageSnapshot(
@@ -590,6 +635,8 @@ public enum TrendsPageBuilder {
             emptyMessage: emptyMessage,
             emptyDetail: emptyDetail,
             emptySpinning: emptySpinning,
+            privacyCover: privacyCover,
+            stressAndStepsTitle: "Stress and steps",
             todayIso: todayISO,
             rangeDays: rangeDays,
             hasData: false,
@@ -606,8 +653,8 @@ public enum TrendsPageBuilder {
             weekendSleep: nil,
             dataCoverage: nil,
             ringBattery: ringBattery,
-            explainers: AndroidExplainers.allPayloads(),
-            footerLines: emptyFooterLines
+            explainers: includeExplainers ? AndroidExplainers.allPayloads() : [:],
+            footerLines: includeFooter ? emptyFooterLines : []
         )
     }
 
@@ -673,6 +720,7 @@ public enum TrendsPageBuilder {
         now: Date,
         timeZone: TimeZone,
         units: UnitSystem,
+        hideStress: Bool,
         locale: Locale,
         ringBattery: RingBatteryPayload,
         isSampleData: Bool
@@ -761,6 +809,8 @@ public enum TrendsPageBuilder {
                 emptyMessage: emptyMsg,
                 emptyDetail: nil,
                 emptySpinning: false,
+                privacyCover: nil,
+                stressAndStepsTitle: hideStress ? "Steps" : "Stress and steps",
                 todayIso: todayISO,
                 rangeDays: rangeDays,
                 hasData: false,
@@ -905,8 +955,8 @@ public enum TrendsPageBuilder {
             ),
         ]
 
-        // Stress and steps card (`TrendsScreen.swift:227-235`).
-        let stressChart = buildMetricChart(
+        // Stress and steps card (`TrendsScreen.swift:227-235`, respecting `hideStress`).
+        let stressChart: TrendsMetricChartPayload? = hideStress ? nil : buildMetricChart(
             title: "Stress",
             unit: "",
             decimals: 0,
@@ -1002,6 +1052,8 @@ public enum TrendsPageBuilder {
             emptyMessage: nil,
             emptyDetail: nil,
             emptySpinning: false,
+            privacyCover: nil,
+            stressAndStepsTitle: hideStress ? "Steps" : "Stress and steps",
             todayIso: todayISO,
             rangeDays: rangeDays,
             hasData: true,

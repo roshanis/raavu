@@ -96,7 +96,7 @@ object NativeEngine {
     const val HELD_NEED_NONE = -2
     const val LOGGING_PREF_UNCHANGED = -1
 
-    // Exact 19 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
+    // Exact 23 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
     external fun nativeEngineInfo(): String?
     external fun nativeDayScores(dbPath: String, dayIso: String, timeZoneId: String): String?
     external fun nativeTodayPage(
@@ -111,7 +111,8 @@ object NativeEngine {
         useImperialUnits: Boolean,
         alwaysOpen: Boolean,
         localeId: String,
-        isSampleData: Boolean
+        isSampleData: Boolean,
+        installedBuild: String
     ): String?
     external fun nativeToggleCardFold(storageDir: String, cardKey: String): String?
     external fun nativeTrendsPage(
@@ -133,6 +134,30 @@ object NativeEngine {
         nowUnixSeconds: Long,
         use24HourClock: Boolean,
         localeId: String
+    ): String?
+    external fun nativeSettingsSnapshot(
+        storageDir: String,
+        appVersion: String,
+        buildNumber: String,
+        use24HourClock: Boolean,
+        phoneUseImperial: Boolean,
+        localeId: String
+    ): String?
+    external fun nativeUpdateSettings(storageDir: String, patchJson: String): String?
+    external fun nativeSleepTimeChoices(
+        storageDir: String,
+        dbPath: String,
+        dayIso: String,
+        use24HourClock: Boolean
+    ): String?
+    external fun nativeCorrectSleepTimes(
+        storageDir: String,
+        dbPath: String,
+        dayIso: String,
+        startIso: String,
+        endIso: String,
+        resetToRing: Boolean,
+        use24HourClock: Boolean
     ): String?
     external fun nativeSetLoggingPreferences(
         hrIntervalMinutes: Int,
@@ -201,7 +226,8 @@ class NativeEngineClient {
         useImperialUnits: Boolean = false,
         alwaysOpen: Boolean = false,
         localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault()),
-        isSampleData: Boolean = false
+        isSampleData: Boolean = false,
+        installedBuild: String = ""
     ): EngineResult<TodayPageSnapshot> = callNative(
         invoke = {
             val encodedNeed = heldNeedMinutes
@@ -218,7 +244,8 @@ class NativeEngineClient {
                 useImperialUnits,
                 alwaysOpen,
                 localeId,
-                isSampleData
+                isSampleData,
+                installedBuild
             )
         },
         parse = TodayJsonParser::parseTodayPage
@@ -286,6 +313,68 @@ class NativeEngineClient {
             )
         },
         parse = EngineJsonParser::parseRingBatteryEnvelope
+    )
+
+    fun settingsSnapshot(
+        storageDir: String,
+        appVersion: String,
+        buildNumber: String,
+        use24HourClock: Boolean = true,
+        phoneUseImperial: Boolean = false,
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
+    ): EngineResult<SettingsSnapshot> = callNative(
+        invoke = {
+            NativeEngine.nativeSettingsSnapshot(
+                storageDir,
+                appVersion,
+                buildNumber,
+                use24HourClock,
+                phoneUseImperial,
+                localeId
+            )
+        },
+        parse = SettingsJsonParser::parseSettingsSnapshot
+    )
+
+    fun updateSettings(
+        storageDir: String,
+        patchJson: String
+    ): EngineResult<SettingsSnapshot> = callNative(
+        invoke = { NativeEngine.nativeUpdateSettings(storageDir, patchJson) },
+        parse = SettingsJsonParser::parseSettingsSnapshot
+    )
+
+    fun sleepTimeChoices(
+        storageDir: String,
+        dbPath: String,
+        dayIso: String,
+        use24HourClock: Boolean = true
+    ): EngineResult<SleepTimeChoicesInfo> = callNative(
+        invoke = { NativeEngine.nativeSleepTimeChoices(storageDir, dbPath, dayIso, use24HourClock) },
+        parse = SettingsJsonParser::parseSleepTimeChoices
+    )
+
+    fun correctSleepTimes(
+        storageDir: String,
+        dbPath: String,
+        dayIso: String,
+        startIso: String?,
+        endIso: String?,
+        resetToRing: Boolean,
+        use24HourClock: Boolean = true
+    ): EngineResult<SleepTimeCorrectionResult> = callNative(
+        invoke = {
+            NativeEngine.nativeCorrectSleepTimes(
+                storageDir,
+                dbPath,
+                dayIso,
+                startIso ?: "",
+                endIso ?: "",
+                resetToRing,
+                use24HourClock
+            )
+        },
+        parse = SettingsJsonParser::parseSleepTimeCorrectionResult
     )
 
     fun setLoggingPreferences(

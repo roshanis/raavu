@@ -486,7 +486,7 @@ final class TodayPageTests: XCTestCase {
         verifyYourDay(try XCTUnwrap(evening.yourDay), label: "Evening")
         let eveningTonight = try XCTUnwrap(evening.tonight)
         XCTAssertTrue(eveningTonight.bedWindow.hasSuffix("– 07:30"), "Evening tonight window must end at wake 07:30: \(eveningTonight.bedWindow)")
-        XCTAssertFalse(eveningTonight.caption.contains("Ring tab > Settings"))
+        XCTAssertTrue(eveningTonight.caption.contains("Ring tab > Settings"), "Part 4a restores Settings pointer: \(eveningTonight.caption)")
         let eveningBattery = try XCTUnwrap(evening.tonightBattery)
         let chicagoTZ = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
         let eveningNowWall = try XCTUnwrap(WallMinute(instant: Date(timeIntervalSince1970: Double(eveningUnix)), timeZone: chicagoTZ))
@@ -1160,12 +1160,12 @@ final class TodayPageTests: XCTestCase {
             use24HourClock: true, useImperialUnits: false, alwaysOpen: false
         ).data)
         let shortHint = try XCTUnwrap(page.lastNight?.sleepBalance?.shortUsualHint)
-        XCTAssertFalse(shortHint.contains("Ring tab > Settings"), "shortUsualHint must not point to unavailable Settings: \(shortHint)")
+        XCTAssertTrue(shortHint.contains("Ring tab > Settings"), "Part 4a restores Settings pointer in shortUsualHint: \(shortHint)")
         if let bt = page.lastNight?.tonightBedtime {
-            XCTAssertFalse(bt.caption.contains("Ring tab > Settings"), "tonightBedtime caption must not point to unavailable Settings: \(bt.caption)")
+            XCTAssertTrue(bt.caption.contains("Ring tab > Settings"), "Part 4a restores Settings pointer in tonightBedtime: \(bt.caption)")
         }
         if let tonight = page.tonight {
-            XCTAssertFalse(tonight.caption.contains("Ring tab > Settings"), "tonight caption must not point to unavailable Settings: \(tonight.caption)")
+            XCTAssertTrue(tonight.caption.contains("Ring tab > Settings"), "Part 4a restores Settings pointer in tonight: \(tonight.caption)")
         }
     }
 
@@ -1948,7 +1948,7 @@ final class TodayPageTests: XCTestCase {
             use24HourClock: true,
             useImperialUnits: false,
             alwaysOpen: false
-        ) { _, _, _, _, _, _, _, _, _, _, _, _, _ in
+        ) { _, _, _, _, _, _, _, _, _, _, _, _, _, _ in
             dispatched = true
             return "{}"
         })

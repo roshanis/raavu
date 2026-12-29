@@ -156,16 +156,102 @@ public enum AndroidWording {
         RingWording.tapYourRing(prefs).replacingOccurrences(of: "this iPhone's", with: "this phone's")
     }
 
-    /// Interim Part 3a caption for Tonight's bedtime (strips the pointer to Ring tab > Settings
-    /// until Part 4 adds Settings to the Ring tab).
+    /// Tonight's bedtime caption (Settings exists in Part 4a, so the shared caption stands as-is).
     public static func tonightBedtimeCaption(from sharedCaption: String) -> String {
-        sharedCaption.replacingOccurrences(of: " in Ring tab > Settings.", with: ".")
+        sharedCaption
     }
 
-    /// Interim Part 3a hint under Sleep debt when usual sleep is under 7 h (keeps the factual
-    /// sleep-lab observation without pointing to Ring tab > Settings until Part 4).
+    /// Hint under Sleep debt when usual sleep is under 7 h (Settings exists in Part 4a).
     public static func shortUsualHint(usual: Int) -> String {
-        "Your usual night lately is \(DashboardWording.shortDuration(usual)). That may be less than your body "
-            + "needs: in sleep lab studies, people given room to sleep slept about an hour more than their habit on average."
+        SleepBalanceWording.shortUsualHint(usual: usual)
+    }
+
+    // MARK: - Part 4a Android Setup, Settings, Sleep Times & Score Revision Wording
+
+    public static let setupPromise =
+        "See how you slept and get a daily Readiness estimate. No account. No ads. Your scores are worked out on this phone."
+
+    /// Interim 4a wording without a dead link to Part 4b's "Delete all my data" screen.
+    public static let setupChooseAnotherNote =
+        "What Raavu has read from the ring saved now stays on this phone and counts as yours. If that ring is yours too, that's fine. "
+        + "If it's someone else's, clear Raavu's storage in Android Settings > Apps > Raavu > Storage & cache, then open Raavu again and choose your own ring."
+
+    public static let setupPairedFirst =
+        "The first ring is already paired to this phone. Check that it's yours."
+
+    public static let setupSteps: [String] = [
+        "Charge your ring, then wear it or keep it next to this phone.",
+        "Make sure no other phone or computer is connected to it.",
+        "Tap \(FirstSetup.RingPhase.ready.search ?? "Look for my ring"). If Android asks, allow Nearby devices.",
+    ]
+
+    public static func setupChanges(_ prefs: RingLoggingPreferences) -> [String] {
+        FirstSetup.changes(prefs).map {
+            $0.replacingOccurrences(of: "this iPhone's", with: "this phone's")
+        }
+    }
+
+    public static func firstSyncChanges(_ prefs: RingLoggingPreferences) -> [String] {
+        RingWording.firstSyncChanges(prefs).map {
+            $0.replacingOccurrences(of: "this iPhone's", with: "this phone's")
+        }
+    }
+
+    public static let setupKeepClose =
+        "Keep your ring close to this phone. This takes a few seconds."
+
+    public static let setupAllowBluetoothHow =
+        "Allow Nearby devices for Raavu in Android Settings > Apps > Raavu > Permissions."
+
+    public static let setupOpenSettings = "Open Android Settings"
+
+    public static func setupProblemText(_ problem: SyncProblem?) -> String? {
+        switch problem {
+        case .anotherRingPaired?:
+            return "Another ring is paired to this phone, so Raavu couldn't reach the ring you chose. The paired ring may not be yours. "
+                + "If it isn't the ring you wear, open Android Settings > Connected devices, tap the gear next to it, then Forget. "
+                + "If it is the ring you wear, tap \(FirstSetup.chooseAnother) and choose it again."
+        case .ringNotRecognised?:
+            return "Raavu saw a ring that looks like yours, but this phone can't confirm it's the one you chose, so it didn't connect. "
+                + "Go somewhere with no other rings nearby, then tap \(FirstSetup.chooseAnother) and pick yours."
+        case .partial?:
+            return FirstSetup.partial
+        default:
+            return syncProblemText(for: problem)
+        }
+    }
+
+    /// Wake-up time description accurate for Android 0.7.5 (no background auto-sync claim).
+    public static func wakeNote(wakeMinute: Int) -> String {
+        let policy = AutoSyncPolicy.forWake(wakeMinute)
+        return "Used for Today's morning and night views, Tonight's bedtime, and when a sync after \(AutoSyncPolicy.clock(wakeMinute)) "
+            + "(or from \(AutoSyncPolicy.clock(SmartWakeSync.earlyWakeFloorMinute)) on) re-reads last night if you slept in "
+            + "(at most \(policy.maxNightRereads) times, before \(AutoSyncPolicy.clock(policy.nightRereadEndMinute)))."
+    }
+
+    public static let privacyNote =
+        "Hides the scores and readings on Today and Trends, and blocks screenshots and app-switcher previews, until you turn it off here."
+
+    public static let displayFooter =
+        "These apply on this phone only. Your ring data and scores stay the same."
+
+    public static let aboutParagraphs: [String] = [
+        "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, usually once a day, and again if travel or daylight saving changes the local time, or after an update or an interrupted sync. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. Raavu has no internet permission and never sends your data off this phone.",
+        "Scores are simple documented estimates, not any ring maker's own. Sleep stages come from the ring.",
+        "Deleting this app deletes everything stored inside it. Updating Raavu keeps your data.",
+        Wording.notMedical,
+    ]
+
+    public static let sleepTimesFooter =
+        "For a night the ring began while you were still awake, or ended after you got up. Scores and averages use the times you save. What the ring recorded is kept, and you can go back to it."
+
+    public static let sleepTimesShortNight =
+        "Under 3 hours, the length of a night is left out of averages. Its scores and overnight readings still count elsewhere."
+
+    public static let sleepTimesEarlierLost =
+        "Sleep times you corrected earlier can't be read by this version of the app, so the ring's own times count again. What you saved is kept on this phone, and new times start a new list."
+
+    public static func scoreRevisionCaption(previousRecordedAt: String, updatedAt: String) -> String {
+        "Recorded at \(ClockText.shown(previousRecordedAt)), updated at \(ClockText.shown(updatedAt)). Stored only on this phone."
     }
 }

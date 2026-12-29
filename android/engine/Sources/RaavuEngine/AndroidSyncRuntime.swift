@@ -150,7 +150,8 @@ public enum AndroidSyncRuntime {
         useImperialUnits: Bool,
         alwaysOpen: Bool,
         localeID: String = "",
-        isSampleData: Bool = false
+        isSampleData: Bool = false,
+        installedBuild: String = ""
     ) -> String {
         let live = lock.withLock { activeController }
         let env = TodayPageBuilder.build(
@@ -167,6 +168,7 @@ public enum AndroidSyncRuntime {
             alwaysOpen: alwaysOpen,
             localeID: localeID,
             isSampleData: isSampleData,
+            installedBuild: installedBuild,
             liveController: live
         )
         return EngineBridge.encodeEnvelope(env)
@@ -278,6 +280,80 @@ public enum AndroidSyncRuntime {
             nowUnixSeconds: nowUnixSeconds,
             use24HourClock: use24HourClock,
             localeID: localeID,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func settingsSnapshotJSON(
+        storageDir: String,
+        appVersion: String,
+        buildNumber: String,
+        use24HourClock: Bool,
+        phoneUseImperial: Bool,
+        localeID: String = ""
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = AndroidSettingsBuilder.buildSnapshot(
+            storageDir: storageDir,
+            appVersion: appVersion,
+            buildNumber: buildNumber,
+            use24HourClock: use24HourClock,
+            phoneUseImperial: phoneUseImperial,
+            localeID: localeID,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func updateSettingsJSON(
+        storageDir: String,
+        patchJSON: String
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = AndroidSettingsBuilder.applyUpdate(
+            storageDir: storageDir,
+            patchJSON: patchJSON,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func sleepTimeChoicesJSON(
+        storageDir: String,
+        dbPath: String,
+        dayISO: String,
+        use24HourClock: Bool
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = AndroidSettingsBuilder.sleepTimeChoices(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            dayISO: dayISO,
+            use24HourClock: use24HourClock,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func correctSleepTimesJSON(
+        storageDir: String,
+        dbPath: String,
+        dayISO: String,
+        startISO: String?,
+        endISO: String?,
+        resetToRing: Bool,
+        use24HourClock: Bool
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = AndroidSettingsBuilder.correctSleepTimes(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            dayISO: dayISO,
+            startISO: startISO,
+            endISO: endISO,
+            resetToRing: resetToRing,
+            use24HourClock: use24HourClock,
             liveController: live
         )
         return EngineBridge.encodeEnvelope(env)

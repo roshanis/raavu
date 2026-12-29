@@ -7,12 +7,14 @@ import Foundation
 public struct TrendsPageSnapshot: Codable, Equatable, Sendable {
     public let snapshotGeneration: Int64
     /// Nil for a normal Trends page; otherwise `"no_data_yet"`, `"first_sync_running"`,
-    /// `"newer_version"`, or `"cannot_open_data"`.
+    /// `"newer_version"`, `"cannot_open_data"`, or `"privacy_mode"`.
     public let emptyState: String?
     public let emptyTitle: String?
     public let emptyMessage: String?
     public let emptyDetail: String?
     public let emptySpinning: Bool
+    public let privacyCover: PrivacyCoverPayload?
+    public let stressAndStepsTitle: String
 
     public let todayIso: String
     public let rangeDays: Int

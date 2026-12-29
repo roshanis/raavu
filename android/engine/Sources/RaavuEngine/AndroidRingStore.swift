@@ -22,9 +22,11 @@ public struct TodayHistoryData: Sendable {
     public let sleepBalance: RingScores.SleepBalance?
     public let stepHistory: [HourlyStepDay]
     public let battery: BatteryOverview
+    public let hasRecordedNight: Bool
     public let isCorrected: Bool
     public let recordedNightStartISO: String?
     public let recordedNightEndISO: String?
+    public let correctionStamp: String?
     public let noteText: String?
     /// Early in-flight `stepsReadAt` paired atomically on the store actor with this WAL snapshot.
     public let inFlightStepsReadAt: Date?
@@ -71,8 +73,10 @@ public actor AndroidRingStore {
     private var inFlightStepsReadAt: Date?
     private var cacheGeneration = 0
     private var dashboardCache: (today: RingDay, generation: Int, sleepTimes: SleepTimes, days: [DashboardDay])?
-    private var weekCache: (end: RingDay, generation: Int, sleepTimes: SleepTimes, review: WeekReview?)?
+    private var weekCache: (end: RingDay, generation: Int, sleepTimes: SleepTimes, ownNeed: Int?, review: WeekReview?)?
     private var currentSleepTimes: SleepTimes
+    private var sleepTimesProblem: SleepTimes.FileError?
+    private var currentOwnSleepNeed: Int?
 
     public nonisolated let running = AndroidRunningEngine()
     /// Whether `ring.db` already held readings when opened (so a process killed mid-sync still
@@ -94,7 +98,13 @@ public actor AndroidRingStore {
         let sleepTimesURL = URL(fileURLWithPath: dbPath)
             .deletingLastPathComponent()
             .appendingPathComponent(SleepTimes.fileName, isDirectory: false)
-        let times = (try? SleepTimes.read(sleepTimesURL)) ?? SleepTimes()
+        var times = SleepTimes()
+        var loadedProblem: SleepTimes.FileError? = nil
+        do {
+            times = try SleepTimes.read(sleepTimesURL)
+        } catch {
+            loadedProblem = error as? SleepTimes.FileError ?? .notReadable
+        }
         history.sleepTimes = times
         let alreadyHasReadings = (try? history.hasReadings()) ?? false
         var reader: RingHistory?
@@ -113,6 +123,7 @@ public actor AndroidRingStore {
         self.history = history
         self.reader = reader
         self.currentSleepTimes = times
+        self.sleepTimesProblem = loadedProblem
         self.initialHasReadings = alreadyHasReadings
     }
 
@@ -122,16 +133,67 @@ public actor AndroidRingStore {
         weekCache = nil
     }
 
+    public func setOwnSleepNeed(_ minutes: Int?) {
+        let clamped = SleepBalance.ownNeed(minutes)
+        guard clamped != currentOwnSleepNeed else { return }
+        currentOwnSleepNeed = clamped
+        dataChanged()
+    }
+
+    /// Mirrors `PhoneRingStore.sleepTimeChoices(_:)` (lines 98-102).
+    public func sleepTimeChoices(_ iso: String) throws -> SleepTimeChoices? {
+        guard !syncing else { throw StoreError.busy }
+        reloadSleepTimesIfIdle()
+        guard let day = RingDay(iso: iso), var choices = try history.sleepTimeChoices(for: day) else { return nil }
+        choices.earlierLost = (sleepTimesProblem != nil)
+        return choices
+    }
+
+    /// Mirrors `PhoneRingStore.correctSleep(_:to:)` (lines 106-120).
+    public func correctSleep(_ iso: String, to correction: SleepCorrection?) throws {
+        guard !syncing else { throw StoreError.busy }
+        reloadSleepTimesIfIdle()
+        guard sleepTimesProblem != .notReadable, let day = RingDay(iso: iso) else {
+            throw SleepTimes.FileError.notReadable
+        }
+        if let correction, try history.recordedNight(for: day).map(correction.isInside) != true {
+            throw StoreError.busy
+        }
+        var times = history.sleepTimes
+        times[day] = correction
+        guard times != history.sleepTimes else { return }
+        var damaged: Data?
+        if case .damaged(let bytes) = sleepTimesProblem { damaged = bytes }
+        try times.write(to: sleepTimesURL, keeping: damaged)
+        sleepTimesProblem = nil
+        currentSleepTimes = times
+        history.sleepTimes = times
+        reader?.sleepTimes = times
+        dataChanged()
+    }
+
     /// Reloads `sleep-times.json` ONLY when idle (never while a sync is running, because `SyncEngine`
     /// reads `history` on its own actor — mirrors `PhoneRingStore` refusing corrections during sync).
     private func reloadSleepTimesIfIdle() {
         guard !syncing else { return }
-        let times = (try? SleepTimes.read(sleepTimesURL)) ?? SleepTimes()
-        if times != currentSleepTimes {
-            currentSleepTimes = times
-            history.sleepTimes = times
-            reader?.sleepTimes = times
-            dataChanged()
+        do {
+            let times = try SleepTimes.read(sleepTimesURL)
+            if times != currentSleepTimes || sleepTimesProblem != nil {
+                sleepTimesProblem = nil
+                currentSleepTimes = times
+                history.sleepTimes = times
+                reader?.sleepTimes = times
+                dataChanged()
+            }
+        } catch {
+            let problem = error as? SleepTimes.FileError ?? .notReadable
+            if sleepTimesProblem != problem || currentSleepTimes != SleepTimes() {
+                sleepTimesProblem = problem
+                currentSleepTimes = SleepTimes()
+                history.sleepTimes = currentSleepTimes
+                reader?.sleepTimes = currentSleepTimes
+                dataChanged()
+            }
         }
     }
 
@@ -283,14 +345,17 @@ public actor AndroidRingStore {
         }
         let intraday = try store.intraday(for: chosenDay)
         let balance = try? store.sleepBalance(for: chosenDay, ownNeed: ownSleepNeed)
+        let recordedNight = try? store.recordedNight(for: chosenDay)
+        let hasRecordedNight = (recordedNight != nil)
         let isCorrected = store.sleepTimes[chosenDay] != nil
         var recordedStartISO: String? = nil
         var recordedEndISO: String? = nil
-        if isCorrected, let ring = try store.recordedNight(for: chosenDay), let night = entry.night,
+        if isCorrected, let ring = recordedNight, let night = entry.night,
            ring.start.iso != night.start.iso || ring.end.iso != night.end.iso {
             recordedStartISO = ring.start.iso
             recordedEndISO = ring.end.iso
         }
+        let correctionStamp = store.correctionStamp(for: chosenDay)
         var stepHistory: [HourlyStepDay] = []
         if chosenDay == today, intraday.stepsHourly != nil {
             for back in 1...14 {
@@ -318,9 +383,11 @@ public actor AndroidRingStore {
             sleepBalance: balance,
             stepHistory: stepHistory,
             battery: battery,
+            hasRecordedNight: hasRecordedNight,
             isCorrected: isCorrected,
             recordedNightStartISO: recordedStartISO,
             recordedNightEndISO: recordedEndISO,
+            correctionStamp: correctionStamp,
             noteText: noteText,
             inFlightStepsReadAt: inFlightStepsReadAt
         )
@@ -332,13 +399,15 @@ public actor AndroidRingStore {
     public func readTrendsData(
         now: Date,
         timeZone: TimeZone,
-        batterySince: WallMinute?
+        batterySince: WallMinute?,
+        ownSleepNeed: Int? = nil
     ) throws -> TrendsHistoryData {
         reloadSleepTimesIfIdle()
         let store = try readHistory()
         let minute = WallMinute(instant: now, timeZone: timeZone)
             ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
         let today = minute.ringDay
+        let resolvedOwnNeed = ownSleepNeed ?? currentOwnSleepNeed
         let cachedDays: [DashboardDay]? = {
             if let cached = dashboardCache,
                cached.today == today,
@@ -355,7 +424,8 @@ public actor AndroidRingStore {
            let cached = weekCache,
            cached.end == end,
            cached.generation == cacheGeneration,
-           cached.sleepTimes == currentSleepTimes {
+           cached.sleepTimes == currentSleepTimes,
+           cached.ownNeed == resolvedOwnNeed {
             hasCachedWeek = true
             cachedWeek = cached.review
         } else {
@@ -367,6 +437,7 @@ public actor AndroidRingStore {
             now: now,
             timeZone: timeZone,
             batterySince: batterySince,
+            ownSleepNeed: resolvedOwnNeed,
             preloadedDashboardDays: cachedDays,
             cachedWeekReview: hasCachedWeek ? .some(cachedWeek) : .none,
             inFlightStepsReadAt: inFlightStepsReadAt
@@ -376,7 +447,7 @@ public actor AndroidRingStore {
                 dashboardCache = (today, cacheGeneration, currentSleepTimes, result.dashboardDays)
             }
             if let end = weekEndDay, !hasCachedWeek {
-                weekCache = (end, cacheGeneration, currentSleepTimes, result.weekReview)
+                weekCache = (end, cacheGeneration, currentSleepTimes, resolvedOwnNeed, result.weekReview)
             }
         }
         return result
@@ -389,6 +460,7 @@ public actor AndroidRingStore {
         now: Date,
         timeZone: TimeZone,
         batterySince: WallMinute?,
+        ownSleepNeed: Int? = nil,
         preloadedDashboardDays: [DashboardDay]? = nil,
         cachedWeekReview: WeekReview?? = nil,
         inFlightStepsReadAt: Date? = nil
@@ -407,7 +479,7 @@ public actor AndroidRingStore {
         } else if let endISO = WeekReview.weekEnd(today: today.iso), let end = RingDay(iso: endISO) {
             let weekDays = try store.dashboardDays(through: end, count: WeekReview.windowDays)
             if weekDays.contains(where: { $0.hasData }) {
-                let balance = try store.sleepBalance(for: end)
+                let balance = try store.sleepBalance(for: end, ownNeed: ownSleepNeed)
                 weekReview = WeekReview.compute(
                     weekEnd: endISO,
                     days: weekDays.map(Self.weekDay(from:)),
