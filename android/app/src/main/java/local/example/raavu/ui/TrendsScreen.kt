@@ -82,7 +82,7 @@ fun TrendsScreen(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onMarkWeekSeen: (String) -> Unit,
-    onCanRevealMore: () -> Boolean = { true },
+    onCanReveal: () -> Boolean = { true },
     privacyModeActive: Boolean = false,
     privacyCover: PrivacyCoverInfo = PrivacyCoverInfo(),
     onOpenPrivacySettings: (() -> Unit)? = null,
@@ -96,6 +96,10 @@ fun TrendsScreen(
     var activeExplainerId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isPrivacyCovered = privacyModeActive || snapshot?.emptyState == "privacy_mode"
+
+    fun reveal(action: () -> Unit) {
+        if (onCanReveal()) action()
+    }
 
     LaunchedEffect(isPrivacyCovered) {
         if (isPrivacyCovered) {
@@ -248,7 +252,7 @@ fun TrendsScreen(
                     snapshot?.weekReview?.let { week ->
                         item(key = "trends_week_review") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
-                                WeekReviewSectionCard(review = week, canRevealMore = onCanRevealMore)
+                                WeekReviewSectionCard(review = week, canRevealMore = onCanReveal)
                             }
                         }
                     }
@@ -331,7 +335,7 @@ fun TrendsScreen(
                                                     ScoreTrendRowCanvas(
                                                         row = row,
                                                         dayLabels = snapshot.dayLabels,
-                                                        onInfoTap = { activeExplainerId = row.explainerId }
+                                                        onInfoTap = { reveal { activeExplainerId = row.explainerId } }
                                                     )
                                                 }
                                                 Text(
@@ -359,7 +363,7 @@ fun TrendsScreen(
                                             TrendsMetricChartCanvas(
                                                 chart = chart,
                                                 dayLabels = snapshot.dayLabels,
-                                                onInfoTap = { activeExplainerId = chart.explainerId }
+                                                onInfoTap = { reveal { activeExplainerId = chart.explainerId } }
                                             )
                                         }
                                     }
@@ -379,7 +383,7 @@ fun TrendsScreen(
                                             TrendsMetricChartCanvas(
                                                 chart = stress,
                                                 dayLabels = snapshot.dayLabels,
-                                                onInfoTap = { activeExplainerId = stress.explainerId }
+                                                onInfoTap = { reveal { activeExplainerId = stress.explainerId } }
                                             )
                                         }
                                         if (snapshot.stress != null && snapshot.steps != null) {
@@ -389,7 +393,7 @@ fun TrendsScreen(
                                             TrendsStepsChartCanvas(
                                                 chart = steps,
                                                 dayLabels = snapshot.dayLabels,
-                                                onInfoTap = { activeExplainerId = steps.explainerId }
+                                                onInfoTap = { reveal { activeExplainerId = steps.explainerId } }
                                             )
                                         }
                                     }

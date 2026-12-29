@@ -36,6 +36,7 @@ import local.example.raavu.engine.TodayTestOverrides
 import local.example.raavu.engine.resetPretendRing
 import local.example.raavu.engine.seedSampleDatabase
 import local.example.raavu.engine.setPretendRingMode
+import local.example.raavu.ui.FoldPersistence
 import local.example.raavu.ui.SettingsPersistence
 import local.example.raavu.ui.SleepTimesPersistence
 import org.json.JSONObject
@@ -3301,6 +3302,135 @@ class SetupAndSettingsEmulatorTest {
             }
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun openingFoldedCardWithBrokenSettingsCoversWithoutOpeningOrSaving() {
+        // Round 4 addition (comment 8187509095): Opening a folded card after raavu-settings.json
+        // breaks must re-check disk, arm FLAG_SECURE, cover Today, keep the card closed, and save
+        // nothing to raavu-sync-state.json.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+        val stateFile = File(context.filesDir, "raavu-sync-state.json")
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_Readiness")
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("today_slot_Readiness").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("fold_less_Readiness").fetchSemanticsNodes().isEmpty())
+            assertEquals("", JSONObject(stateFile.readText()).optString("openCards"))
+
+            settingsFile.writeText("{broken before opening folded card")
+            composeRule.onNodeWithTag("today_slot_Readiness").performClick()
+
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("couldn't be read", substring = true).assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("fold_less_Readiness").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+            FoldPersistence.awaitPending()
+            assertEquals("", JSONObject(stateFile.readText()).optString("openCards"))
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Opening a folded card on broken settings must arm FLAG_SECURE", hasSecure)
+                val slot = act.lastTodaySnapshot?.slots?.firstOrNull { it.key == "Readiness" }
+                assertFalse("Folded card must not open in cached snapshot", slot?.isOpen == true)
+            }
+        }
+    }
+
+    @Test
+    fun openingTodayExplainerWithBrokenSettingsCoversWithoutOpeningSheet() {
+        // Round 4 addition (comment 8187509095): Tapping a Today explainer after raavu-settings.json
+        // breaks must re-check disk, arm FLAG_SECURE, cover Today, and never open the sheet.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("hero_score_Readiness").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            settingsFile.writeText("{broken before opening today explainer")
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo().performClick()
+
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("couldn't be read", substring = true).assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("metric_explainer_sheet").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("explainer_sheet_title").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Opening a Today explainer on broken settings must arm FLAG_SECURE", hasSecure)
+            }
+        }
+    }
+
+    @Test
+    fun openingTrendsExplainerWithBrokenSettingsCoversWithoutOpeningSheet() {
+        // Round 4 addition (comment 8187509095): Tapping a Trends explainer after raavu-settings.json
+        // breaks must re-check disk, arm FLAG_SECURE, cover Trends, and never open the sheet.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("tab_trends").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("trends_list").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_scores")
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodes(hasContentDescription("About Readiness")).fetchSemanticsNodes().isNotEmpty()
+            }
+
+            settingsFile.writeText("{broken before opening trends explainer")
+            composeRule.onNode(hasContentDescription("About Readiness")).performClick()
+
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("couldn't be read", substring = true).assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("metric_explainer_sheet").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("explainer_sheet_title").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isEmpty())
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Opening a Trends explainer on broken settings must arm FLAG_SECURE", hasSecure)
             }
         }
     }

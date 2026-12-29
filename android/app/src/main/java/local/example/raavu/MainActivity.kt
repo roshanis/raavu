@@ -506,7 +506,7 @@ class MainActivity : ComponentActivity() {
                 isRefreshingTrends = isRefreshingTrends,
                 onRefreshTrends = { onPullToRefreshTrends() },
                 onMarkWeekSeen = { weekEnd -> markWeekSeen(weekEnd) },
-                onCanRevealTrendsMore = { !refreshPrivacyProtectionFromDiskAndMemory() },
+                onCanRevealReadings = { !refreshPrivacyProtectionFromDiskAndMemory() },
                 syncStatus = syncStatusState,
                 syncInitError = syncInitErrorState,
                 ringBattery = TodayStateLogic.resolveRingBattery(
@@ -1802,6 +1802,9 @@ class MainActivity : ComponentActivity() {
         val target = current.slots.firstOrNull { it.key == cardKey }
         if (target == null || !target.foldable) return
         val desiredOpen = !target.isOpen
+        if (desiredOpen && refreshPrivacyProtectionFromDiskAndMemory()) {
+            return
+        }
         val toggleId = foldOverlay.recordToggle(cardKey, desiredOpen)
         val updated = current.copy(
             slots = current.slots.map { s ->

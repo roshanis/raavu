@@ -80,6 +80,7 @@ fun TodayScreen(
     onSelectDay: (String) -> Unit,
     onMoveDay: (Int) -> Unit,
     onToggleCardFold: (String) -> Unit,
+    onCanReveal: () -> Boolean = { true },
     onNavigateToRing: () -> Unit,
     privacyModeActive: Boolean = false,
     privacyCover: PrivacyCoverInfo = PrivacyCoverInfo(),
@@ -104,6 +105,10 @@ fun TodayScreen(
     var lastScrubMs by remember { mutableLongStateOf(0L) }
 
     val isPrivacyCovered = privacyModeActive || snapshot?.emptyState == "privacy_mode"
+
+    fun reveal(action: () -> Unit) {
+        if (onCanReveal()) action()
+    }
 
     // Promise P2: Turning Privacy mode on immediately dismisses every open reading sheet/dialog.
     LaunchedEffect(isPrivacyCovered) {
@@ -238,7 +243,7 @@ fun TodayScreen(
                             .clickable(
                                 enabled = snapshot.availableDays.isNotEmpty() && !isLoadingDifferentDay,
                                 role = Role.Button,
-                                onClick = { showDayPicker = true }
+                                onClick = { reveal { showDayPicker = true } }
                             )
                             .padding(horizontal = RaavuSpace.m, vertical = RaavuSpace.s)
                             .semantics { contentDescription = "Day shown: ${snapshot.selectedLongDay}" },
@@ -407,7 +412,7 @@ fun TodayScreen(
                                     hasPreviousDay = hasPrev,
                                     hasNextDay = hasNext,
                                     onShowNumbers = { onSetNightNumbersDay(snapshot.selectedIso) },
-                                    onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) showDayPicker = true },
+                                    onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) reveal { showDayPicker = true } },
                                     onMoveDay = onMoveDay
                                 )
                             }
@@ -447,7 +452,7 @@ fun TodayScreen(
                                     showUpdating = headerStatus.showUpdating,
                                     hasPreviousDay = hasPrev,
                                     hasNextDay = hasNext,
-                                    onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) showDayPicker = true },
+                                    onOpenDayPicker = { if (snapshot.availableDays.isNotEmpty()) reveal { showDayPicker = true } },
                                     onJumpToToday = { onSelectDay(snapshot.todayIso) },
                                     onMoveDay = onMoveDay
                                 )
@@ -519,14 +524,18 @@ fun TodayScreen(
                                                     ScoreHeroCard(
                                                         hero = hero,
                                                         onExplainScore = { s ->
-                                                            activeExplainerId = s.explainerId
-                                                            activeExplainerSource = "hero_score"
+                                                            reveal {
+                                                                activeExplainerId = s.explainerId
+                                                                activeExplainerSource = "hero_score"
+                                                            }
                                                         },
-                                                        onCompareScore = { s -> activeComparisonTitle = s.title },
-                                                        onOpenPoints = { showPointsSheet = true },
+                                                        onCompareScore = { s -> reveal { activeComparisonTitle = s.title } },
+                                                        onOpenPoints = { reveal { showPointsSheet = true } },
                                                         onExplainVital = { v ->
-                                                            activeExplainerId = v.explainerId
-                                                            activeExplainerSource = "hero_vital"
+                                                            reveal {
+                                                                activeExplainerId = v.explainerId
+                                                                activeExplainerSource = "hero_vital"
+                                                            }
                                                         }
                                                     )
                                                     if (snapshot.heroFolds) {
@@ -557,7 +566,7 @@ fun TodayScreen(
                                                     snapshot.scoreRevision?.let { rev ->
                                                         ScoreRevisionNoticeCard(
                                                             revision = rev,
-                                                            onClick = { showRevisionSheet = true }
+                                                            onClick = { reveal { showRevisionSheet = true } }
                                                         )
                                                     }
                                                 }
@@ -596,8 +605,10 @@ fun TodayScreen(
                                                 LastNightSectionCard(
                                                     lastNight = ln,
                                                     onOpenExplainer = { id, source ->
-                                                        activeExplainerId = id
-                                                        activeExplainerSource = source ?: "last_night_hr"
+                                                        reveal {
+                                                            activeExplainerId = id
+                                                            activeExplainerSource = source ?: "last_night_hr"
+                                                        }
                                                     },
                                                     onCorrectSleepTimes = { onOpenSleepTimes(snapshot.selectedIso) }
                                                 )
@@ -614,8 +625,10 @@ fun TodayScreen(
                                                 VitalsSectionCard(
                                                     vitals = vt,
                                                     onOpenVital = { v ->
-                                                        activeExplainerId = v.explainerId
-                                                        activeExplainerSource = "vitals"
+                                                        reveal {
+                                                            activeExplainerId = v.explainerId
+                                                            activeExplainerSource = "vitals"
+                                                        }
                                                     }
                                                 )
                                             }
@@ -631,8 +644,10 @@ fun TodayScreen(
                                                 ActivitySectionCard(
                                                     activity = act,
                                                     onOpenExplainer = { id, _ ->
-                                                        activeExplainerId = id
-                                                        activeExplainerSource = "activity"
+                                                        reveal {
+                                                            activeExplainerId = id
+                                                            activeExplainerSource = "activity"
+                                                        }
                                                     }
                                                 )
                                             }
@@ -650,8 +665,10 @@ fun TodayScreen(
                                                     use24HourClock = snapshot.use24HourClock,
                                                     onScrubActivity = { lastScrubMs = SystemClock.elapsedRealtime() },
                                                     onOpenExplainer = { id, _ ->
-                                                        activeExplainerId = id
-                                                        activeExplainerSource = "through_the_day"
+                                                        reveal {
+                                                            activeExplainerId = id
+                                                            activeExplainerSource = "through_the_day"
+                                                        }
                                                     }
                                                 )
                                             }
@@ -743,8 +760,10 @@ fun TodayScreen(
                 ScoreComparisonDialog(
                     score = liveScore,
                     onExplain = {
-                        activeExplainerId = liveScore.explainerId
-                        activeExplainerSource = "hero_score"
+                        reveal {
+                            activeExplainerId = liveScore.explainerId
+                            activeExplainerSource = "hero_score"
+                        }
                     },
                     onDismiss = { activeComparisonTitle = null }
                 )
