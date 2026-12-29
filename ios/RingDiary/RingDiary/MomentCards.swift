@@ -24,7 +24,7 @@ private struct MomentNumber: View {
     let value: String
     var unit: String? = nil
     var ink: Color = Ink.primary
-    /// What flies into it at this time of day: the number shows once it has landed, or at a tap.
+    /// What flies into it at this time of day: the number shows once it has landed, or at a tap. A long press lets it fly again.
     var arrival: Arrival.Moment? = nil
     @State private var arriving = Arriving()
 
@@ -52,6 +52,7 @@ private struct MomentNumber: View {
         // Said at once, also while the number is still hidden.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label), \(value)" + (unit.map { " \($0)" } ?? ""))
+        .contextMenu { FlyAgainButton(moment: arrival, arriving: arriving) }
     }
 }
 
@@ -443,10 +444,13 @@ struct NightPageCard: View {
                 .frame(height: SwarmFlight.moon * 2 + Space.xxl)
                 .contentShape(Rectangle())
                 .onTapGesture { arriving.finish(arrival) }
+                .contextMenu { FlyAgainButton(moment: arrival, arriving: arriving) }
                 .accessibilityHidden(true)
             Text(TodayMoment.nightTitle)
                 .font(.system(.largeTitle, design: .rounded, weight: .semibold))
                 .foregroundStyle(Self.amber)
+                // VoiceOver doesn't stop at the moon.
+                .accessibilityActions { FlyAgainButton(moment: arrival, arriving: arriving) }
             Text(TodayMoment.nightLine)
                 .font(DashFont.body)
                 .foregroundStyle(Self.amberDim)
