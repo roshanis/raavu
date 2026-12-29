@@ -308,7 +308,8 @@ final class ArrivalTests: XCTestCase {
                 XCTAssertLessThan(hypot(way.x, way.y), 6, "\(i) at \(time)")
                 XCTAssertLessThan(abs(swarm.all[i].tilt - before[i].tilt), 0.12, "\(i) at \(time)")
                 XCTAssertLessThan(abs(swarm.all[i].open - before[i].open), 0.07, "\(i) at \(time)")
-                XCTAssertLessThan(abs(swarm.all[i].y), 80, "\(i) at \(time): not over the words above or below")
+                // The words above the number end 49 points over its middle, and the ones below it begin 57 points under it.
+                XCTAssert((-52...57).contains(swarm.all[i].y), "\(i) at \(time): \(swarm.all[i].y), behind the words")
             }
             let x = swarm.all.reduce(0) { $0 + $1.x } / Double(swarm.all.count)
             let apart = swarm.all.reduce(0) { $0 + ($1.x - x) * ($1.x - x) } / Double(swarm.all.count)
@@ -425,15 +426,21 @@ final class ArrivalTests: XCTestCase {
     func testTheFirefliesRiseAsOneAndLightInWaves() {
         var swarm = Fireflies(width: 360, height: 264, moon: 70)
         XCTAssertTrue(swarm.all.allSatisfy { $0.y > 70 }, "low down, and still dark")
-        var before = swarm.all
+        var before = swarm.all, low = [0.0, 0.0], high = low
         for picture in 1...150 {
             swarm.fly(1.0 / 30)
             for (i, f) in swarm.all.enumerated() {
                 XCTAssertLessThan(hypot(f.x - before[i].x, f.y - before[i].y), 6.5, "\(i) at \(picture)")
                 XCTAssertLessThan(abs(f.x), 180)
+                // The words "Good night" begin 102 points under the middle of the picture, and it ends 30 points farther down.
+                if f.light >= 0.03 { XCTAssertLessThan(f.y, 106, "\(i) at \(picture): out of an edge and not out of the dark") }
+                if (84..<102).contains(f.y) { low[0] += 1; low[1] += f.light >= 0.03 ? 1 : 0 }
+                if (20..<38).contains(f.y) { high[0] += 1; high[1] += f.light >= 0.03 ? 1 : 0 }
             }
             before = swarm.all
         }
+        XCTAssertLessThan(low[1] / low[0], 0.35, "only a few light up so low")
+        XCTAssertGreaterThan(high[1] / high[0], 0.95)
         var near = 0.0, any = 0.0, count = 0.0
         for i in stride(from: 0, to: swarm.all.count, by: 6) {
             let f = swarm.all[i]

@@ -116,11 +116,11 @@ public struct Butterflies: Sendable {
     /// In from beyond the right edge, over the top to the left, and round where the number will stand.
     private static func body(at time: Double, width: Double) -> SwarmBody {
         let half = width / 2 / unit
-        return SwarmBody(time: time, long: 1.3, pace: 1.25, edge: SwarmPlace(x: .infinity, y: 0.95)) { then in
+        return SwarmBody(time: time, long: 1.3, pace: 1.25, edge: SwarmPlace(x: .infinity, y: 0.75)) { then in
             // How far away the head still is: 1 at the start, just outside the picture, then nearer and nearer.
             let away = Swarm.after(0.6 - then, soft: 0.35) / 0.66, round = 0.3 - 1.75 * Swarm.after(then - 0.2, soft: 0.25)
-            return SwarmPlace(x: cos(round) * (0.6 * half + (0.4 * half + 0.25) * away), y: sin(round) * 0.47 + 0.05)
-        } half: { along in 0.44 * SwarmBody.round(along, waist: time * 1.25) + 0.015 }
+            return SwarmPlace(x: cos(round) * (0.6 * half + (0.4 * half + 0.25) * away), y: sin(round) * 0.32 + 0.08)
+        } half: { along in 0.35 * SwarmBody.round(along, waist: time * 1.25) + 0.015 }
     }
 
     /// Neighbours in the air become neighbours in the number. The swarm is still turning, so what counts is where each

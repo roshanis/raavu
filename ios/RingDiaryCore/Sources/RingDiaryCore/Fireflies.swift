@@ -101,6 +101,9 @@ public struct Fireflies: Sendable {
         let on = 1 - Swarm.eased((t - flies - gathers - stays - f.out * fades * 0.85) / (fades * 0.15))
         // In the air waves of light run through them; in the moon each lights up by itself.
         let air = 0.2 + 0.1 * pulse + 0.7 * wave, moon = 0.52 + 0.5 * pulse
-        f.light = min(1, on * Swarm.eased(t / 1.5) * Swarm.mix(air, moon, near))
+        // Dark at the foot of the picture, where words stand. Each lights up at a height of its own, so that the swarm comes out
+        // of the dark and not out of an edge.
+        let high = Swarm.eased((0.82 - 0.5 * f.out - f.y / max(1, unit)) / 0.18)
+        f.light = min(1, on * Swarm.eased(t / 1.5) * Swarm.mix(air * high, moon, near))
     }
 }
