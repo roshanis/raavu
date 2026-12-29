@@ -19,11 +19,22 @@ struct ScorePointsRequest: Identifiable {
 
 struct ScorePointsSheet: View {
     let request: ScorePointsRequest
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Starlings around the score: close together for a high one, loose for a low one, always in the score's own colour.
+    private func ring(_ score: Int) -> some View {
+        FlockView(shape: .ring(score: score), colors: [request.color], gathers: true, fliesFirst: 0.6, count: 2_400)
+            .frame(height: 220)
+            .overlay { Text("\(score)").font(DashFont.leadNumber).foregroundStyle(Ink.primary) }
+            // The heading under it says the same.
+            .accessibilityHidden(true)
+    }
 
     var body: some View {
         let points = request.points
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
+                if !typeSize.isAccessibilitySize { ring(points.score) }
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Text("\(request.title) \(points.score)")
                         .font(.title2.weight(.bold))

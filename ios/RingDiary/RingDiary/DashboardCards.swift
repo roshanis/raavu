@@ -206,11 +206,16 @@ struct ScoreHero: View {
     /// Sample mode only (screenshots): the card that opens by itself once the hero is on screen
     /// (TodayView.demoExplainer). Always nil in normal use.
     var demoExplainer: Explainer? = nil
+    /// The same for "Why this score?".
+    var demoPoints = false
     /// The clock now as a minute of the day, for today's page only (nil for any other day): from 18:00
     /// the Ambient look shows the evening page (`AmbientLook`).
     var minuteOfDay: Int? = nil
     /// The day's steps, for the evening recap.
     var daySteps: Int? = nil
+    /// The morning's starlings (`Arrival`): the first score and its words show once they have landed on it, or at a tap.
+    var arrival: Arrival.Moment? = nil
+    @State private var arriving = Arriving()
     @AppStorage(AmbientLook.key) private var lookRaw = AmbientLook.defaultLook.rawValue
     /// Sample mode only: the demo card has opened once this launch, so a later appear (back from another
     /// tab, a swipe to another day) never opens it again.
@@ -366,16 +371,18 @@ struct ScoreHero: View {
         .sheet(item: $pointsRequest) { r in
             ScorePointsSheet(request: r)
         }
+        .opensSheet(explainer != nil || pointsRequest != nil)
         // Privacy mode turned on while the sheet is open: the sheet goes too.
         .onChange(of: redactionReasons.contains(.placeholder)) { _, hidden in
             if hidden { pointsRequest = nil }
         }
         .task {
             // Sample mode only: open one card, as a tap would, once the page has settled. Once per launch.
-            guard let demo = demoExplainer, !Self.demoCardOpened else { return }
+            guard demoExplainer != nil || demoPoints, !Self.demoCardOpened else { return }
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled, !Self.demoCardOpened, explainer == nil else { return }
             Self.demoCardOpened = true
+            guard let demo = demoExplainer else { return pointsRequest = leadPoints }
             if let s = scores.first(where: { Explainer(score: $0.title) == demo }) {
                 explain(s)
             } else {
@@ -383,6 +390,14 @@ struct ScoreHero: View {
                                              vital: vitals.first { Explainer($0.kind) == demo })
             }
         }
+    }
+
+    /// At accessibility text sizes the scores are rows, and nothing flies into them.
+    private var landing: Arrival.Moment? { typeSize.isAccessibilitySize ? nil : arrival }
+
+    /// A tap on the first score while the birds are on their way shows it. Every other tap opens its card.
+    private func tapped(_ s: HeroScore) {
+        if s.id == scores.first?.id, arriving.hides(landing) { arriving.finish(landing) } else { explain(s) }
     }
 
     /// Opens a score's explainer card, with the score it was opened from ("Today: 82 out of 100 · Good").
@@ -401,7 +416,7 @@ struct ScoreHero: View {
 
     /// A score as a button: a tap opens its card, a long press shows yesterday and the averages.
     private func scoreButton<Content: View>(_ s: HeroScore, @ViewBuilder label: () -> Content) -> some View {
-        Button { explain(s) } label: { label() }
+        Button { tapped(s) } label: { label() }
             .buttonStyle(.plain)
             .contextMenu {
                 if let comp = comparison(for: s) {
@@ -456,31 +471,37 @@ struct ScoreHero: View {
                 .font(.footnote.weight(.medium))
                 .tracking(1.4)
                 .foregroundStyle(Ink.secondary)
+                .staysClear(of: arriving.flight)
             Text(s.score.map(String.init) ?? "–")
                 .font(DashFont.leadNumber)
                 .foregroundStyle(s.score == nil ? Ink.secondary : Ink.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .contentTransition(.numericText())
-            bandLine(s)
-            Text(line)
-                .font(DashFont.body)
-                .foregroundStyle(Ink.primary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Space.m)
-                .padding(.vertical, 6)
-                .background(Surface.hairline.opacity(line == " " ? 0 : 0.6), in: Capsule())
-                .padding(.top, Space.xs)
-            if isBest {
-                Text(AmbientLook.bestLine)
-                    .font(DashFont.caption)
-                    .foregroundStyle(Ink.secondary)
+                .arrives(landing, arriving, number: s.score.map(String.init) ?? "–")
+            VStack(spacing: Space.xs) {
+                bandLine(s)
+                Text(line)
+                    .font(DashFont.body)
+                    .foregroundStyle(Ink.primary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Space.m)
+                    .padding(.vertical, 6)
+                    .background(Surface.hairline.opacity(line == " " ? 0 : 0.6), in: Capsule())
+                    .padding(.top, Space.xs)
+                if isBest {
+                    Text(AmbientLook.bestLine)
+                        .font(DashFont.caption)
+                        .foregroundStyle(Ink.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .waits(landing, with: arriving)
         }
         .frame(maxWidth: .infinity)
+        .compositingGroup()   // for `staysClear`
         .contentShape(Rectangle())
     }
 
@@ -1285,6 +1306,7 @@ struct VitalsCard: View {
         .sheet(item: $explainer) { r in
             ExplainerCard(explainer: r.explainer, current: r.current, asOf: r.asOf, vital: r.vital)
         }
+        .opensSheet(explainer != nil)
     }
 }
 
@@ -1577,15 +1599,15 @@ struct ActivityCard: View {
     /// read made today. The steps then say "As of 07:42" and the steps chart shades the hours since then
     /// as not synced yet, so they never look like hours without steps.
     var stepsReadAt: Date? = nil
-    /// The page holds all of the last sync, and no other tab, page or sheet is in front of it: the shower of
-    /// sparkles may start.
-    var showerMayStart = false
-    /// Sample mode only: this moment of the shower, held still for a picture.
-    var showerHeldAt: Double? = nil
+    /// The page holds all of the last sync, and no other tab, page or sheet is in front of it: the starlings may rise.
+    var birdsMayStart = false
+    /// Sample mode only: this moment of their flight, held still for a picture.
+    var birdsHeldAt: Double? = nil
     @Environment(\.units) private var unitSystem
     @AppStorage(DisplayPreferences.hideCaloriesKey) private var hideCalories = false
-    @AppStorage(SparkleShower.playedDayKey) private var showerDay = ""
-    @State private var showerStart: Date?
+    @AppStorage(StepBirds.playedDayKey) private var birdsDay = ""
+    @State private var birds: SwarmFlight?
+    @State private var bar = CGSize.zero
     @State private var lineInSight = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.appCovered) private var appCovered
@@ -1630,9 +1652,14 @@ struct ActivityCard: View {
                             Text("steps").font(DashFont.body).foregroundStyle(Ink.secondary)
                         }
                     }
+                    .staysClear(of: birds)
                     if let target {
                         PercentBar(value: target.barPercent(steps: steps), color: Metric.activity, height: 8)
-                        if isWellPast { wellPastLine }
+                            .onGeometryChange(for: CGSize.self) { $0.size } action: { bar = $0 }
+                            .background { flight }
+                            // Behind the words around it.
+                            .zIndex(-1)
+                        if isWellPast { wellPastLine.staysClear(of: birds) }
                     }
                     Text(UnitFormatting.activityDetails(distanceM: page.distanceM, kcal: page.kcal,
                                                         activeHours: page.activeHours,
@@ -1640,16 +1667,20 @@ struct ActivityCard: View {
                                                         hideCalories: hideCalories))
                         .font(.footnote).foregroundStyle(Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .staysClear(of: birds)
                     if let pace = stepPace {
                         Text(pace.summaryLine)
                             .font(.footnote).foregroundStyle(Ink.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .staysClear(of: birds)
                     }
                     Text(targetLine(target))
                         .font(.footnote).foregroundStyle(Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let asOf { asOfLine(asOf) }
+                        .staysClear(of: birds)
+                    if let asOf { asOfLine(asOf).staysClear(of: birds) }
                 }
+                .compositingGroup()   // for `staysClear`
                 .accessibilityElement(children: .combine)
                 if let hourly = page.hourly {
                     Module(title: "Steps per hour", value: DashboardWording.busiestTitle(hourly),
@@ -1675,18 +1706,22 @@ struct ActivityCard: View {
             let next = await workouts.after(workoutsLook) { await HealthKitWorkouts.load(day: $0) }
             if !Task.isCancelled { workouts = next }
         }
-        .overlay { shower }
-        .onChange(of: showerMoment, initial: true) { _, now in
+        .onChange(of: birdsMoment, initial: true) { _, now in
             if !now.wellPast { lineInSight = false }   // the line is gone, and says so itself only while it is there
-            if !now.goesOn(playedDay: showerDay) { showerStart = nil }
+            if !now.goesOn(playedDay: birdsDay), birdsHeldAt == nil { birds = nil }
         }
-        .task(id: showerMoment) {
-            let now = showerMoment
-            guard now.starts(playedDay: showerDay) else { return }
-            try? await Task.sleep(for: .seconds(SparkleShower.settles))
-            guard !Task.isCancelled else { return }   // the moment has changed, or the card is gone
-            showerDay = now.day
-            showerStart = Date()
+        .task(id: birdsMoment) {
+            let now = birdsMoment
+            guard now.starts(playedDay: birdsDay) else { return }
+            try? await Task.sleep(for: .seconds(StepBirds.settles))
+            guard !Task.isCancelled, bar.width > 0 else { return }   // the moment has changed, or the card is gone
+            birdsDay = now.day
+            birds = overTheBar()
+        }
+        .onChange(of: bar.width > 0, initial: true) { _, measured in
+            guard measured, let birdsHeldAt else { return }
+            birds = overTheBar()
+            birds?.hold(at: birdsHeldAt)
         }
     }
 
@@ -1694,30 +1729,36 @@ struct ActivityCard: View {
         !redactionReasons.contains(.placeholder) && dailyTarget?.isWellPast(steps: page.steps) == true
     }
 
-    /// What `SparkleShower` decides on, read again with every change of the card.
-    private var showerMoment: SparkleShower.Moment {
-        SparkleShower.Moment(day: page.iso, isToday: isToday, wellPast: isWellPast, reduceMotion: reduceMotion,
-                             inSight: lineInSight && scenePhase == .active && !appCovered, complete: showerMayStart)
+    /// What `StepBirds` decides on, read again with every change of the card.
+    private var birdsMoment: StepBirds.Moment {
+        StepBirds.Moment(day: page.iso, isToday: isToday, wellPast: isWellPast,
+                         moves: !reduceMotion && !PowerMode.shared.isLow,
+                         inSight: lineInSight && scenePhase == .active && !appCovered, complete: birdsMayStart)
     }
 
-    /// Falls over the card and takes no tap from it. VoiceOver has the words under the bar.
-    @ViewBuilder private var shower: some View {
-        if let showerHeldAt {
-            SparkleShowerView(start: .now, heldAt: showerHeldAt)
-        } else if let showerStart, showerMoment.goesOn(playedDay: showerDay) {
-            SparkleShowerView(start: showerStart)
-                .task(id: showerStart) {
-                    try? await Task.sleep(for: .seconds(SparkleShower.seconds))
-                    if !Task.isCancelled { self.showerStart = nil }   // cancelled, it may be another shower's
+    /// How far they fly around the bar.
+    private var air: CGSize { CGSize(width: bar.width + 2 * Space.m, height: 156) }
+
+    private func overTheBar() -> SwarmFlight { .overTheBar(long: bar.width, thick: bar.height, canvas: air) }
+
+    /// They rise from the full bar and land on it again. VoiceOver has the words under it.
+    @ViewBuilder private var flight: some View {
+        if let birds, birdsHeldAt != nil || birdsMoment.goesOn(playedDay: birdsDay) {
+            SwarmView(flight: birds)
+                .frame(width: air.width, height: air.height)
+                .task(id: ObjectIdentifier(birds)) {
+                    guard birdsHeldAt == nil else { return }
+                    try? await Task.sleep(for: .seconds(StepBirds.flight.seconds))
+                    if !Task.isCancelled { self.birds = nil }   // cancelled, it may be another flight's
                 }
         }
     }
 
-    /// What stays on a day well past its target, today's and any earlier day's (issue 168): a small sparkle that
+    /// What stays on a day well past its target, today's and any earlier day's (issue 168): a small bird that
     /// doesn't move, and the words, which VoiceOver reads. Nothing counts these days.
     private var wellPastLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Image(systemName: "sparkles").accessibilityHidden(true)
+            Image(systemName: "bird").accessibilityHidden(true)
             Text(DailyTargetWording.wellPastLine).fixedSize(horizontal: false, vertical: true)
         }
         .font(.footnote).foregroundStyle(Metric.activityInk)
@@ -2316,6 +2357,8 @@ struct ScoreTrendRow: View {
     let inProgress: Bool
     /// The explainer card behind the info button next to the title.
     var info: Explainer? = nil
+    /// Starlings land on the days when the row first shows and when the range changes (`NightBirds`).
+    var birds = false
     @State var scrub: String? = nil
     /// The chart's width, for the dates that fit under it (`dayAxis`).
     @State var chartWidth: CGFloat = 0
@@ -2330,6 +2373,7 @@ struct ScoreTrendRow: View {
         let finished = trendPoints(zip(days, row.finished).map { (label: $0.label, value: $1.map(Double.init)) })
         VStack(alignment: .leading, spacing: Space.s) {
             ChartTitle(title: title, value: row.title(chosen: scrub), color: ink, info: info)
+                .zIndex(1)   // in front of the birds
             if finished.isEmpty && row.today == nil {
                 Text("No scores in these days.").font(.footnote).foregroundStyle(Ink.secondary)
                     .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
@@ -2350,6 +2394,9 @@ struct ScoreTrendRow: View {
                 .chartYScale(domain: row.domain)
                 .chartYAxis { dashYAxis(row.ticks, text: axisText) { DashboardWording.number($0, decimals: 0) } }
                 .chartXSelection(value: $scrub)
+                .chartBackground { proxy in
+                    if birds { nightBirds(finished, proxy) }
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(title) over \(days.count) days")
                 .accessibilityValue(row.spoken)
@@ -2365,6 +2412,16 @@ struct ScoreTrendRow: View {
                 }
             }
         }
+    }
+
+    /// Where the birds land: on the days' own points.
+    private func nightBirds(_ points: [LinePoint<String>], _ proxy: ChartProxy) -> NightBirds {
+        NightBirds(range: days.count, places: { (plot: CGRect) -> [CGPoint] in
+            points.compactMap { (point: LinePoint<String>) -> CGPoint? in
+                guard let x = proxy.position(forX: point.x), let y = proxy.position(forY: point.y) else { return nil }
+                return CGPoint(x: plot.minX + x, y: plot.minY + y)
+            }
+        }, plot: proxy.plotFrame)
     }
 }
 
@@ -2385,7 +2442,9 @@ struct ScoresTrendCard: View {
                     ScoreTrendRow(title: "Readiness", color: Metric.readiness, ink: Metric.readinessInk, days: days,
                                   value: { $0.readiness }, showsAxis: false, inProgress: false, info: .readiness)
                     ScoreTrendRow(title: "Sleep", color: Metric.sleep, ink: Metric.sleepInk, days: days,
-                                  value: { $0.sleep }, showsAxis: false, inProgress: false, info: .sleep)
+                                  value: { $0.sleep }, showsAxis: false, inProgress: false, info: .sleep, birds: true)
+                        // The birds fly behind the words of the rows around this one.
+                        .zIndex(-1)
                     ScoreTrendRow(title: "Activity", color: Metric.activity, ink: Metric.activityInk, days: days,
                                   value: { $0.activity }, showsAxis: true,
                                   inProgress: activityInProgress, info: .activity)

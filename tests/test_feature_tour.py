@@ -2,7 +2,7 @@
 
 A line under "### Added" in CHANGELOG.md, from 0.7.2 on, ends with the feature tour's entry for it:
 
-    - **A small sparkle ...** ... <!-- tour: step-sparkle -->
+    - **Starlings on Today ...** ... <!-- tour: starlings -->
 
 or, when nobody using the app can see or use it, with the reason: `<!-- tour: none, a tool for developers -->`. What the tour
 and "New in Raavu" show, and when, is FeatureTourTests' (Swift).
@@ -99,7 +99,7 @@ def test_what_the_check_finds():
 
 
 def test_the_mark_is_strict():
-    for ok in ("a <!-- tour: step-sparkle -->", "a <!-- tour: a, b-2 -->", "a <!-- tour: none, CI only -->"):
+    for ok in ("a <!-- tour: step-bird -->", "a <!-- tour: a, b-2 -->", "a <!-- tour: none, CI only -->"):
         assert MARK.search(ok), ok
     for bad in ("a", "a <!-- tour: none -->", "a <!-- tour: none, no -->", "a <!-- tour: -->", "a <!-- tour: x --> b"):
         assert not MARK.search(bad), bad
@@ -127,7 +127,7 @@ def test_new_people_get_the_tour_and_others_the_news_once():
     sheet = (APP / "FeatureTourViews.swift").read_text(encoding="utf-8")
     assert ".onChange(of: scenePhase == .active && !appCovered, initial: true)" in sheet and "if canBeRead { shown() }" in sheet
     assert "showingNews = !news.isEmpty" in main
-    # The day's one shower of sparkles waits until that page is closed.
+    # What flies on Today, once each, waits until that page is closed.
     assert "inFront: tab == .today && !showingNews)" in main
 
 

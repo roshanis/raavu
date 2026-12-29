@@ -18,11 +18,15 @@ func stepPace(page: DayPage, stepsReadAt: Date?) -> StepPaceSummary? {
                                       history: history)
 }
 
-/// The big number at the top of a moment card, with its small capital label above it.
+/// The big number at the top of a moment card, with its small capital label above it and, where it has one, its unit under it.
 private struct MomentNumber: View {
     let label: String
     let value: String
+    var unit: String? = nil
     var ink: Color = Ink.primary
+    /// What flies into it at this time of day: the number shows once it has landed, or at a tap.
+    var arrival: Arrival.Moment? = nil
+    @State private var arriving = Arriving()
 
     var body: some View {
         VStack(spacing: Space.xs) {
@@ -30,14 +34,24 @@ private struct MomentNumber: View {
                 .font(DashFont.caption)
                 .tracking(1.5)
                 .foregroundStyle(Ink.secondary)
+                .staysClear(of: arriving.flight)
             Text(value)
                 .font(DashFont.leadNumber)
                 .foregroundStyle(ink)
                 .minimumScaleFactor(0.6)
                 .lineLimit(1)
+                .arrives(arrival, arriving, number: value)
+            if let unit {
+                Text(unit).font(DashFont.body).foregroundStyle(Ink.secondary).staysClear(of: arriving.flight)
+            }
         }
         .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
+        .compositingGroup()   // for `staysClear`
+        .contentShape(Rectangle())
+        .onTapGesture { arriving.finish(arrival) }
+        // Said at once, also while the number is still hidden.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label), \(value)" + (unit.map { " \($0)" } ?? ""))
     }
 }
 
@@ -93,13 +107,15 @@ struct StepsNowCard: View {
     let stepsReadAt: Date?
     /// The clock the page's moment was read at, for how old the read is.
     let minuteOfDay: Int
+    /// The butterflies (`Arrival`).
+    var arrival: Arrival.Moment? = nil
 
     var body: some View {
         let pace = stepPace(page: page, stepsReadAt: stepsReadAt)
         VStack(spacing: Space.m) {
             MomentNumber(label: TodayMoment.stepsNowTitle,
                          value: TodayMoment.stepsValue(steps: page.steps, read: stepsReadAt != nil),
-                         ink: Metric.activityInk)
+                         ink: Metric.activityInk, arrival: arrival)
             if stepsReadAt == nil {
                 Text(TodayMoment.noStepsYet).font(DashFont.caption).foregroundStyle(Ink.secondary)
                     .multilineTextAlignment(.center)
@@ -253,19 +269,19 @@ struct YourDayCard: View {
     let stepsReadAt: Date?
     /// "In progress" while today's steps were last read before 21:00 (`DashboardWording.activityInProgress`).
     let activityInProgress: Bool
+    /// The water (`Arrival`).
+    var arrival: Arrival.Moment? = nil
 
     var body: some View {
         let pace = stepPace(page: page, stepsReadAt: stepsReadAt)
         VStack(spacing: Space.m) {
             MomentNumber(label: TodayMoment.yourDayTitle,
-                         value: TodayMoment.stepsValue(steps: page.steps, read: stepsReadAt != nil))
+                         value: TodayMoment.stepsValue(steps: page.steps, read: stepsReadAt != nil),
+                         unit: stepsReadAt == nil ? nil : page.steps == 1 ? "step" : "steps", arrival: arrival)
             if stepsReadAt == nil {
                 // Never "0 steps" for a day whose steps were not read: the same line as the afternoon card.
                 Text(TodayMoment.noStepsYet).font(DashFont.caption).foregroundStyle(Ink.secondary)
                     .multilineTextAlignment(.center)
-            } else {
-                Text(page.steps == 1 ? "step" : "steps").font(DashFont.body).foregroundStyle(Ink.secondary)
-                    .padding(.top, -Space.s)
             }
             if let pace {
                 if let usual = TodayMoment.paceLine(usualByNow: pace.usualByNow, throughHour: pace.throughHour) {
@@ -408,7 +424,10 @@ struct BackToNightButton: View {
 struct NightPageCard: View {
     let wakeMinute: Int
     let batteryLine: String?
+    /// The fireflies (`Arrival`): they make a moon, and once they have gone out the small one stands there again.
+    var arrival: Arrival.Moment? = nil
     let onShow: () -> Void
+    @State private var arriving = Arriving()
 
     static let amber = Color(red: 0.85, green: 0.63, blue: 0.40)
     static let amberDim = Color(red: 0.60, green: 0.48, blue: 0.33)
@@ -419,7 +438,11 @@ struct NightPageCard: View {
             Image(systemName: "moon")
                 .font(.system(size: 44, weight: .light))
                 .foregroundStyle(Self.amber)
-                .padding(.top, Space.xxl)
+                .arrives(arrival, arriving, number: nil)
+                .frame(maxWidth: .infinity)
+                .frame(height: SwarmFlight.moon * 2 + Space.xxl)
+                .contentShape(Rectangle())
+                .onTapGesture { arriving.finish(arrival) }
                 .accessibilityHidden(true)
             Text(TodayMoment.nightTitle)
                 .font(.system(.largeTitle, design: .rounded, weight: .semibold))
@@ -445,7 +468,7 @@ struct NightPageCard: View {
             .padding(.top, Space.xxl)
         }
         .padding(Space.xl)
-        .padding(.top, 60)
+        .padding(.top, Space.xxl)
         .frame(maxWidth: .infinity)
         .environment(\.colorScheme, .dark)
         .id("nightPage")

@@ -94,6 +94,10 @@ private struct AppCoveredKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct PageInFrontKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
     /// App lock's cover or the deletion's screen is in front of the whole app.
     var appCovered: Bool {
@@ -101,11 +105,31 @@ extension EnvironmentValues {
         set { self[AppCoveredKey.self] = newValue }
     }
 
+    /// Nothing is in front of this page: no other tab, page or sheet, a card's own sheet included (`opensSheet`). What moves
+    /// on a page (`SwarmView`) isn't drawn behind one.
+    var pageInFront: Bool {
+        get { self[PageInFrontKey.self] }
+        set { self[PageInFrontKey.self] = newValue }
+    }
+
     /// The units on screen, worked out in one place (RingDiaryApp) and handed to every screen and sheet, so a
     /// change of the phone's units reaches them all without making a screen again.
     var units: UnitSystem {
         get { self[UnitsKey.self] }
         set { self[UnitsKey.self] = newValue }
+    }
+}
+
+/// Whether a card of the page has opened a sheet.
+struct SheetOpenKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = nextValue() || value }
+}
+
+extension View {
+    /// Beside the `.sheet` of a card: its page hears that something is in front of it (`pageInFront`).
+    func opensSheet(_ isOpen: Bool) -> some View {
+        transformPreference(SheetOpenKey.self) { $0 = $0 || isOpen }
     }
 }
 

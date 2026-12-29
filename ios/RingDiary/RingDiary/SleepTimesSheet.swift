@@ -18,6 +18,7 @@ struct SleepTimesRow: View {
                 .frame(minHeight: 44, alignment: .leading)
         }
         .sheet(isPresented: $open) { SleepTimesSheet(day: day) }
+        .opensSheet(open)
     }
 }
 
