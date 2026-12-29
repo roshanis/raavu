@@ -24,7 +24,7 @@ def test_activity_card_passes_body_signals_and_its_bar_uses_the_days_target():
     assert "let resting = page.vitals.first { $0.kind == .restingHR }" in line
     assert "let readings = page.dayHR.map { p -> RaisedHeartRate.Reading in" in line
     assert "let raised = RaisedHeartRate.compute(readings, restingHR: resting?.mean ?? resting?.value ?? 60)" in line
-    assert line.rstrip().endswith("return DailyTargetWording.line(raised: raised, target: target)")
+    assert line.rstrip().endswith("return DailyTargetWording.line(raised: raised, target: target, soFar: isToday)")
     # No Readiness score, no target: no bar, no "of 9,000 steps", the no-target line (issue 23, 0.5.2).
     assert "DynamicDailyTarget.forDayIfReady(" in src and "DynamicDailyTarget.forDay(" not in src
     card = src[src.index("struct ActivityCard"):src.index("private var stepPace")]

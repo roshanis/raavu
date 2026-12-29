@@ -111,10 +111,10 @@ public enum DailyTargetWording {
     public static let wellPastLine = "Well past the day's target"
 
     /// "Steady day target: 9,000 steps." With a raised heart rate that day, the minutes come first and how they are
-    /// made comes last.
-    public static func line(raised: RaisedHeartRate?, target: DynamicDailyTarget?) -> String {
+    /// made comes last. `soFar`: today, where the minutes name the time of the last reading.
+    public static func line(raised: RaisedHeartRate?, target: DynamicDailyTarget?, soFar: Bool = false) -> String {
         let goal = target.map { "\($0.title) target: \(Wording.steps($0.stepGoal) ?? "\($0.stepGoal)") steps." } ?? noTargetLine
-        guard let minutes = raised?.line else { return goal }
+        guard let minutes = raised?.line(soFar: soFar) else { return goal }
         return "\(minutes) \(goal) \(RaisedHeartRate.howMade)"
     }
 }

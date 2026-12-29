@@ -19,6 +19,17 @@ final class RaisedHeartRateTests: XCTestCase {
         }
     }
 
+    /// A sync that reads only the steps makes the card's "As of" newer than the heart rate, so today names its own time.
+    func testTodayNamesTheTimeOfTheLastReading() throws {
+        let raised = try XCTUnwrap(RaisedHeartRate.compute(day([72, 115, 115, 140, 72], gap: 10, from: 555), restingHR: 60))
+        XCTAssertEqual(raised.lastMinute, 595)
+        XCTAssertEqual(DailyTargetWording.line(raised: raised, target: .forDay(readiness: 78), soFar: true),
+                       "Heart rate raised for 30\u{00A0}m by 09:55, high for 10\u{00A0}m of it. Steady day target: 9,000 steps. "
+                       + "The minutes are a rough estimate from the day's heart rate readings.")
+        XCTAssertEqual(raised.line(soFar: false), "Heart rate raised for 30\u{00A0}m, high for 10\u{00A0}m of it.")
+        XCTAssertNil(try XCTUnwrap(RaisedHeartRate.compute(day([72, 72], gap: 10), restingHR: 60)).line(soFar: true))
+    }
+
     func testWhereRaisedAndHighBegin() throws {
         for (bpm, minutes, high) in [(109, 0, 0), (110, 10, 0), (134, 10, 0), (135, 10, 10)] {
             let raised = try XCTUnwrap(RaisedHeartRate.compute(day([72, Double(bpm), Double(bpm)], gap: 5), restingHR: 60))

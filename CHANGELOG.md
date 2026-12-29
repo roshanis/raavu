@@ -8,7 +8,7 @@ For 0.7.3, the fitness release.
 
 ### Added
 
-- **Minutes of raised heart rate.** With heart rate logged every 5 or 10 minutes (Ring tab > Sensor logging settings), the Activity card says about how long your heart rate was raised that day, for example "Heart rate raised for 40 m, high for 20 m of it." Raised begins at 40% of your estimated heart rate reserve and high at 60%, where moderate and vigorous effort usually begin. The minutes are part of no score. [docs/SCORES.md](docs/SCORES.md) says how they are estimated and what they can't tell. <!-- tour: raised-heart-rate -->
+- **Minutes of raised heart rate.** With heart rate logged every 5 or 10 minutes (Ring tab > Sensor logging settings), the Activity card says about how long your heart rate was raised that day, for example "Heart rate raised for 40 m, high for 20 m of it." Today's names the time of the last reading. Raised begins at 40% of your estimated heart rate reserve and high at 60%, where moderate and vigorous effort usually begin. The minutes are part of no score. [docs/SCORES.md](docs/SCORES.md) says how they are estimated and what they can't tell. <!-- tour: raised-heart-rate -->
 - **Workouts from your Apple Watch.** Ring tab > Settings > Apple Health > "Show Apple Watch workouts", off until you turn it on, adds the workouts your watch saved in Health to the Activity card of the day they began: the kind, the times, how long, and the average and highest heart rate. Raavu reads them when you open the day and keeps no copy, and no score changes. This is the first thing Raavu reads from Health; Apple's own screen asks you first ([#222](https://github.com/roshanis/raavu/issues/222)). <!-- tour: watch-workouts -->
 
 ### Changed

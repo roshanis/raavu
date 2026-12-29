@@ -1762,7 +1762,7 @@ struct ActivityCard: View {
             return RaisedHeartRate.Reading(minuteOfDay: (c.hour ?? 0) * 60 + (c.minute ?? 0), bpm: p.value)
         }
         let raised = RaisedHeartRate.compute(readings, restingHR: resting?.mean ?? resting?.value ?? 60)
-        return DailyTargetWording.line(raised: raised, target: target)
+        return DailyTargetWording.line(raised: raised, target: target, soFar: isToday)
     }
 
     /// The hour of the day now on the ring's wall clock, for the "now" line on today's chart.
