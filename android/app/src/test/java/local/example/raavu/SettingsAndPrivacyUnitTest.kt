@@ -103,6 +103,25 @@ class SettingsAndPrivacyUnitTest {
         file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false /* c */}""")
         assertTrue("Comments in JSON MUST fail closed to match Swift JSONDecoder", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
 
+        // 4b. Round 3 Point 6: Duplicate top-level "privacyMode" keys (including unicode-escaped
+        //     duplicates) MUST fail closed (covered) in both Kotlin and Swift!
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":true,"privacyMode":false}""")
+        assertTrue("Duplicate privacyMode (true then false) MUST fail closed", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        assertNull(EarlyPrivacyModeReader.readExplicitPrivacyBooleanOrNull(dir))
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"privacyMode":true}""")
+        assertTrue("Duplicate privacyMode (false then true) MUST fail closed", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        assertNull(EarlyPrivacyModeReader.readExplicitPrivacyBooleanOrNull(dir))
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":true,"privacy\u004dode":false}""")
+        assertTrue("Escaped duplicate privacyMode MUST fail closed", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
+        assertNull(EarlyPrivacyModeReader.readExplicitPrivacyBooleanOrNull(dir))
+
+        // 4c. Round 3 Point 3: hasSettingsEntry is false when only raavu-privacy-on exists, true when raavu-settings.json exists.
+        assertTrue(EarlyPrivacyModeReader.hasSettingsEntry(dir))
+        val markerOnlyDir = tempFolder.newFolder("marker-only")
+        File(markerOnlyDir, EarlyPrivacyModeReader.PRIVACY_MARKER_FILE_NAME).writeText("")
+        assertFalse(EarlyPrivacyModeReader.hasSettingsEntry(markerOnlyDir))
+        assertTrue(EarlyPrivacyModeReader.readPrivacyModeSync(markerOnlyDir))
+
         // 5. Wrong kind: readable boolean privacyMode is honored; absent privacyMode fails closed (true).
         file.writeText("""{"kind":"something-else","schema":1,"privacyMode":true}""")
         assertTrue(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
@@ -172,7 +191,7 @@ class SettingsAndPrivacyUnitTest {
             assertTrue(deliveredLatch.await(5, TimeUnit.SECONDS))
             assertEquals(1, delivered.size)
             assertTrue(EarlyPrivacyModeReader.readPrivacyModeSync(dir))
-            SettingsPersistence.clearFailure()
+            SettingsPersistence.clearAllFailures()
 
             // Point 14: Wake-up time change (resetHeldMoment=true) rapidly followed by a second
             // edit (resetHeldMoment=false) must NOT drop resetHeldMoment when the second write wins!
@@ -281,8 +300,9 @@ class SettingsAndPrivacyUnitTest {
                 SettingsPersistence.removeListener(listener2)
             }
 
-            // Point 27: Two quick changes where the first fails and the second succeeds MUST retain
-            // the first failure until a live Activity marks it shown!
+            // Point 27 + Round 3 Point 5: Two quick changes where the first fails (wake_sync_save_failed)
+            // and the second succeeds MUST retain the first failure in openFailures AND preserve
+            // wakeSyncReloadNeeded until dismissed!
             delivered.clear()
             val burstLatch = CountDownLatch(1)
             val gateFail = CountDownLatch(1)
@@ -295,7 +315,8 @@ class SettingsAndPrivacyUnitTest {
                 SettingsPersistence.submitUpdate(
                     activatingPrivacy = false,
                     reloadPages = true,
-                    resetHeldMoment = true
+                    resetHeldMoment = true,
+                    changeKind = SettingsPersistence.ChangeKind.WAKE_TIME
                 ) {
                     gateFail.await(5, TimeUnit.SECONDS)
                     EngineResult.Failure(EngineError("wake_sync_save_failed", "Wake-up save failed"))
@@ -303,7 +324,8 @@ class SettingsAndPrivacyUnitTest {
                 SettingsPersistence.submitUpdate(
                     activatingPrivacy = false,
                     reloadPages = true,
-                    resetHeldMoment = false
+                    resetHeldMoment = false,
+                    changeKind = SettingsPersistence.ChangeKind.COMPACT_DASHBOARD
                 ) {
                     EngineResult.Success(okSnap)
                 }
@@ -311,14 +333,13 @@ class SettingsAndPrivacyUnitTest {
                 assertTrue(burstLatch.await(5, TimeUnit.SECONDS))
                 assertEquals(1, delivered.size)
                 assertTrue("Second edit succeeded", delivered[0].result is EngineResult.Success)
-                val retained = delivered[0].retainedFailure
-                assertNotNull("Point 27: Earlier failure MUST NOT be dropped when follow-up succeeds", retained)
-                assertEquals("wake_sync_save_failed", retained!!.error.code)
-                assertEquals("Wake-up save failed", retained.error.message)
+                assertTrue("Round 3 Point 5: wakeSyncReloadNeeded must stay sticky across follow-up edit", delivered[0].wakeSyncReloadNeeded)
+                val stateAfterBurst = delivered[0].persistenceState
+                assertEquals(1, stateAfterBurst.openFailures.size)
+                assertEquals("wake_sync_save_failed", stateAfterBurst.openFailures[0].code)
+                assertEquals("Wake-up save failed", stateAfterBurst.displayMessage)
 
-                // Until markFailureShown is called (e.g. if Activity rotated mid-burst), the failure
-                // stays retained even across a third succeeding edit!
-                assertEquals(retained, SettingsPersistence.peekUnshownFailure())
+                // Failure stays open across a third unrelated succeeding edit until explicitly dismissed!
                 delivered.clear()
                 val thirdLatch = CountDownLatch(1)
                 val listener4: (SettingsPersistence.Outcome) -> Unit = { outcome ->
@@ -331,18 +352,19 @@ class SettingsAndPrivacyUnitTest {
                     SettingsPersistence.submitUpdate(
                         activatingPrivacy = false,
                         reloadPages = false,
-                        resetHeldMoment = false
+                        resetHeldMoment = false,
+                        changeKind = SettingsPersistence.ChangeKind.HIDE_STRESS
                     ) { EngineResult.Success(okSnap) }
                     assertTrue(thirdLatch.await(5, TimeUnit.SECONDS))
                     assertEquals(
-                        "Unshown failure must stay retained until shown",
+                        "Unrelated succeeding edit must keep earlier open failure visible",
                         "wake_sync_save_failed",
-                        delivered[0].retainedFailure?.error?.code
+                        delivered[0].persistenceState.openFailures.firstOrNull()?.code
                     )
 
-                    // Once marked shown, subsequent succeeding edit clears retainedFailure cleanly.
-                    SettingsPersistence.markFailureShown(retained.failureSeq)
-                    assertNull(SettingsPersistence.peekUnshownFailure())
+                    // Once dismissed, openFailures clears cleanly.
+                    SettingsPersistence.clearDismissibleFailures(stateAfterBurst.latestFailureSeq)
+                    assertTrue(SettingsPersistence.currentState().openFailures.isEmpty())
                     delivered.clear()
                     val fourthLatch = CountDownLatch(1)
                     val listener5: (SettingsPersistence.Outcome) -> Unit = { outcome ->
@@ -355,10 +377,11 @@ class SettingsAndPrivacyUnitTest {
                         SettingsPersistence.submitUpdate(
                             activatingPrivacy = false,
                             reloadPages = false,
-                            resetHeldMoment = false
+                            resetHeldMoment = false,
+                            changeKind = SettingsPersistence.ChangeKind.HIDE_STRESS
                         ) { EngineResult.Success(okSnap) }
                         assertTrue(fourthLatch.await(5, TimeUnit.SECONDS))
-                        assertNull(delivered[0].retainedFailure)
+                        assertTrue(delivered[0].persistenceState.openFailures.isEmpty())
 
                         // Also verify reverse order: first edit succeeds with resetHeldMoment, second fails!
                         delivered.clear()
@@ -374,7 +397,8 @@ class SettingsAndPrivacyUnitTest {
                             SettingsPersistence.submitUpdate(
                                 activatingPrivacy = false,
                                 reloadPages = true,
-                                resetHeldMoment = true
+                                resetHeldMoment = true,
+                                changeKind = SettingsPersistence.ChangeKind.WAKE_TIME
                             ) {
                                 gateRev.await(5, TimeUnit.SECONDS)
                                 EngineResult.Success(okSnap)
@@ -382,7 +406,8 @@ class SettingsAndPrivacyUnitTest {
                             SettingsPersistence.submitUpdate(
                                 activatingPrivacy = false,
                                 reloadPages = false,
-                                resetHeldMoment = false
+                                resetHeldMoment = false,
+                                changeKind = SettingsPersistence.ChangeKind.COMPACT_DASHBOARD
                             ) {
                                 EngineResult.Failure(EngineError("second_failed", "Second edit failed"))
                             }
@@ -391,12 +416,15 @@ class SettingsAndPrivacyUnitTest {
                             assertTrue(delivered[0].result is EngineResult.Failure)
                             assertEquals(okSnap, delivered[0].latestSuccessSnapshot)
                             assertTrue(delivered[0].resetHeldMoment)
-                            assertEquals("second_failed", delivered[0].retainedFailure?.error?.code)
+                            assertEquals("second_failed", delivered[0].persistenceState.openFailures.firstOrNull()?.code)
 
-                            // Round 2 Point 3: Two failures in one burst MUST combine into ONE message
-                            // covering both, and a failed Privacy-ON write keeps effectiveInitialPrivacyMode=true
-                            // AND never lets an older failure lift a newer pending Privacy-ON activation!
-                            SettingsPersistence.clearFailure()
+                            // Round 2 Point 3 + Round 3 Points 5 & 10:
+                            // - Two failures of different ChangeKinds stay as 2 entries in openFailures.
+                            // - A second Privacy-ON failure replaces the earlier Privacy-ON entry (never duplicates)
+                            //   and prefixes "Privacy mode couldn't be saved." when missing!
+                            // - A succeeding Privacy-ON retry clears every Privacy-ON failure while keeping
+                            //   the unrelated WAKE_TIME failure open!
+                            SettingsPersistence.clearAllFailures()
                             delivered.clear()
                             val twoFailLatch = CountDownLatch(1)
                             val gateTwo = CountDownLatch(1)
@@ -410,37 +438,91 @@ class SettingsAndPrivacyUnitTest {
                                 SettingsPersistence.submitUpdate(
                                     activatingPrivacy = false,
                                     reloadPages = false,
-                                    resetHeldMoment = false
+                                    resetHeldMoment = false,
+                                    changeKind = SettingsPersistence.ChangeKind.WAKE_TIME
                                 ) {
                                     gateTwo.await(5, TimeUnit.SECONDS)
-                                    EngineResult.Failure(EngineError("first_err", "First setting failed."))
+                                    EngineResult.Failure(EngineError("wake_sync_save_failed", "First setting failed."))
                                 }
                                 SettingsPersistence.submitUpdate(
                                     activatingPrivacy = true,
                                     reloadPages = true,
-                                    resetHeldMoment = false
+                                    resetHeldMoment = false,
+                                    changeKind = SettingsPersistence.ChangeKind.PRIVACY_ON
                                 ) {
-                                    EngineResult.Failure(EngineError("second_err", "Privacy mode couldn't be saved."))
+                                    EngineResult.Failure(EngineError("settings_damaged_reset_required", "Earlier settings couldn't be read."))
                                 }
                                 // While write #1 is blocked and write #2 (activatingPrivacy=true) is waiting,
-                                // isPrivacyActivationPending MUST stay true!
+                                // privacyUnsettled & effectiveInitialPrivacyMode MUST be true!
                                 assertTrue(SettingsPersistence.isPrivacyActivationPending())
+                                assertTrue(SettingsPersistence.currentState().privacyUnsettled)
                                 assertTrue(SettingsPersistence.effectiveInitialPrivacyMode(dir))
                                 gateTwo.countDown()
                                 assertTrue(twoFailLatch.await(5, TimeUnit.SECONDS))
-                                val combined = delivered[0].retainedFailure
-                                assertNotNull(combined)
-                                assertEquals(2, combined!!.failureCount)
+                                assertTrue("wakeSyncReloadNeeded must stay true when second failure has another code", delivered[0].wakeSyncReloadNeeded)
+                                val stateTwo = delivered[0].persistenceState
+                                assertEquals(2, stateTwo.openFailures.size)
+                                val combinedMsg = stateTwo.displayMessage!!
                                 assertTrue(
-                                    "Combined message must mention both failures: ${combined.error.message}",
-                                    combined.error.message.contains("First setting failed.") &&
-                                        combined.error.message.contains("Privacy mode couldn't be saved.")
+                                    "Combined message must mention both failures and Privacy mode: $combinedMsg",
+                                    combinedMsg.contains("First setting failed.") &&
+                                        combinedMsg.contains("Privacy mode couldn't be saved.") &&
+                                        combinedMsg.contains("Earlier settings couldn't be read.")
                                 )
-                                assertTrue(combined.privacyActivationFailed)
-                                assertTrue(
-                                    "Failed Privacy-ON activation MUST keep effectiveInitialPrivacyMode=true until resolved",
-                                    SettingsPersistence.effectiveInitialPrivacyMode(dir)
-                                )
+                                assertTrue(stateTwo.privacyActivationFailed)
+                                assertTrue(stateTwo.privacyUnsettled)
+                                assertTrue(SettingsPersistence.effectiveInitialPrivacyMode(dir))
+
+                                // Repeating a failed Privacy-ON replaces the PRIVACY_ON entry (stays size 2),
+                                // then a succeeding Privacy-ON retry clears PRIVACY_ON and leaves only WAKE_TIME!
+                                delivered.clear()
+                                val retryFailLatch = CountDownLatch(1)
+                                SettingsPersistence.removeListener(listener7)
+                                val listener8: (SettingsPersistence.Outcome) -> Unit = { outcome ->
+                                    delivered.add(outcome)
+                                    retryFailLatch.countDown()
+                                }
+                                SettingsPersistence.addListener(listener8)
+                                try {
+                                    SettingsPersistence.submitUpdate(
+                                        activatingPrivacy = true,
+                                        reloadPages = true,
+                                        resetHeldMoment = false,
+                                        changeKind = SettingsPersistence.ChangeKind.PRIVACY_ON
+                                    ) {
+                                        EngineResult.Failure(EngineError("settings_save_failed", "Still unreadable."))
+                                    }
+                                    assertTrue(retryFailLatch.await(5, TimeUnit.SECONDS))
+                                    assertEquals(2, delivered[0].persistenceState.openFailures.size)
+
+                                    delivered.clear()
+                                    val retryOkLatch = CountDownLatch(1)
+                                    SettingsPersistence.removeListener(listener8)
+                                    val listener9: (SettingsPersistence.Outcome) -> Unit = { outcome ->
+                                        delivered.add(outcome)
+                                        retryOkLatch.countDown()
+                                    }
+                                    SettingsPersistence.addListener(listener9)
+                                    try {
+                                        SettingsPersistence.submitUpdate(
+                                            activatingPrivacy = true,
+                                            reloadPages = true,
+                                            resetHeldMoment = false,
+                                            changeKind = SettingsPersistence.ChangeKind.PRIVACY_ON
+                                        ) {
+                                            EngineResult.Success(okSnap)
+                                        }
+                                        assertTrue(retryOkLatch.await(5, TimeUnit.SECONDS))
+                                        val afterRetry = delivered[0].persistenceState
+                                        assertFalse(afterRetry.privacyActivationFailed)
+                                        assertEquals(1, afterRetry.openFailures.size)
+                                        assertEquals(SettingsPersistence.ChangeKind.WAKE_TIME, afterRetry.openFailures[0].kind)
+                                    } finally {
+                                        SettingsPersistence.removeListener(listener9)
+                                    }
+                                } finally {
+                                    SettingsPersistence.removeListener(listener8)
+                                }
                             } finally {
                                 SettingsPersistence.removeListener(listener7)
                             }
@@ -619,26 +701,69 @@ class SettingsAndPrivacyUnitTest {
     }
 
     @Test
-    fun settingsPersistenceRestoresPrivacyFailureAfterProcessDeathAndClearsAllEarlierFailuresOnReset() {
+    fun settingsPersistenceRestoresUnsettledPrivacyAfterProcessDeathAndClearsAllEarlierFailuresOnReset() {
         SettingsPersistence.resetForTest()
         val dir = tempFolder.newFolder("proc-death-and-reset")
         val file = File(dir, "raavu-settings.json")
         file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false}""")
 
-        // Point 2: After process death (resetForTest), restoring savedInstanceState flags must keep
-        // effectiveInitialPrivacyMode=true from Frame 1 even while disk still says privacyMode:false!
+        // Round 3 Point 1 (Codex #1):
+        // Case A: Privacy-ON was WAITING when state was saved (privacyUnsettled=true, failuresJson="[]"),
+        // write failed (disk still says privacyMode:false), and process died -> restore MUST cover
+        // Frame 1 and offer "Try again" / "Leave it off" with a plain Privacy-mode message!
         assertFalse(SettingsPersistence.effectiveInitialPrivacyMode(dir))
-        SettingsPersistence.restoreFailureAfterProcessDeath(
-            message = "Privacy mode couldn't be saved.",
-            offersReset = true,
-            privacyActivationFailed = true
+        val proc1 = SettingsPersistence.currentProcessId()
+        SettingsPersistence.simulateProcessDeathForTest()
+        val proc2 = SettingsPersistence.currentProcessId()
+        assertTrue("Process death must mint a new processId", proc1 != proc2)
+        SettingsPersistence.restoreAfterProcessDeath(
+            storageDir = dir,
+            privacyUnsettled = true,
+            failuresJson = "[]"
         )
         assertTrue(SettingsPersistence.isPrivacyActivationFailed())
         assertTrue(
-            "Restored failed Privacy-ON must keep Frame 1 covered even when file says false",
+            "Restored unsettled Privacy-ON must keep Frame 1 covered even when file says false",
             SettingsPersistence.effectiveInitialPrivacyMode(dir)
         )
-        assertEquals("Privacy mode couldn't be saved.", SettingsPersistence.peekUnshownFailure()?.error?.message)
+        val unsettledState = SettingsPersistence.currentState()
+        assertTrue(unsettledState.displayMessage?.contains("Privacy mode couldn't be saved") == true)
+        assertEquals(1, unsettledState.openFailures.size)
+
+        // Case B: Privacy-ON was WAITING when state was saved, write SUCCEEDED (disk now explicitly
+        // says privacyMode:true), and process died -> restore MUST settle Privacy with NO error bar!
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":true}""")
+        SettingsPersistence.simulateProcessDeathForTest()
+        SettingsPersistence.restoreAfterProcessDeath(
+            storageDir = dir,
+            privacyUnsettled = true,
+            failuresJson = "[]"
+        )
+        assertFalse("Explicit privacyMode:true on disk settles pending Privacy request", SettingsPersistence.isPrivacyActivationFailed())
+        assertTrue(SettingsPersistence.currentState().openFailures.isEmpty())
+        assertTrue("Disk privacyMode:true still covers Frame 1", SettingsPersistence.effectiveInitialPrivacyMode(dir))
+
+        // Restore a real failure for the reset test below.
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false}""")
+        val encodedPrivacyFail = SettingsPersistence.encodeFailuresJson(
+            listOf(
+                SettingsPersistence.OpenFailure(
+                    kind = SettingsPersistence.ChangeKind.PRIVACY_ON,
+                    code = "settings_damaged_reset_required",
+                    message = "Privacy mode couldn't be saved.",
+                    offersReset = true,
+                    seq = 1L
+                )
+            )
+        )
+        SettingsPersistence.simulateProcessDeathForTest()
+        SettingsPersistence.restoreAfterProcessDeath(
+            storageDir = dir,
+            privacyUnsettled = true,
+            failuresJson = encodedPrivacyFail
+        )
+        assertTrue(SettingsPersistence.isPrivacyActivationFailed())
+        assertEquals("Privacy mode couldn't be saved.", SettingsPersistence.currentState().displayMessage)
 
         // Point 3: A successful "Start with fresh settings" (isResetAction=true) must clear EVERY
         // earlier failure (even multiple joined failures + failed Privacy-ON), while a failure
@@ -715,7 +840,8 @@ class SettingsAndPrivacyUnitTest {
             SettingsPersistence.submitUpdate(
                 activatingPrivacy = false,
                 reloadPages = false,
-                resetHeldMoment = false
+                resetHeldMoment = false,
+                changeKind = SettingsPersistence.ChangeKind.COMPACT_DASHBOARD
             ) {
                 gate1.await(5, TimeUnit.SECONDS)
                 EngineResult.Failure(EngineError("settings_damaged_reset_required", "Earlier settings couldn't be read."))
@@ -732,8 +858,8 @@ class SettingsAndPrivacyUnitTest {
             assertTrue(latch.await(5, TimeUnit.SECONDS))
             assertEquals(1, delivered.size)
             assertTrue(delivered[0].resetSucceeded)
-            assertNull("Successful Start fresh must clear all earlier joined failures", delivered[0].retainedFailure)
-            assertNull(SettingsPersistence.peekUnshownFailure())
+            assertTrue("Successful Start fresh must clear all earlier joined failures", delivered[0].persistenceState.openFailures.isEmpty())
+            assertTrue(SettingsPersistence.currentState().openFailures.isEmpty())
             assertFalse(SettingsPersistence.isPrivacyActivationFailed())
             assertFalse(SettingsPersistence.effectiveInitialPrivacyMode(dir))
 
@@ -741,10 +867,20 @@ class SettingsAndPrivacyUnitTest {
             // containing ONLY the post-reset failure (not any pre-reset failures)!
             delivered.clear()
             latch = CountDownLatch(1)
-            SettingsPersistence.restoreFailureAfterProcessDeath(
-                message = "Old pre-reset error.",
-                offersReset = true,
-                privacyActivationFailed = true
+            SettingsPersistence.restoreAfterProcessDeath(
+                storageDir = dir,
+                privacyUnsettled = true,
+                failuresJson = SettingsPersistence.encodeFailuresJson(
+                    listOf(
+                        SettingsPersistence.OpenFailure(
+                            kind = SettingsPersistence.ChangeKind.PRIVACY_ON,
+                            code = "settings_damaged_reset_required",
+                            message = "Old pre-reset error.",
+                            offersReset = true,
+                            seq = 1L
+                        )
+                    )
+                )
             )
             val gate2 = CountDownLatch(1)
             SettingsPersistence.submitUpdate(
@@ -759,18 +895,18 @@ class SettingsAndPrivacyUnitTest {
             SettingsPersistence.submitUpdate(
                 activatingPrivacy = false,
                 reloadPages = false,
-                resetHeldMoment = false
+                resetHeldMoment = false,
+                changeKind = SettingsPersistence.ChangeKind.HIDE_STRESS
             ) {
                 EngineResult.Failure(EngineError("settings_save_failed", "Post-reset edit failed."))
             }
             gate2.countDown()
             assertTrue(latch.await(5, TimeUnit.SECONDS))
-            val postFail = delivered[0].retainedFailure
-            assertNotNull("Post-reset failure must stay", postFail)
-            assertEquals(1, postFail!!.failureCount)
-            assertEquals("Post-reset edit failed.", postFail.error.message)
-            assertFalse(postFail.error.message.contains("Old pre-reset error."))
-            assertFalse(postFail.privacyActivationFailed)
+            val postState = delivered[0].persistenceState
+            assertEquals("Post-reset failure must stay", 1, postState.openFailures.size)
+            assertEquals("Post-reset edit failed.", postState.displayMessage)
+            assertFalse(postState.displayMessage!!.contains("Old pre-reset error."))
+            assertFalse(postState.privacyActivationFailed)
         } finally {
             SettingsPersistence.removeListener(listener)
             SettingsPersistence.resetForTest()

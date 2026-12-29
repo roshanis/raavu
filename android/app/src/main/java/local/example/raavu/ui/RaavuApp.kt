@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -34,6 +35,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -161,7 +163,34 @@ fun RaavuApp(
 ) {
     val showingSetup = settingsSnapshot?.setup?.isShown == true
     val effectivePrivacy = privacyModeActive || settingsSnapshot?.privacyMode == true
-    val privacyCover = settingsSnapshot?.privacyCover ?: PrivacyCoverInfo()
+    // Round 3 Points 2 & 10: When readings are hidden because turning Privacy mode ON failed,
+    // explain that exact reason rather than claiming "Privacy mode is on". When hidden because
+    // the file broke mid-session before Swift reloads, explain the settings-file cover immediately.
+    val brokenFileCoverFallback = !settingsSaveErrorPrivacyFailed &&
+        effectivePrivacy &&
+        settingsSnapshot?.privacyMode != true &&
+        settingsSnapshot?.settingsProblemCode == null
+    val overridePrivacyCover: PrivacyCoverInfo? = when {
+        settingsSaveErrorPrivacyFailed -> PrivacyCoverInfo(
+            title = "Readings hidden",
+            detail = "Privacy mode couldn't be saved, so Raavu is keeping your readings hidden. Use Try again or Leave it off above.",
+            symbol = "eye.slash"
+        )
+        brokenFileCoverFallback -> PrivacyCoverInfo(
+            title = "Readings hidden",
+            detail = "Your settings file couldn't be read, so Raavu is keeping your readings hidden to be safe. Open Ring tab > Settings to start with fresh settings.",
+            symbol = "eye.slash"
+        )
+        else -> null
+    }
+    val todayPrivacyCover = overridePrivacyCover
+        ?: todaySnapshot?.privacyCover
+        ?: settingsSnapshot?.privacyCover
+        ?: PrivacyCoverInfo()
+    val trendsPrivacyCover = overridePrivacyCover
+        ?: trendsSnapshot?.privacyCover
+        ?: settingsSnapshot?.privacyCover
+        ?: PrivacyCoverInfo()
     val showingNightPage = !showingSetup &&
         !showSettingsScreen &&
         !effectivePrivacy &&
@@ -349,7 +378,10 @@ fun RaavuApp(
                                 .padding(innerPadding)
                         ) {
                             val openPrivacySettingsAction: (() -> Unit)? =
-                                if (settingsSnapshot?.settingsProblemCode != null) {
+                                if (settingsSnapshot?.settingsProblemCode != null ||
+                                    settingsSaveErrorOffersReset ||
+                                    brokenFileCoverFallback
+                                ) {
                                     {
                                         onSelectTab(AppTab.RING)
                                         onOpenSettings()
@@ -376,7 +408,7 @@ fun RaavuApp(
                                         onToggleCardFold = onToggleCardFold,
                                         onNavigateToRing = { onSelectTab(AppTab.RING) },
                                         privacyModeActive = effectivePrivacy,
-                                        privacyCover = privacyCover,
+                                        privacyCover = todayPrivacyCover,
                                         onOpenPrivacySettings = openPrivacySettingsAction,
                                         onOpenSleepTimes = onOpenSleepTimes,
                                         onOpenExampleMorning = onOpenExampleMorningSheet
@@ -394,7 +426,7 @@ fun RaavuApp(
                                         onRefresh = onRefreshTrends,
                                         onMarkWeekSeen = onMarkWeekSeen,
                                         privacyModeActive = effectivePrivacy,
-                                        privacyCover = privacyCover,
+                                        privacyCover = trendsPrivacyCover,
                                         onOpenPrivacySettings = openPrivacySettingsAction
                                     )
                                 }
@@ -493,23 +525,45 @@ private fun SettingsSaveErrorBar(
             verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
         ) {
             // Bound only the message text so long joined errors scroll inside the bar while the
-            // action buttons stay visible at 200% text scale and in landscape.
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
-                verticalAlignment = Alignment.Top,
+            // action buttons stay visible at 200% text scale and in landscape; fade the bottom edge
+            // whenever more text scrolls below (Round 3 Point 8).
+            val textScrollState = rememberScrollState()
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxTextHeight)
-                    .verticalScroll(rememberScrollState())
-                    .testTag("settings_save_error_text_scroll")
             ) {
-                RaavuSymbol(name = "exclamationmark.circle.fill", tint = colors.statusFairInk, size = 18.dp)
-                Text(
-                    text = message,
-                    style = RaavuType.body,
-                    color = colors.inkPrimary,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(textScrollState)
+                        .padding(bottom = if (textScrollState.maxValue > 0) 14.dp else 0.dp)
+                        .testTag("settings_save_error_text_scroll")
+                ) {
+                    RaavuSymbol(name = "exclamationmark.circle.fill", tint = colors.statusFairInk, size = 18.dp)
+                    Text(
+                        text = message,
+                        style = RaavuType.body,
+                        color = colors.inkPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (textScrollState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(24.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(colors.card.copy(alpha = 0f), colors.card)
+                                )
+                            )
+                            .testTag("settings_save_error_scroll_fade")
+                    )
+                }
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s),

@@ -483,7 +483,7 @@ private fun SetupQuestionScreen(
         testTag = "setup_question_screen",
         modifier = modifier,
         buttons = {
-            if (offersReset) {
+            if (offersReset && blockSetupSteps) {
                 SetupPrimaryButton(
                     label = "Start with fresh settings",
                     onClick = { confirmingReset = true },
@@ -502,6 +502,13 @@ private fun SetupQuestionScreen(
                 enabled = !blockSetupSteps,
                 tag = "setup_no_button"
             )
+            if (offersReset && !blockSetupSteps) {
+                SetupQuietButton(
+                    label = "Start with fresh settings",
+                    onClick = { confirmingReset = true },
+                    tag = "reset_settings_button"
+                )
+            }
         }
     ) {
         BrandMark(size = 96.dp)
@@ -584,7 +591,7 @@ private fun SetupRingScreen(
         scrollResetKey = phase,
         modifier = modifier,
         buttons = {
-            if (offersReset) {
+            if (offersReset && blockSetupSteps) {
                 SetupPrimaryButton(
                     label = "Start with fresh settings",
                     onClick = { confirmingReset = true },
@@ -632,6 +639,13 @@ private fun SetupRingScreen(
                         tag = "setup_search_button"
                     )
                 }
+            }
+            if (offersReset && !blockSetupSteps) {
+                SetupSecondaryButton(
+                    label = "Start with fresh settings",
+                    onClick = { confirmingReset = true },
+                    tag = "reset_settings_button"
+                )
             }
 
             if (phase == "saved") {
@@ -1101,7 +1115,7 @@ private fun SetupExampleScreen(
         },
         modifier = modifier,
         buttons = {
-            if (offersReset) {
+            if (offersReset && blockSetupSteps) {
                 SetupPrimaryButton(
                     label = "Start with fresh settings",
                     onClick = { confirmingReset = true },
@@ -1114,6 +1128,13 @@ private fun SetupExampleScreen(
                 enabled = !blockSetupSteps,
                 tag = "setup_example_continue"
             )
+            if (offersReset && !blockSetupSteps) {
+                SetupSecondaryButton(
+                    label = "Start with fresh settings",
+                    onClick = { confirmingReset = true },
+                    tag = "reset_settings_button"
+                )
+            }
             SetupQuietButton(
                 label = setup.haveRingLabel,
                 onClick = onHaveRing,
@@ -1402,7 +1423,7 @@ private fun SetupTourScreen(
         scrollResetKey = pageIdx,
         modifier = modifier,
         buttons = {
-            if (offersReset) {
+            if (offersReset && blockSetupSteps) {
                 SetupPrimaryButton(
                     label = "Start with fresh settings",
                     onClick = { confirmingReset = true },
@@ -1416,6 +1437,13 @@ private fun SetupTourScreen(
                     enabled = !blockSetupSteps,
                     tag = "setup_tour_next_button"
                 )
+                if (offersReset && !blockSetupSteps) {
+                    SetupSecondaryButton(
+                        label = "Start with fresh settings",
+                        onClick = { confirmingReset = true },
+                        tag = "reset_settings_button"
+                    )
+                }
                 SetupQuietButton(
                     label = tour.skipLabel,
                     onClick = onFinish,
@@ -1429,6 +1457,13 @@ private fun SetupTourScreen(
                     enabled = !blockSetupSteps,
                     tag = "setup_tour_done_button"
                 )
+                if (offersReset && !blockSetupSteps) {
+                    SetupSecondaryButton(
+                        label = "Start with fresh settings",
+                        onClick = { confirmingReset = true },
+                        tag = "reset_settings_button"
+                    )
+                }
             } else {
                 SetupPrimaryButton(
                     label = setup.haveRingLabel,
@@ -1436,6 +1471,13 @@ private fun SetupTourScreen(
                     enabled = !blockSetupSteps,
                     tag = "setup_tour_have_ring_button"
                 )
+                if (offersReset && !blockSetupSteps) {
+                    SetupSecondaryButton(
+                        label = "Start with fresh settings",
+                        onClick = { confirmingReset = true },
+                        tag = "reset_settings_button"
+                    )
+                }
                 SetupQuietButton(
                     label = setup.openWithoutRingLabel,
                     onClick = onFinish,

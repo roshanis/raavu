@@ -23,6 +23,7 @@ public final class AndroidSyncController: @unchecked Sendable {
     public let stateStore: AndroidStateStore
     public let dbPath: String
 
+    private let storageDir: String
     private let radio: any AndroidRadioTransport
     private let trialPins: TrialPinStore
     private let realLink: AndroidRingLink
@@ -133,6 +134,7 @@ public final class AndroidSyncController: @unchecked Sendable {
     ) throws {
         self.stateStore = try AndroidStateStore(storageDir: storageDir)
         self.dbPath = dbPath
+        self.storageDir = storageDir
         self.radio = radio
         self.timeouts = timeouts
         self.searchDuration = searchDuration
@@ -164,23 +166,32 @@ public final class AndroidSyncController: @unchecked Sendable {
             }
         )
         openStoreIfNeeded()
-        // Round 2 Point 4: `raavu-settings.json` is the source of truth for wake-up time; bring
-        // sync state back in line on startup if an earlier settings/reset write succeeded while
-        // the sync state update failed.
+        // Round 3 Point 4 & Note (B): `raavu-settings.json` is the live source of truth for
+        // wake-up time (re-read every time sync needs it in `effectiveWakeMinuteLocked()`).
+        // Mirror it into `raavu-sync-state.json` at startup without `try?` so any lasting write
+        // failure surfaces instead of being silently hidden.
         let startupSettings = AndroidSettingsStore.read(storageDir: storageDir, migrateWakeMinute: false)
+        let recoveredSettings: AndroidAppSettings?
         switch startupSettings {
         case .loaded(let s):
-            if self.stateStore.state.wakeMinute != s.wakeMinute {
-                _ = try? self.stateStore.update { $0.wakeMinute = s.wakeMinute }
-            }
-            setOwnSleepNeedFromSettings(s.ownSleepNeedMinutes)
+            recoveredSettings = s
         case .damaged(_, let s, _, let canRecover) where canRecover:
+            recoveredSettings = s
+        default:
+            recoveredSettings = nil
+        }
+        if let s = recoveredSettings {
             if self.stateStore.state.wakeMinute != s.wakeMinute {
-                _ = try? self.stateStore.update { $0.wakeMinute = s.wakeMinute }
+                do {
+                    _ = try self.stateStore.update { $0.wakeMinute = s.wakeMinute }
+                } catch {
+                    if self.syncProblem == nil {
+                        self.syncProblem = .interrupted
+                        self.customProblemText = Self.wakeSyncStartupProblemText
+                    }
+                }
             }
             setOwnSleepNeedFromSettings(s.ownSleepNeedMinutes)
-        default:
-            break
         }
         refreshPairing()
     }
@@ -729,6 +740,27 @@ public final class AndroidSyncController: @unchecked Sendable {
         lock.withLock { dataGeneration }
     }
 
+    /// Effective wake-up time used by sync: always read live from `raavu-settings.json` when
+    /// readable (Round 3 Point 4 & Note B), falling back to `stateStore.state.wakeMinute`.
+    public var effectiveWakeMinute: Int {
+        lock.withLock { effectiveWakeMinuteLocked() }
+    }
+
+    private func settingsWakeMinuteLocked() -> Int? {
+        switch AndroidSettingsStore.read(storageDir: storageDir, migrateWakeMinute: false) {
+        case .loaded(let s):
+            return s.wakeMinute
+        case .damaged(_, let s, _, let canRecover) where canRecover:
+            return s.wakeMinute
+        default:
+            return nil
+        }
+    }
+
+    private func effectiveWakeMinuteLocked() -> Int {
+        settingsWakeMinuteLocked() ?? stateStore.state.wakeMinute
+    }
+
     /// Snapshot of sync/settings state used by `TodayPageBuilder` for the live database.
     public func todaySyncContext() -> TodayPageBuilder.SyncContext {
         lock.withLock {
@@ -743,7 +775,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 syncLog: s.syncLog,
                 loggingIsOn: s.loggingIsOn,
                 clockSent: stateStore.clockPolicy().lastSetDay != nil,
-                wakeMinute: s.wakeMinute,
+                wakeMinute: effectiveWakeMinuteLocked(),
                 openCards: s.openCards,
                 batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:)),
                 dataGeneration: dataGeneration
@@ -866,11 +898,22 @@ public final class AndroidSyncController: @unchecked Sendable {
         if let snap { notify(snap) }
     }
 
+    private static let wakeSyncStartupProblemText =
+        "Raavu couldn't update its ring settings file with your wake-up time just now. Your chosen wake-up time is still being used, and Raavu will try again next time it opens."
+
     public func setWakeMinuteFromSettings(_ wakeMinute: Int) throws {
         let clamped = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
         let snap: SyncStatusSnapshot? = try lock.withLock {
-            guard stateStore.state.wakeMinute != clamped else { return nil }
-            _ = try stateStore.update { $0.wakeMinute = clamped }
+            let changed = stateStore.state.wakeMinute != clamped
+            if changed {
+                _ = try stateStore.update { $0.wakeMinute = clamped }
+            }
+            let clearedStartupProblem = (customProblemText == Self.wakeSyncStartupProblemText)
+            if clearedStartupProblem {
+                syncProblem = nil
+                customProblemText = nil
+            }
+            guard changed || clearedStartupProblem else { return nil }
             return buildSnapshotLocked()
         }
         if let snap { notify(snap) }
@@ -1165,7 +1208,7 @@ public final class AndroidSyncController: @unchecked Sendable {
         let startedAt = nowProvider()
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
-        let policy = AutoSyncPolicy.forWake(state.wakeMinute, calendar: cal)
+        let policy = AutoSyncPolicy.forWake(effectiveWakeMinuteLocked(), calendar: cal)
         let openedEarly = onOpening && !stepsOnly && SmartWakeSync.isInEarlyWakeWindow(policy: policy, now: startedAt)
         let scope = policy.scope(state.syncLog, now: startedAt)
         let engineScope: SyncScope = stepsOnly
@@ -1433,7 +1476,11 @@ public final class AndroidSyncController: @unchecked Sendable {
                 nightsRead: result.nightsRead
             )
 
+            let liveSettingsWake = settingsWakeMinuteLocked()
             _ = try? stateStore.update { s in
+                if let liveSettingsWake {
+                    s.wakeMinute = liveSettingsWake
+                }
                 s.syncLog = s.syncLog.recording(
                     outcome,
                     full: full,

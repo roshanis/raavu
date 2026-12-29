@@ -1265,6 +1265,9 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             ("single-quotes-covered", "{'kind':'raavu-android-settings','schema':1,'privacyMode':false}", false, true),
             ("unquoted-key-covered", #"{kind:"raavu-android-settings",schema:1,privacyMode:false}"#, false, true),
             ("comment-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":false /* c */}"#, false, true),
+            ("duplicate-privacyMode-true-then-false-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":true,"privacyMode":false}"#, false, true),
+            ("duplicate-privacyMode-false-then-true-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"privacyMode":true}"#, false, true),
+            ("duplicate-privacyMode-escaped-key-covered", #"{"kind":"raavu-android-settings","schema":1,"privacyMode":true,"privacy\u004dode":false}"#, false, true),
             ("malformed-json-covered", "{not json", false, true),
         ]
         for row in corpus {
@@ -1345,7 +1348,7 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
 
     // MARK: - 17. Round 2 Point 4: Wake-up time single source of truth (settings first, sync second, startup reconcile)
 
-    func testWakeUpTimeSettingsFirstNeverDivergesSyncOnFailedSaveAndReconcilesOnRestart() throws {
+    func testWakeUpTimeSettingsFirstNeverDivergesSyncOnFailedSaveAndReconcilesOnRestart() async throws {
         let tz = TimeZone(identifier: "America/Chicago")!
 
         // Case A: Starting at 06:30 with damaged Look and all 99 .damaged backup slots full,
@@ -1396,6 +1399,14 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         )
         XCTAssertFalse(resetFailSync.ok, "Reset must NOT silently hide a failed sync wake-up update via try?")
         XCTAssertEqual(resetFailSync.error?.code, "wake_sync_save_failed")
+        XCTAssertTrue(
+            resetFailSync.error?.message.contains("Raavu will try again next time it opens.") == true,
+            "Unexpected wake-sync failure wording: \(resetFailSync.error?.message ?? "nil")"
+        )
+        XCTAssertFalse(
+            resetFailSync.error?.message.contains("line them up again") == true,
+            "Wording must not claim a guaranteed fix on next open"
+        )
         XCTAssertEqual(
             AndroidSettingsStore.read(storageDir: dirB.path).effectiveSettings.wakeMinute,
             450,
@@ -1415,6 +1426,147 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
             radio: DummyIdleRadio()
         )
         XCTAssertEqual(ctrlB.stateStore.state.wakeMinute, 450, "Next start must reconcile sync wakeMinute from raavu-settings.json")
+        XCTAssertEqual(ctrlB.effectiveWakeMinute, 450)
         XCTAssertEqual(try AndroidStateStore(storageDir: dirB.path).state.wakeMinute, 450)
+
+        // Case D (Round 3 Point 4): When raavu-sync-state.json CANNOT be rewritten on restart
+        // (unwritable directory), AndroidSyncController.init must STILL adopt raavu-settings.json's
+        // wakeMinute (09:00 = 540) in memory for sync/todaySyncContext AND surface the continuing
+        // write failure via syncProblemText instead of silently swallowing it with try?!
+        let dirD = tempDir.appendingPathComponent("r3-p4-unwritable", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirD, withIntermediateDirectories: true)
+        let dbD = dirD.appendingPathComponent("ring.db").path
+        _ = try AndroidRingStore(dbPath: dbD)
+        let stateStoreD = try AndroidStateStore(storageDir: dirD.path)
+        try stateStoreD.update { $0.wakeMinute = 390 }
+        let settingsURLD = try AndroidSettingsStore.fileURL(in: dirD.path)
+        try Data(#"{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"wakeMinute":540}"#.utf8)
+            .write(to: settingsURLD)
+        // Lock directory read-only so atomic temp-file write for raavu-sync-state.json fails!
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dirD.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dirD.path)
+        }
+        let ctrlD = try AndroidSyncController(
+            storageDir: dirD.path,
+            dbPath: dbD,
+            timeZone: tz,
+            radio: DummyIdleRadio()
+        )
+        XCTAssertEqual(ctrlD.stateStore.state.wakeMinute, 390, "Disk sync state could not be rewritten while dir is read-only")
+        XCTAssertEqual(ctrlD.effectiveWakeMinute, 540, "Sync controller must still adopt raavu-settings.json's 09:00 wake-up time")
+        XCTAssertEqual(ctrlD.todaySyncContext().wakeMinute, 540, "todaySyncContext must report authoritative 09:00 wake-up time")
+        let statusD = ctrlD.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertTrue(
+            statusD.syncProblemText?.contains("Raavu will try again next time it opens.") == true,
+            "Continuing sync-state write failure must surface instead of being hidden by try?: \(statusD.syncProblemText ?? "nil")"
+        )
+        // Unlocking directory and retrying setWakeMinuteFromSettings(540) persists 540 and clears startup problem!
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dirD.path)
+        try ctrlD.setWakeMinuteFromSettings(540)
+        XCTAssertEqual(ctrlD.stateStore.state.wakeMinute, 540)
+        XCTAssertNil(ctrlD.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US")).syncProblemText)
+
+        // Case E (Round 3 Point 4 live edit failure): When setWakeMinuteFromSettings fails to write
+        // raavu-sync-state.json during a live wakeMinute change, the live controller STILL adopts
+        // the new wakeMinute (600 = 10:00) in memory while returning wake_sync_save_failed!
+        let dirE = tempDir.appendingPathComponent("r3-p4-live", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirE, withIntermediateDirectories: true)
+        let dbE = dirE.appendingPathComponent("ring.db").path
+        _ = try AndroidRingStore(dbPath: dbE)
+        let stateStoreE = try AndroidStateStore(storageDir: dirE.path)
+        try stateStoreE.update { $0.wakeMinute = 390 }
+        let ctrlE = try AndroidSyncController(
+            storageDir: dirE.path,
+            dbPath: dbE,
+            timeZone: tz,
+            radio: DummyIdleRadio()
+        )
+        // Replace raavu-sync-state.json with a directory AFTER ctrlE opened so its atomic rename fails
+        // while raavu-settings.json can still save cleanly!
+        let syncURLE = dirE.appendingPathComponent("raavu-sync-state.json")
+        try FileManager.default.removeItem(at: syncURLE)
+        try FileManager.default.createDirectory(at: syncURLE, withIntermediateDirectories: true)
+        let liveFail = AndroidSettingsBuilder.applyUpdate(
+            storageDir: dirE.path,
+            patchJSON: #"{"wakeMinute":600}"#,
+            liveController: ctrlE
+        )
+        XCTAssertFalse(liveFail.ok)
+        XCTAssertEqual(liveFail.error?.code, "wake_sync_save_failed")
+        XCTAssertTrue(liveFail.error?.message.contains("Raavu will try again next time it opens.") == true)
+        XCTAssertEqual(ctrlE.effectiveWakeMinute, 600, "Live sync controller must use newly saved 10:00 wake-up time immediately")
+        XCTAssertEqual(ctrlE.todaySyncContext().wakeMinute, 600)
+
+        // Case F (Note B): Sync MUST read wake-up time live from `raavu-settings.json` each time
+        // sync runs — NOT only inside `AndroidSyncController.init`. Even when writing sync's own
+        // copy (`raavu-sync-state.json`) failed (leaving `stateStore.state.wakeMinute == 540` [09:00])
+        // and the SAME controller stays alive (like reopening the app in the same process with
+        // RaavuSyncHost's cached status), a pretend-ring sync at 08:00 with `raavu-settings.json`
+        // at 06:30 (390) and `lastFullSync` yesterday 20:00 MUST treat 08:00 as past the 06:30 wake
+        // time and run a `.full` pull (advancing `lastFullSync` to today 08:00)!
+        #if DEBUG
+        let dirF = tempDir.appendingPathComponent("r3-p4-live-sync-scope", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirF, withIntermediateDirectories: true)
+        let dbF = dirF.appendingPathComponent("ring.db").path
+        _ = try AndroidRingStore(dbPath: dbF)
+        let yesterdayEvening = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 15, hour: 20, minute: 0, timeZoneID: "America/Chicago"
+        )))
+        let morning8am = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 16, hour: 8, minute: 0, timeZoneID: "America/Chicago"
+        )))
+        let settingsURLF = try AndroidSettingsStore.fileURL(in: dirF.path)
+        try Data(#"{"kind":"raavu-android-settings","schema":1,"privacyMode":false,"wakeMinute":540}"#.utf8)
+            .write(to: settingsURLF)
+        let ctrlF = try AndroidSyncController(
+            storageDir: dirF.path,
+            dbPath: dbF,
+            timeZone: tz,
+            radio: DummyIdleRadio(),
+            now: { morning8am }
+        )
+        _ = ctrlF.setPretendRingMode(enabled: true, fastPace: true)
+        _ = ctrlF.resetPretendRing()
+        _ = ctrlF.startSearch(timeZone: tz)
+        await ctrlF.waitForIdle()
+        _ = ctrlF.chooseRing(peripheralID: PretendRingLink.Ring.works.id, confirmed: true, timeZone: tz)
+        await ctrlF.waitForIdle()
+        // Seed yesterday 20:00 as lastFullSync and stale 09:00 (540) in sync's own state store.
+        try ctrlF.stateStore.update { s in
+            s.wakeMinute = 540
+            s.syncLog.lastFullSync = yesterdayEvening
+            s.syncLog.lastGoodSync = yesterdayEvening
+        }
+        XCTAssertEqual(ctrlF.effectiveWakeMinute, 540)
+        // Block raavu-sync-state.json so saving 06:30 (390) fails to update sync's own copy!
+        let syncURLF = dirF.appendingPathComponent("raavu-sync-state.json")
+        try FileManager.default.removeItem(at: syncURLF)
+        try FileManager.default.createDirectory(at: syncURLF, withIntermediateDirectories: true)
+        let failF = AndroidSettingsBuilder.applyUpdate(
+            storageDir: dirF.path,
+            patchJSON: #"{"wakeMinute":390}"#,
+            liveController: ctrlF
+        )
+        XCTAssertFalse(failF.ok)
+        XCTAssertEqual(failF.error?.code, "wake_sync_save_failed")
+        XCTAssertEqual(ctrlF.stateStore.state.wakeMinute, 540, "Sync's own copy still holds stale 09:00")
+        XCTAssertEqual(ctrlF.effectiveWakeMinute, 390, "Live read from raavu-settings.json returns new 06:30")
+
+        // Remove the blocking directory (WITHOUT re-initializing ctrlF — same controller in memory
+        // whose stateStore.state.wakeMinute is STILL 540!) and run a real sync at 08:00:
+        try FileManager.default.removeItem(at: syncURLF)
+        _ = ctrlF.startSync(timeZone: tz)
+        await ctrlF.waitForIdle()
+        // Under stale 09:00, AutoSyncPolicy.scope at 08:00 would be .todayAndYesterday (lastFullSync
+        // stays yesterday 20:00). Reading 06:30 live from raavu-settings.json selects .full, advancing
+        // lastFullSync to today 08:00 and healing stateStore.state.wakeMinute to 390!
+        XCTAssertEqual(
+            ctrlF.stateStore.state.syncLog.lastFullSync,
+            morning8am,
+            "Sync must use live 06:30 wakeMinute from raavu-settings.json and run a full morning pull at 08:00"
+        )
+        XCTAssertEqual(ctrlF.stateStore.state.wakeMinute, 390)
+        #endif
     }
 }

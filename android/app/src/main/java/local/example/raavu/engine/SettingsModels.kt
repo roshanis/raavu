@@ -285,6 +285,42 @@ object EarlyPrivacyModeReader {
     }
 
     /**
+     * Returns `true` if any `raavu-settings.json` entry currently exists on disk (even unreadable or
+     * non-regular), and `false` only when the file is absent (`NoSuchFileException`). Used so
+     * `ResetSettingsConfirmDialog` promises to keep a copy of the earlier file only when one exists.
+     */
+    fun hasSettingsEntry(storageDir: File): Boolean {
+        val path = File(storageDir, SETTINGS_FILE_NAME).toPath()
+        return try {
+            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            true
+        } catch (_: NoSuchFileException) {
+            false
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /**
+     * Returns the explicit boolean `"privacyMode"` from `raavu-settings.json` when the file is a
+     * regular, readable, strict RFC 8259 JSON object with a single `"privacyMode"` boolean key;
+     * otherwise returns `null` (missing, unreadable, non-regular, damaged, or missing/duplicate flag).
+     */
+    fun readExplicitPrivacyBooleanOrNull(storageDir: File): Boolean? {
+        val path = File(storageDir, SETTINGS_FILE_NAME).toPath()
+        return try {
+            val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            if (!attrs.isRegularFile) {
+                null
+            } else {
+                parseExplicitPrivacyBoolean(Files.readAllBytes(path))
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * Removes `raavu-privacy-on` ONLY when the user explicitly chose "Leave it off" after turning
      * Privacy mode on failed AND `raavu-settings.json` either explicitly says `"privacyMode": false`
      * or is absent. Never removes the marker if `raavu-settings.json` is damaged, unreadable, or
@@ -373,6 +409,9 @@ object EarlyPrivacyModeReader {
                 skipWs()
                 val value = readValue(depth = 1) ?: return null
                 if (key == "privacyMode") {
+                    // Round 3 Point 6: Duplicate "privacyMode" key counts as unreadable/damaged
+                    // (covered) in both Kotlin and Swift readers.
+                    if (foundPrivacy) return null
                     foundPrivacy = true
                     privacyValue = (value as? JsonToken.Bool)?.value
                 }

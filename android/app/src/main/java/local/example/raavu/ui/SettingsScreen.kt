@@ -33,13 +33,21 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -49,6 +57,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import local.example.raavu.engine.EarlyPrivacyModeReader
 import local.example.raavu.engine.FeatureTourInfo
 import local.example.raavu.engine.PrivacyCoverInfo
 import local.example.raavu.engine.SettingsOption
@@ -493,15 +503,27 @@ fun FeatureListScreen(
 @Composable
 fun ResetSettingsConfirmDialog(
     onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    hasEarlierSettingsFile: Boolean = EarlyPrivacyModeReader.hasSettingsEntry(LocalContext.current.filesDir)
 ) {
     val colors = LocalRaavuColors.current
+    val bodyText = if (hasEarlierSettingsFile) {
+        "Privacy mode will be off, so your readings show again. Raavu will keep your earlier settings file beside the new one and start with default settings. Your ring history and readings are not changed."
+    } else {
+        "Privacy mode will be off, so your readings show again. Raavu will start with default settings. Your ring history and readings are not changed."
+    }
+    val textScroll = rememberScrollState()
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         containerColor = colors.card,
         titleContentColor = colors.inkPrimary,
         textContentColor = colors.inkSecondary,
-        modifier = Modifier.testTag("reset_settings_confirm_dialog"),
+        modifier = Modifier
+            .padding(horizontal = RaavuSpace.l, vertical = RaavuSpace.s)
+            .widthIn(max = 520.dp)
+            .fillMaxWidth()
+            .testTag("reset_settings_confirm_dialog"),
         title = {
             Text(
                 text = "Start with fresh settings?",
@@ -510,11 +532,34 @@ fun ResetSettingsConfirmDialog(
             )
         },
         text = {
-            Text(
-                text = "Raavu will keep your earlier settings file beside the new one and start with default settings. Privacy mode will be off, so your readings show again. Your ring history and readings are not changed.",
-                style = RaavuType.body,
-                color = colors.inkSecondary
-            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(textScroll)
+                        .padding(bottom = if (textScroll.canScrollForward) 12.dp else 0.dp)
+                        .testTag("reset_settings_confirm_text_scroll")
+                ) {
+                    Text(
+                        text = bodyText,
+                        style = RaavuType.body,
+                        color = colors.inkSecondary
+                    )
+                }
+                if (textScroll.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(18.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, colors.card)
+                                )
+                            )
+                    )
+                }
+            }
         },
         confirmButton = {
             TextButton(
@@ -805,6 +850,20 @@ private fun SettingsOptionDialog(
     onDismiss: () -> Unit
 ) {
     val colors = LocalRaavuColors.current
+    val scrollState = rememberScrollState()
+    var initialScrollDone by remember(title, selectedValue) { mutableStateOf(false) }
+    var selectedRowTopPx by remember(title, selectedValue) { mutableStateOf<Int?>(null) }
+    var viewportHeightPx by remember(title, selectedValue) { mutableStateOf(0) }
+
+    LaunchedEffect(selectedRowTopPx, viewportHeightPx) {
+        val topPx = selectedRowTopPx
+        if (!initialScrollDone && topPx != null && viewportHeightPx > 0) {
+            val target = (topPx - viewportHeightPx / 3).coerceAtLeast(0)
+            scrollState.scrollTo(target)
+            initialScrollDone = true
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
@@ -816,7 +875,9 @@ private fun SettingsOptionDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState())
+                    .onSizeChanged { size -> viewportHeightPx = size.height }
+                    .verticalScroll(scrollState)
+                    .testTag("settings_option_dialog_list")
             ) {
                 for (opt in options) {
                     val isSelected = opt.value == selectedValue
@@ -824,6 +885,17 @@ private fun SettingsOptionDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.onGloballyPositioned { coords ->
+                                        if (!initialScrollDone && selectedRowTopPx == null) {
+                                            selectedRowTopPx = coords.positionInParent().y.toInt()
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clip(RoundedCornerShape(RaavuRadius.inner))
                             .clickable(role = Role.RadioButton) { onSelect(opt.value) }
                             .padding(horizontal = RaavuSpace.s, vertical = RaavuSpace.xs)

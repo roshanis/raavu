@@ -8,7 +8,10 @@ import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 import local.example.raavu.engine.TodayTestOverrides
 import local.example.raavu.engine.TrendsPageSnapshot
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -187,19 +190,19 @@ object FoldPersistence {
 }
 
 /**
- * Process-scoped serial executor and pending-state coordinator for settings updates (Round 1
- * Points 2, 14 & 27; Round 2 Point 3):
- * - Runs settings writes off the Activity's read worker so a slow Today read never delays a
- *   Privacy mode write, and destroying/rotating the old Activity never drops the write or loses
- *   its result.
- * - Tracks any in-flight OR failed Privacy mode activation (`pendingPrivacyOnCount` and
- *   `privacyActivationFailed`) so a recreated Activity arms `FLAG_SECURE` and `PrivacyCoverCard`
- *   on Frame 1, an older failure can never lift the cover while a newer activation is waiting,
- *   and a failed Privacy activation keeps readings covered until "Try again" succeeds or the
- *   person explicitly taps "Leave it off".
- * - Tracks sticky `pendingResetHeldMoment` across back-to-back edits (Point 14).
- * - Retains and combines failed writes (`unshownFailure`) across coalesced writes, screen
- *   changes, and rotations until the person explicitly dismisses or resolves them (Round 2 Point 3).
+ * Process-scoped serial executor and single source of truth for settings persistence while the
+ * process lives (Round 3 Points 1, 5 & 10):
+ * - Runs settings writes off the Activity's read worker so slow reads never block Privacy writes
+ *   and rotation never drops a queued change.
+ * - Tracks unsettled Privacy activation (`pendingPrivacyOnCount > 0 || privacyActivationFailed`),
+ *   an ordered list of open failures (at most one entry per `ChangeKind`), sticky
+ *   `resetHeldMoment`, and sticky `wakeSyncReloadNeeded`.
+ * - Carries a per-process `processId` stored in `onSaveInstanceState`. Within the same process,
+ *   `onCreate` ignores saved failure/privacy fields in the Bundle so an older Bundle can never
+ *   undo a completed reset or save. After a real process death (`savedProcessId != processId`),
+ *   `restoreAfterProcessDeath` reconciles against `raavu-settings.json` on disk: if the file says
+ *   `"privacyMode": true`, the Privacy request is settled with no stale message; otherwise Frame 1
+ *   stays covered with "Try again" and "Leave it off".
  */
 object SettingsPersistence {
     private val RESET_ELIGIBLE_ERROR_CODES = setOf(
@@ -209,22 +212,61 @@ object SettingsPersistence {
         "settings_damaged_reset_required"
     )
 
-    data class RetainedFailure(
-        val failureSeq: Long,
-        val error: local.example.raavu.engine.EngineError,
-        val failureCount: Int = 1,
-        val offersReset: Boolean = false,
-        val privacyActivationFailed: Boolean = false
+    private const val PRIVACY_UNSETTLED_DEFAULT_MESSAGE =
+        "Privacy mode couldn't be saved, so your readings stay hidden. Try again or leave it off."
+
+    enum class ChangeKind {
+        PRIVACY_ON,
+        PRIVACY_OFF,
+        WAKE_TIME,
+        SLEEP_NEED,
+        UNITS,
+        LOOK,
+        COMPACT_DASHBOARD,
+        FOLD_CARDS,
+        SAME_ORDER,
+        HIDE_STRESS,
+        HIDE_CALORIES,
+        SETUP,
+        RESET,
+        OTHER
+    }
+
+    data class OpenFailure(
+        val kind: ChangeKind,
+        val code: String,
+        val message: String,
+        val offersReset: Boolean,
+        val seq: Long
     )
+
+    data class PersistenceSnapshot(
+        val processId: String,
+        val privacyUnsettled: Boolean,
+        val privacyActivationFailed: Boolean,
+        val openFailures: List<OpenFailure>,
+        val latestFailureSeq: Long
+    ) {
+        val offersReset: Boolean get() = openFailures.any { it.offersReset }
+        val hasFailures: Boolean get() = openFailures.isNotEmpty()
+        val displayMessage: String?
+            get() = when (openFailures.size) {
+                0 -> null
+                1 -> openFailures[0].message
+                else -> "More than one settings change couldn't be saved.\n" +
+                    openFailures.joinToString("\n") { it.message }
+            }
+    }
 
     data class Outcome(
         val seq: Long,
         val result: EngineResult<SettingsSnapshot>,
         val reloadPages: Boolean,
         val resetHeldMoment: Boolean,
-        val retainedFailure: RetainedFailure? = null,
+        val wakeSyncReloadNeeded: Boolean = false,
+        val resetSucceeded: Boolean = false,
         val latestSuccessSnapshot: SettingsSnapshot? = null,
-        val resetSucceeded: Boolean = false
+        val persistenceState: PersistenceSnapshot
     )
 
     private val lock = Any()
@@ -233,15 +275,17 @@ object SettingsPersistence {
     }
     private val listeners = CopyOnWriteArraySet<(Outcome) -> Unit>()
 
+    private var processId: String = UUID.randomUUID().toString()
     private var latestSeq: Long = 0L
     private var inFlightCount: Int = 0
     private var pendingPrivacyOnCount: Int = 0
     private var privacyActivationFailed: Boolean = false
     private var pendingReloadPages: Boolean = false
     private var pendingResetHeldMoment: Boolean = false
+    private var pendingWakeSyncReload: Boolean = false
     private var pendingResetSucceeded: Boolean = false
     private var pendingSuccessSnapshot: SettingsSnapshot? = null
-    private var unshownFailure: RetainedFailure? = null
+    private val openFailures = ArrayList<OpenFailure>()
 
     fun addListener(listener: (Outcome) -> Unit) {
         listeners.add(listener)
@@ -251,67 +295,133 @@ object SettingsPersistence {
         listeners.remove(listener)
     }
 
-    fun peekUnshownFailure(): RetainedFailure? = synchronized(lock) { unshownFailure }
+    fun currentProcessId(): String = synchronized(lock) { processId }
+
+    fun currentState(): PersistenceSnapshot = synchronized(lock) { snapshotLocked() }
 
     fun isResetEligibleCode(code: String?): Boolean = code != null && code in RESET_ELIGIBLE_ERROR_CODES
 
     /**
-     * Clears the retained error banner once the person explicitly dismisses it, taps "Leave it off",
-     * or resolves it. Never clears a newer failure that arrived after `upToSeq`.
+     * Dismisses non-Privacy failures up to `upToSeq`. Does nothing while a Privacy-ON failure is
+     * unresolved (the bar offers "Try again" and "Leave it off" instead of "Dismiss").
      */
-    fun clearFailure(upToSeq: Long? = null, clearPrivacyFailure: Boolean = true) {
+    fun clearDismissibleFailures(upToSeq: Long? = null) {
         synchronized(lock) {
-            val current = unshownFailure
-            if (current != null && (upToSeq == null || current.failureSeq <= upToSeq)) {
-                unshownFailure = null
-            }
-            if (clearPrivacyFailure) {
-                privacyActivationFailed = false
+            if (privacyActivationFailed) return
+            if (upToSeq == null) {
+                openFailures.removeAll { it.kind != ChangeKind.PRIVACY_ON }
+            } else {
+                openFailures.removeAll { it.kind != ChangeKind.PRIVACY_ON && it.seq <= upToSeq }
             }
         }
     }
 
     /**
-     * Restores a retained failure (and failed Privacy-ON protection) from Android's
-     * `savedInstanceState` after background process death, so Frame 1 stays covered until
-     * "Try again" succeeds or "Leave it off" is tapped.
+     * Clears a failed Privacy-ON activation when the person explicitly taps "Leave it off".
+     * Leaves any unrelated open failures (e.g., wake-up time) intact so they are not silently lost.
      */
-    fun restoreFailureAfterProcessDeath(
-        message: String?,
-        offersReset: Boolean,
-        privacyActivationFailed: Boolean
+    fun clearPrivacyActivationFailure() {
+        synchronized(lock) {
+            privacyActivationFailed = false
+            openFailures.removeAll { it.kind == ChangeKind.PRIVACY_ON }
+        }
+    }
+
+    /** Clears all open failures (used in unit tests). */
+    fun clearAllFailures() {
+        synchronized(lock) {
+            privacyActivationFailed = false
+            openFailures.clear()
+        }
+    }
+
+    /**
+     * Restores `SettingsPersistence` from `savedInstanceState` ONLY after a real process end
+     * (`savedProcessId != currentProcessId()`). Reconciles any unsettled Privacy-ON request
+     * against `raavu-settings.json` on disk:
+     * - If the file explicitly says `"privacyMode": true`, the Privacy request settled before the
+     *   process ended, so no Privacy error message is shown (and disk already keeps readings covered).
+     * - Otherwise, readings stay covered from Frame 1 with "Try again" and "Leave it off".
+     */
+    fun restoreAfterProcessDeath(
+        storageDir: File,
+        privacyUnsettled: Boolean,
+        failuresJson: String?
     ) {
-        if (!privacyActivationFailed && message.isNullOrBlank()) return
+        val decoded = decodeFailuresJson(failuresJson)
+        val explicitDiskPrivacy = EarlyPrivacyModeReader.readExplicitPrivacyBooleanOrNull(storageDir)
         synchronized(lock) {
-            if (privacyActivationFailed) {
-                this.privacyActivationFailed = true
+            for (entry in decoded) {
+                if (entry.kind == ChangeKind.PRIVACY_ON && explicitDiskPrivacy == true) {
+                    continue
+                }
+                if (openFailures.none { it.kind == entry.kind }) {
+                    latestSeq += 1L
+                    openFailures.add(entry.copy(seq = latestSeq))
+                }
             }
-            if (unshownFailure == null && !message.isNullOrBlank()) {
-                latestSeq += 1L
-                unshownFailure = RetainedFailure(
-                    failureSeq = latestSeq,
-                    error = local.example.raavu.engine.EngineError(
-                        code = if (offersReset) "settings_problem_reset_required" else "settings_save_failed",
-                        message = message
-                    ),
-                    failureCount = 1,
-                    offersReset = offersReset,
-                    privacyActivationFailed = privacyActivationFailed
-                )
-            } else if (unshownFailure != null && privacyActivationFailed && !unshownFailure!!.privacyActivationFailed) {
-                unshownFailure = unshownFailure!!.copy(privacyActivationFailed = true)
+            val needsPrivacyFailure = privacyUnsettled || openFailures.any { it.kind == ChangeKind.PRIVACY_ON }
+            if (needsPrivacyFailure) {
+                if (explicitDiskPrivacy == true) {
+                    privacyActivationFailed = false
+                    openFailures.removeAll { it.kind == ChangeKind.PRIVACY_ON }
+                } else {
+                    privacyActivationFailed = true
+                    if (openFailures.none { it.kind == ChangeKind.PRIVACY_ON }) {
+                        latestSeq += 1L
+                        openFailures.add(
+                            OpenFailure(
+                                kind = ChangeKind.PRIVACY_ON,
+                                code = "privacy_save_unsettled",
+                                message = PRIVACY_UNSETTLED_DEFAULT_MESSAGE,
+                                offersReset = false,
+                                seq = latestSeq
+                            )
+                        )
+                    }
+                }
             }
         }
     }
 
-    /** Backwards-compatible alias used by unit tests; clears failure up to `failureSeq`. */
-    fun markFailureShown(failureSeq: Long) {
-        clearFailure(upToSeq = failureSeq, clearPrivacyFailure = true)
+    fun encodeFailuresJson(failures: List<OpenFailure>): String {
+        val arr = JSONArray()
+        for (f in failures) {
+            arr.put(
+                JSONObject()
+                    .put("kind", f.kind.name)
+                    .put("code", f.code)
+                    .put("message", f.message)
+                    .put("offersReset", f.offersReset)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeFailuresJson(raw: String?): List<OpenFailure> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<OpenFailure>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val kind = ChangeKind.entries.firstOrNull { it.name == o.optString("kind") }
+                    ?: ChangeKind.OTHER
+                val code = o.optString("code", "settings_save_failed").ifBlank { "settings_save_failed" }
+                val message = o.optString("message", "").trim()
+                if (message.isEmpty()) continue
+                val offersReset = o.optBoolean("offersReset", isResetEligibleCode(code))
+                out.add(OpenFailure(kind = kind, code = code, message = message, offersReset = offersReset, seq = 0L))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     /**
-     * Frame-1 synchronous Privacy mode check combining any in-flight or failed Privacy activation
-     * with `EarlyPrivacyModeReader.readPrivacyModeSync`.
+     * Frame-1 synchronous Privacy check combining any unsettled Privacy-ON activation
+     * (waiting OR failed) with `EarlyPrivacyModeReader.readPrivacyModeSync(storageDir)`.
      */
     fun effectiveInitialPrivacyMode(storageDir: File): Boolean {
         val protectedInMemory = synchronized(lock) {
@@ -332,8 +442,18 @@ object SettingsPersistence {
         reloadPages: Boolean,
         resetHeldMoment: Boolean,
         isResetAction: Boolean = false,
+        changeKind: ChangeKind = when {
+            isResetAction -> ChangeKind.RESET
+            activatingPrivacy -> ChangeKind.PRIVACY_ON
+            else -> ChangeKind.OTHER
+        },
         performWrite: () -> EngineResult<SettingsSnapshot>
     ): Long {
+        val effectiveKind = when {
+            isResetAction -> ChangeKind.RESET
+            activatingPrivacy -> ChangeKind.PRIVACY_ON
+            else -> changeKind
+        }
         val mySeq = synchronized(lock) {
             latestSeq += 1L
             inFlightCount += 1
@@ -374,69 +494,81 @@ object SettingsPersistence {
                         if (resetHeldMoment) {
                             pendingResetHeldMoment = true
                         }
-                        if (activatingPrivacy) {
-                            privacyActivationFailed = false
-                            val cur = unshownFailure
-                            if (cur != null && cur.privacyActivationFailed && cur.failureCount == 1) {
-                                unshownFailure = null
-                            } else if (cur != null && cur.privacyActivationFailed) {
-                                unshownFailure = cur.copy(privacyActivationFailed = false)
+                        when (effectiveKind) {
+                            ChangeKind.RESET -> {
+                                // Successful "Start with fresh settings" clears EVERY earlier failure.
+                                privacyActivationFailed = false
+                                openFailures.clear()
+                                pendingResetSucceeded = true
                             }
-                        }
-                        if (isResetAction) {
-                            // A successful "Start with fresh settings" clears EVERY earlier failure
-                            // (including joined messages and failed Privacy-ON); any failure that
-                            // arrives after the reset is still recorded normally.
-                            privacyActivationFailed = false
-                            unshownFailure = null
-                            pendingResetSucceeded = true
+                            ChangeKind.PRIVACY_ON -> {
+                                // Successful Privacy retry removes EVERY earlier Privacy failure (Point 5).
+                                privacyActivationFailed = false
+                                openFailures.removeAll { it.kind == ChangeKind.PRIVACY_ON }
+                            }
+                            ChangeKind.PRIVACY_OFF -> {
+                                // Successfully turning Privacy off settles any earlier Privacy failure too.
+                                privacyActivationFailed = false
+                                openFailures.removeAll {
+                                    it.kind == ChangeKind.PRIVACY_ON || it.kind == ChangeKind.PRIVACY_OFF
+                                }
+                            }
+                            else -> {
+                                // Resolving a specific setting removes any earlier open failure of that kind.
+                                if (effectiveKind != ChangeKind.OTHER) {
+                                    openFailures.removeAll { it.kind == effectiveKind }
+                                }
+                            }
                         }
                     }
                     is EngineResult.Failure -> {
                         if (activatingPrivacy) {
                             privacyActivationFailed = true
                         }
-                        val plainMessage = result.error.message.ifBlank {
+                        if (result.error.code == "wake_sync_save_failed") {
+                            pendingWakeSyncReload = true
+                        }
+                        val rawMessage = result.error.message.trim().ifBlank {
                             "That change couldn't be saved. Try again."
                         }
-                        val incomingError = local.example.raavu.engine.EngineError(
-                            code = result.error.code,
-                            message = plainMessage
-                        )
-                        val incomingOffersReset = isResetEligibleCode(incomingError.code)
-                        // If Start fresh wrote fresh settings (privacy off) and only sync-state
-                        // update failed, drop pre-reset errors and show only the sync error.
-                        if (isResetAction && incomingError.code == "wake_sync_save_failed") {
+                        // Point 10: After a failed Privacy change, the bar explicitly states that
+                        // Privacy mode couldn't be saved.
+                        val displayMsg = if (effectiveKind == ChangeKind.PRIVACY_ON &&
+                            !rawMessage.contains("Privacy mode", ignoreCase = true)
+                        ) {
+                            "Privacy mode couldn't be saved. $rawMessage"
+                        } else {
+                            rawMessage
+                        }
+                        val offersReset = isResetEligibleCode(result.error.code)
+                        if (effectiveKind == ChangeKind.RESET && result.error.code == "wake_sync_save_failed") {
+                            // Fresh settings wrote cleanly (privacy off), only sync-state mirror failed:
+                            // clear pre-reset failures and keep only this wake-sync entry.
                             privacyActivationFailed = false
-                            unshownFailure = RetainedFailure(
-                                failureSeq = mySeq,
-                                error = incomingError,
-                                failureCount = 1,
-                                offersReset = false,
-                                privacyActivationFailed = false
+                            openFailures.clear()
+                            openFailures.add(
+                                OpenFailure(
+                                    kind = ChangeKind.WAKE_TIME,
+                                    code = result.error.code,
+                                    message = displayMsg,
+                                    offersReset = false,
+                                    seq = mySeq
+                                )
                             )
                         } else {
-                            val existing = unshownFailure
-                            unshownFailure = if (existing == null) {
-                                RetainedFailure(
-                                    failureSeq = mySeq,
-                                    error = incomingError,
-                                    failureCount = 1,
-                                    offersReset = incomingOffersReset,
-                                    privacyActivationFailed = activatingPrivacy
-                                )
+                            // Point 5: At most one open failure entry per ChangeKind.
+                            val entry = OpenFailure(
+                                kind = effectiveKind,
+                                code = result.error.code,
+                                message = displayMsg,
+                                offersReset = offersReset,
+                                seq = mySeq
+                            )
+                            val existingIdx = openFailures.indexOfFirst { it.kind == effectiveKind }
+                            if (existingIdx >= 0) {
+                                openFailures[existingIdx] = entry
                             } else {
-                                val combinedMessage = combineFailureMessages(existing, plainMessage)
-                                RetainedFailure(
-                                    failureSeq = mySeq,
-                                    error = local.example.raavu.engine.EngineError(
-                                        code = incomingError.code,
-                                        message = combinedMessage
-                                    ),
-                                    failureCount = existing.failureCount + 1,
-                                    offersReset = existing.offersReset || incomingOffersReset,
-                                    privacyActivationFailed = existing.privacyActivationFailed || activatingPrivacy
-                                )
+                                openFailures.add(entry)
                             }
                         }
                     }
@@ -444,11 +576,13 @@ object SettingsPersistence {
                 if (mySeq == latestSeq) {
                     val finalReload = pendingReloadPages
                     val finalResetHeld = pendingResetHeldMoment
+                    val finalWakeReload = pendingWakeSyncReload
                     val finalResetSucceeded = pendingResetSucceeded
-                    val finalFailure = unshownFailure
                     val finalSuccess = pendingSuccessSnapshot
+                    val finalSnapshot = snapshotLocked()
                     pendingReloadPages = false
                     pendingResetHeldMoment = false
+                    pendingWakeSyncReload = false
                     pendingResetSucceeded = false
                     pendingSuccessSnapshot = null
                     Outcome(
@@ -456,9 +590,10 @@ object SettingsPersistence {
                         result = result,
                         reloadPages = finalReload,
                         resetHeldMoment = finalResetHeld,
-                        retainedFailure = finalFailure,
+                        wakeSyncReloadNeeded = finalWakeReload,
+                        resetSucceeded = finalResetSucceeded,
                         latestSuccessSnapshot = finalSuccess,
-                        resetSucceeded = finalResetSucceeded
+                        persistenceState = finalSnapshot
                     )
                 } else {
                     null
@@ -476,15 +611,13 @@ object SettingsPersistence {
         return mySeq
     }
 
-    private fun combineFailureMessages(existing: RetainedFailure, nextMessage: String): String {
-        val prefix = "More than one settings change couldn't be saved."
-        val prevBody = existing.error.message.removePrefix("$prefix ").trim()
-        val nextBody = nextMessage.trim()
-        return when {
-            prevBody.contains(nextBody) -> "$prefix $prevBody"
-            else -> "$prefix $prevBody $nextBody"
-        }
-    }
+    private fun snapshotLocked(): PersistenceSnapshot = PersistenceSnapshot(
+        processId = processId,
+        privacyUnsettled = pendingPrivacyOnCount > 0 || privacyActivationFailed,
+        privacyActivationFailed = privacyActivationFailed,
+        openFailures = openFailures.toList(),
+        latestFailureSeq = openFailures.maxOfOrNull { it.seq } ?: 0L
+    )
 
     /** Waits on a background thread for any already-queued settings writes to finish on disk. */
     fun awaitPending() {
@@ -503,9 +636,18 @@ object SettingsPersistence {
             privacyActivationFailed = false
             pendingReloadPages = false
             pendingResetHeldMoment = false
+            pendingWakeSyncReload = false
             pendingResetSucceeded = false
             pendingSuccessSnapshot = null
-            unshownFailure = null
+            openFailures.clear()
+        }
+    }
+
+    /** Simulates a real Android process end for tests (clears memory and mints a new processId). */
+    internal fun simulateProcessDeathForTest() {
+        resetForTest()
+        synchronized(lock) {
+            processId = UUID.randomUUID().toString()
         }
     }
 }

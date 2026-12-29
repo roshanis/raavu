@@ -307,25 +307,24 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        TodayTestOverrides.onBeforeRestoreStateCallback?.invoke()
 
-        // Promise P2 (Frame 1): Restore any saved failed Privacy-ON state from savedInstanceState
-        // first so readings stay covered from Frame 1 even if Android killed the process in the
-        // background, then arm FLAG_SECURE and recents protection BEFORE setContent.
+        // Promise P2 (Frame 1) & Round 3 Point 1: SettingsPersistence is the single source of truth
+        // while the process lives. Restore from savedInstanceState ONLY when its processId differs
+        // from this process (real process death), then arm FLAG_SECURE and recents protection
+        // BEFORE setContent.
         if (savedInstanceState != null) {
-            val savedErrMsg = savedInstanceState.getString(STATE_SETTINGS_SAVE_ERROR)
-            val savedOffersReset = savedInstanceState.getBoolean(STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET, false)
-            val savedPrivacyFailed = savedInstanceState.getBoolean(STATE_SETTINGS_SAVE_ERROR_PRIVACY_FAILED, false)
-            if (savedPrivacyFailed || !savedErrMsg.isNullOrBlank()) {
-                SettingsPersistence.restoreFailureAfterProcessDeath(
-                    message = savedErrMsg,
-                    offersReset = savedOffersReset,
-                    privacyActivationFailed = savedPrivacyFailed
+            val savedProcessId = savedInstanceState.getString(STATE_PERSISTENCE_PROCESS_ID)
+            if (savedProcessId != null && savedProcessId != SettingsPersistence.currentProcessId()) {
+                SettingsPersistence.restoreAfterProcessDeath(
+                    storageDir = filesDir,
+                    privacyUnsettled = savedInstanceState.getBoolean(STATE_PERSISTENCE_PRIVACY_UNSETTLED, false),
+                    failuresJson = savedInstanceState.getString(STATE_PERSISTENCE_FAILURES_JSON)
                 )
             }
         }
-        val initialPrivacy = SettingsPersistence.effectiveInitialPrivacyMode(filesDir)
-        privacyModeActive = initialPrivacy
-        applyPrivacyWindowProtection(initialPrivacy)
+        val initialPrivacy = refreshPrivacyProtectionFromDiskAndMemory()
+        syncFailureStateFromPersistence()
         SettingsPersistence.addListener(settingsPersistenceListener)
         SleepTimesPersistence.addListener(sleepTimesPersistenceListener)
 
@@ -340,11 +339,6 @@ class MainActivity : ComponentActivity() {
             showSettingsScreen = savedInstanceState.getBoolean(STATE_SHOW_SETTINGS, false)
             showFeatureListScreen = savedInstanceState.getBoolean(STATE_SHOW_FEATURE_LIST, false)
             showExampleMorningSheet = !initialPrivacy && savedInstanceState.getBoolean(STATE_SHOW_EXAMPLE_SHEET, false)
-            settingsSaveErrorState = savedInstanceState.getString(STATE_SETTINGS_SAVE_ERROR)
-            settingsSaveErrorOffersReset = savedInstanceState.getBoolean(STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET, false)
-            settingsSaveErrorPrivacyFailed = savedInstanceState.getBoolean(STATE_SETTINGS_SAVE_ERROR_PRIVACY_FAILED, false)
-            val savedFailSeq = savedInstanceState.getLong(STATE_SETTINGS_SAVE_ERROR_SEQ, -1L)
-            displayedSettingsFailureSeq = if (savedFailSeq >= 0L) savedFailSeq else null
             val savedFeatureNewsIds = savedInstanceState.getStringArrayList(STATE_FEATURE_NEWS_IDS)?.toList().orEmpty()
             if (!initialPrivacy &&
                 savedInstanceState.getBoolean(STATE_SHOW_FEATURE_NEWS, false) &&
@@ -439,10 +433,6 @@ class MainActivity : ComponentActivity() {
             heldNeedMinutes = null
         }
 
-        // Round 2 Point 3: Hydrate any persisted failure from SettingsPersistence right on create so
-        // an error that arrived while rotating or on another screen is immediately visible without scrolling.
-        SettingsPersistence.peekUnshownFailure()?.let { applyRetainedFailure(it) }
-
         lastObservedTimeZoneId = tzIdOnCreate
         lastObservedDayIso = wallTodayOnCreate
         lastSyncedStatusFormatKey = currentSyncStatusFormatKey(tzIdOnCreate, wallTodayOnCreate)
@@ -455,6 +445,10 @@ class MainActivity : ComponentActivity() {
                     val returningToToday = (tab == AppTab.TODAY && selectedTab != AppTab.TODAY)
                     val enteringTrends = (tab == AppTab.TRENDS && selectedTab != AppTab.TRENDS)
                     val enteringRing = (tab == AppTab.RING && selectedTab != AppTab.RING)
+                    if (tab == AppTab.TODAY || tab == AppTab.TRENDS) {
+                        // Round 3 Point 2: Re-check disk protection BEFORE exposing cached Today/Trends.
+                        refreshPrivacyProtectionFromDiskAndMemory()
+                    }
                     selectedTab = tab
                     if (returningToToday) {
                         if (initialPageLoaded && !synchronized(reloadLock) { startupInFlight }) {
@@ -537,6 +531,9 @@ class MainActivity : ComponentActivity() {
                     enqueueSettingsReload()
                 },
                 onCloseSettings = {
+                    // Round 3 Point 2: Re-check disk protection BEFORE closing Settings so a
+                    // broken file can never expose cached Today/Trends readings during a slow reload.
+                    refreshPrivacyProtectionFromDiskAndMemory()
                     showFeatureListScreen = false
                     showSettingsScreen = false
                 },
@@ -544,56 +541,65 @@ class MainActivity : ComponentActivity() {
                     updateSettings(
                         patch = JSONObject().put("wakeMinute", minute),
                         reloadPages = true,
-                        resetHeldMoment = true
+                        resetHeldMoment = true,
+                        changeKind = SettingsPersistence.ChangeKind.WAKE_TIME
                     )
                 },
                 onSetOwnSleepNeed = { minutes ->
                     updateSettings(
                         patch = JSONObject().put("ownSleepNeedMinutes", minutes),
                         reloadPages = true,
-                        resetHeldMoment = true
+                        resetHeldMoment = true,
+                        changeKind = SettingsPersistence.ChangeKind.SLEEP_NEED
                     )
                 },
                 onSetUnits = { units ->
                     updateSettings(
                         patch = JSONObject().put("pickedUnits", units),
-                        reloadPages = true
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.UNITS
                     )
                 },
                 onSetLook = { look ->
                     updateSettings(
                         patch = JSONObject().put("look", look),
-                        reloadPages = true
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.LOOK
                     )
                 },
                 onSetCompactDashboard = { enabled ->
                     updateSettings(
                         patch = JSONObject().put("compactDashboard", enabled),
-                        reloadPages = true
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.COMPACT_DASHBOARD
                     )
                 },
                 onSetFoldCards = { enabled ->
                     updateSettings(
                         patch = JSONObject().put("foldCards", enabled),
-                        reloadPages = true
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.FOLD_CARDS
                     )
                 },
                 onSetSameOrderAllDay = { enabled ->
                     updateSettings(
                         patch = JSONObject().put("sameOrderAllDay", enabled),
-                        reloadPages = true
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.SAME_ORDER
                     )
                 },
                 onSetHideStress = { enabled ->
                     updateSettings(
                         patch = JSONObject().put("hideStress", enabled),
-                        reloadPages = true
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.HIDE_STRESS
                     )
                 },
                 onSetHideCalories = { enabled ->
                     updateSettings(
                         patch = JSONObject().put("hideCalories", enabled),
-                        reloadPages = true
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.HIDE_CALORIES
                     )
                 },
                 onSetPrivacyMode = { enabled ->
@@ -606,44 +612,55 @@ class MainActivity : ComponentActivity() {
                         updateSettings(
                             patch = JSONObject().put("privacyMode", enabled),
                             reloadPages = true,
-                            activatingPrivacy = enabled
+                            activatingPrivacy = enabled,
+                            changeKind = if (enabled) {
+                                SettingsPersistence.ChangeKind.PRIVACY_ON
+                            } else {
+                                SettingsPersistence.ChangeKind.PRIVACY_OFF
+                            }
                         )
                     }
                 },
                 onSetupStartWithRing = {
                     updateSettings(
                         patch = JSONObject().put("action", "start_with_ring"),
-                        reloadPages = false
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
                     )
                 },
                 onSetupShowExample = {
                     updateSettings(
                         patch = JSONObject().put("action", "show_example"),
-                        reloadPages = false
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
                     )
                 },
                 onSetupBackToQuestion = {
                     updateSettings(
                         patch = JSONObject().put("action", "back_to_question"),
-                        reloadPages = false
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
                     )
                 },
                 onSetupKeepSavedRing = {
                     updateSettings(
                         patch = JSONObject().put("action", "keep_saved_ring"),
-                        reloadPages = false
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
                     )
                 },
                 onSetupLeave = {
                     updateSettings(
                         patch = JSONObject().put("action", "leave_setup"),
-                        reloadPages = false
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
                     )
                 },
                 onSetupFinish = {
                     updateSettings(
                         patch = JSONObject().put("action", "finish_setup"),
-                        reloadPages = false
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
                     )
                 },
                 onSetupTurnTourPage = { page ->
@@ -651,13 +668,14 @@ class MainActivity : ComponentActivity() {
                         patch = JSONObject()
                             .put("action", "turn_tour")
                             .put("tourPage", page),
-                        reloadPages = false
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
                     )
                 },
                 onOpenAppSettings = { openAndroidAppSettings() },
                 showExampleMorningSheet = showExampleMorningSheet,
                 onOpenExampleMorningSheet = {
-                    if (!privacyModeActive) {
+                    if (!refreshPrivacyProtectionFromDiskAndMemory()) {
                         showExampleMorningSheet = true
                     }
                 },
@@ -668,7 +686,8 @@ class MainActivity : ComponentActivity() {
                 onMarkFeatureNewsShown = {
                     updateSettings(
                         patch = JSONObject().put("action", "note_features_seen"),
-                        reloadPages = false
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
                     )
                 },
                 onDismissFeatureNewsSheet = {
@@ -1010,10 +1029,12 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(STATE_SHOW_SETTINGS, showSettingsScreen)
         outState.putBoolean(STATE_SHOW_FEATURE_LIST, showFeatureListScreen)
         outState.putBoolean(STATE_SHOW_EXAMPLE_SHEET, showExampleMorningSheet)
-        outState.putString(STATE_SETTINGS_SAVE_ERROR, settingsSaveErrorState)
-        outState.putBoolean(STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET, settingsSaveErrorOffersReset)
-        outState.putBoolean(STATE_SETTINGS_SAVE_ERROR_PRIVACY_FAILED, settingsSaveErrorPrivacyFailed)
-        outState.putLong(STATE_SETTINGS_SAVE_ERROR_SEQ, displayedSettingsFailureSeq ?: -1L)
+        // Round 3 Point 1: Save SettingsPersistence's live state (waiting OR failed Privacy-ON,
+        // open failures list, and per-process ID) instead of what the page happens to show.
+        val persisted = SettingsPersistence.currentState()
+        outState.putString(STATE_PERSISTENCE_PROCESS_ID, persisted.processId)
+        outState.putBoolean(STATE_PERSISTENCE_PRIVACY_UNSETTLED, persisted.privacyUnsettled)
+        outState.putString(STATE_PERSISTENCE_FAILURES_JSON, SettingsPersistence.encodeFailuresJson(persisted.openFailures))
         val activeNewsIds = if (featureNewsItems.isNotEmpty()) {
             featureNewsItems.map { it.id }
         } else {
@@ -1047,6 +1068,10 @@ class MainActivity : ComponentActivity() {
         registerClockReceiver()
         if (wentToBackground) {
             wentToBackground = false
+            // Round 3 Point 2: Re-check disk protection immediately on return from background
+            // before cached Today/Trends pages draw.
+            refreshPrivacyProtectionFromDiskAndMemory()
+            syncFailureStateFromPersistence()
             // Leaving the app resets "Show today's numbers" and folded morning scores (mirrors TodayView.swift).
             nightNumbersDay = null
             morningOpen = false
@@ -1279,10 +1304,9 @@ class MainActivity : ComponentActivity() {
         private const val STATE_SHOW_SETTINGS = "raavu.showSettings"
         private const val STATE_SHOW_FEATURE_LIST = "raavu.showFeatureList"
         private const val STATE_SHOW_EXAMPLE_SHEET = "raavu.showExampleSheet"
-        private const val STATE_SETTINGS_SAVE_ERROR = "raavu.settingsSaveError"
-        private const val STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET = "raavu.settingsSaveErrorOffersReset"
-        private const val STATE_SETTINGS_SAVE_ERROR_PRIVACY_FAILED = "raavu.settingsSaveErrorPrivacyFailed"
-        private const val STATE_SETTINGS_SAVE_ERROR_SEQ = "raavu.settingsSaveErrorSeq"
+        private const val STATE_PERSISTENCE_PROCESS_ID = "raavu.persistenceProcessId"
+        private const val STATE_PERSISTENCE_PRIVACY_UNSETTLED = "raavu.persistencePrivacyUnsettled"
+        private const val STATE_PERSISTENCE_FAILURES_JSON = "raavu.persistenceFailuresJson"
         private const val STATE_SHOW_FEATURE_NEWS = "raavu.showFeatureNews"
         private const val STATE_FEATURE_NEWS_IDS = "raavu.featureNewsIds"
         private const val STATE_SHOW_SLEEP_TIMES = "raavu.showSleepTimes"
@@ -2091,8 +2115,24 @@ class MainActivity : ComponentActivity() {
                 .put("keepSetupCompleted", keepSetupCompleted),
             reloadPages = true,
             resetHeldMoment = true,
-            isResetAction = true
+            isResetAction = true,
+            changeKind = SettingsPersistence.ChangeKind.RESET
         )
+    }
+
+    /**
+     * Checks the settings file on disk plus live `SettingsPersistence` state (NEVER the cached
+     * `settingsSnapshotState?.privacyMode`) and immediately arms/updates `FLAG_SECURE`, recents
+     * protection, and sheet dismissal before any cached page can draw (Round 3 Point 2).
+     */
+    private fun refreshPrivacyProtectionFromDiskAndMemory(): Boolean {
+        val effectivePrivacy = SettingsPersistence.effectiveInitialPrivacyMode(filesDir)
+        privacyModeActive = effectivePrivacy
+        applyPrivacyWindowProtection(effectivePrivacy)
+        if (effectivePrivacy) {
+            dismissSensitiveSheetsForPrivacy()
+        }
+        return effectivePrivacy
     }
 
     private fun resolveEffectivePrivacy(persistedPrivacy: Boolean): Boolean =
@@ -2100,12 +2140,18 @@ class MainActivity : ComponentActivity() {
             SettingsPersistence.isPrivacyActivationPending() ||
             SettingsPersistence.isPrivacyActivationFailed()
 
+    private fun syncFailureStateFromPersistence(
+        state: SettingsPersistence.PersistenceSnapshot = SettingsPersistence.currentState()
+    ) {
+        settingsSaveErrorState = state.displayMessage
+        settingsSaveErrorOffersReset = state.offersReset
+        settingsSaveErrorPrivacyFailed = state.privacyActivationFailed
+        displayedSettingsFailureSeq = if (state.latestFailureSeq > 0L) state.latestFailureSeq else null
+    }
+
     private fun dismissSettingsSaveError() {
-        if (settingsSaveErrorPrivacyFailed) return
-        SettingsPersistence.clearFailure(upToSeq = displayedSettingsFailureSeq, clearPrivacyFailure = false)
-        settingsSaveErrorState = null
-        settingsSaveErrorOffersReset = false
-        displayedSettingsFailureSeq = null
+        SettingsPersistence.clearDismissibleFailures(upToSeq = displayedSettingsFailureSeq)
+        syncFailureStateFromPersistence()
     }
 
     private fun retryPrivacyModeOn() {
@@ -2115,22 +2161,17 @@ class MainActivity : ComponentActivity() {
         updateSettings(
             patch = JSONObject().put("privacyMode", true),
             reloadPages = true,
-            activatingPrivacy = true
+            activatingPrivacy = true,
+            changeKind = SettingsPersistence.ChangeKind.PRIVACY_ON
         )
     }
 
     private fun leavePrivacyModeOff() {
-        SettingsPersistence.clearFailure(upToSeq = displayedSettingsFailureSeq, clearPrivacyFailure = true)
+        SettingsPersistence.clearPrivacyActivationFailure()
         EarlyPrivacyModeReader.clearPrivacyMarkerIfSettingsAllowUncovered(filesDir)
-        settingsSaveErrorState = null
-        settingsSaveErrorOffersReset = false
-        settingsSaveErrorPrivacyFailed = false
-        displayedSettingsFailureSeq = null
-        val persistedPrivacy = settingsSnapshotState?.privacyMode
-            ?: EarlyPrivacyModeReader.readPrivacyModeSync(filesDir)
-        val effectivePrivacy = resolveEffectivePrivacy(persistedPrivacy)
-        privacyModeActive = effectivePrivacy
-        applyPrivacyWindowProtection(effectivePrivacy)
+        syncFailureStateFromPersistence()
+        // Round 3 Point 2: Always check the settings file on disk, NEVER cached settingsSnapshotState!
+        refreshPrivacyProtectionFromDiskAndMemory()
         enqueueSettingsReload()
         enqueueTodayReload()
         if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
@@ -2143,7 +2184,12 @@ class MainActivity : ComponentActivity() {
         reloadPages: Boolean,
         resetHeldMoment: Boolean = false,
         activatingPrivacy: Boolean = false,
-        isResetAction: Boolean = false
+        isResetAction: Boolean = false,
+        changeKind: SettingsPersistence.ChangeKind = when {
+            isResetAction -> SettingsPersistence.ChangeKind.RESET
+            activatingPrivacy -> SettingsPersistence.ChangeKind.PRIVACY_ON
+            else -> SettingsPersistence.ChangeKind.OTHER
+        }
     ) {
         val storageDir = filesDir.absolutePath
         val (versionName, buildNumber, _) = resolveAppVersionInfo()
@@ -2160,14 +2206,14 @@ class MainActivity : ComponentActivity() {
             settingsRequestSeq += 1L
         }
         val client = engineClient
-        // Points 2, 14 & Round 2 Point 3: Persist off the Activity's read worker on process-scoped
-        // SettingsPersistence so slow reads never block privacy writes, rotation never drops a
-        // queued change, and failures stay visible on whichever page is open until resolved.
+        // Points 2, 14 & Round 3 Points 1 & 5: Persist off the Activity's read worker on
+        // process-scoped SettingsPersistence (the single source of truth while the process lives).
         SettingsPersistence.submitUpdate(
             activatingPrivacy = activatingPrivacy,
             reloadPages = reloadPages,
             resetHeldMoment = resetHeldMoment,
-            isResetAction = isResetAction
+            isResetAction = isResetAction,
+            changeKind = changeKind
         ) {
             client.updateSettings(storageDir = storageDir, patchJson = patchJson)
         }
@@ -2182,8 +2228,7 @@ class MainActivity : ComponentActivity() {
                     result = res,
                     fromInitialLaunch = false,
                     fromPersistence = true,
-                    retainedFailure = outcome.retainedFailure,
-                    fromResetSuccess = outcome.resetSucceeded
+                    persistenceState = outcome.persistenceState
                 )
             }
             is EngineResult.Failure -> {
@@ -2193,8 +2238,7 @@ class MainActivity : ComponentActivity() {
                         result = EngineResult.Success(prevSnap),
                         fromInitialLaunch = false,
                         fromPersistence = true,
-                        retainedFailure = outcome.retainedFailure,
-                        fromResetSuccess = outcome.resetSucceeded
+                        persistenceState = outcome.persistenceState
                     )
                 }
                 applySettingsResult(
@@ -2202,21 +2246,21 @@ class MainActivity : ComponentActivity() {
                     result = res,
                     fromInitialLaunch = false,
                     fromPersistence = true,
-                    retainedFailure = outcome.retainedFailure,
-                    fromResetSuccess = outcome.resetSucceeded
+                    persistenceState = outcome.persistenceState,
+                    wakeSyncReloadNeeded = outcome.wakeSyncReloadNeeded
                 )
             }
         }
-        return appliedSuccess
-    }
-
-    private fun applyRetainedFailure(failure: SettingsPersistence.RetainedFailure) {
-        settingsSaveErrorState = failure.error.message.ifBlank {
-            "That change couldn't be saved. Try again."
+        // Round 3 Point 5: Even when a later edit in the same burst succeeded or failed with another
+        // code, never drop a wake_sync_save_failed reload!
+        if (outcome.wakeSyncReloadNeeded && outcome.result is EngineResult.Success) {
+            enqueueSettingsReload()
+            holdMoment(reload = true)
+            if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                enqueueTrendsReload()
+            }
         }
-        settingsSaveErrorOffersReset = failure.offersReset
-        settingsSaveErrorPrivacyFailed = failure.privacyActivationFailed
-        displayedSettingsFailureSeq = failure.failureSeq
+        return appliedSuccess
     }
 
     private fun applySettingsResult(
@@ -2225,8 +2269,8 @@ class MainActivity : ComponentActivity() {
         fromInitialLaunch: Boolean,
         fromPersistence: Boolean = false,
         builtAtSyncRevision: Long? = null,
-        retainedFailure: SettingsPersistence.RetainedFailure? = null,
-        fromResetSuccess: Boolean = false
+        persistenceState: SettingsPersistence.PersistenceSnapshot? = null,
+        wakeSyncReloadNeeded: Boolean = false
     ): Boolean {
         if (fromPersistence) {
             synchronized(reloadLock) {
@@ -2236,19 +2280,12 @@ class MainActivity : ComponentActivity() {
             val isLatest = synchronized(reloadLock) { seq == settingsRequestSeq }
             if (!isLatest) return false
         }
+        val livePersistence = persistenceState ?: SettingsPersistence.currentState()
         when (result) {
             is EngineResult.Success -> {
                 val snap = result.data
                 val wasShowingSetup = settingsSnapshotState?.setup?.isShown == true
-                val pendingFailure = retainedFailure ?: SettingsPersistence.peekUnshownFailure()
-                if (pendingFailure != null) {
-                    applyRetainedFailure(pendingFailure)
-                } else if (fromPersistence && (fromResetSuccess || !settingsSaveErrorPrivacyFailed || snap.privacyMode)) {
-                    settingsSaveErrorState = null
-                    settingsSaveErrorOffersReset = false
-                    settingsSaveErrorPrivacyFailed = false
-                    displayedSettingsFailureSeq = null
-                }
+                syncFailureStateFromPersistence(livePersistence)
                 settingsSnapshotState = snap
                 lastSettingsSnapshot = snap
                 if (builtAtSyncRevision != null) {
@@ -2305,32 +2342,30 @@ class MainActivity : ComponentActivity() {
                 return true
             }
             is EngineResult.Failure -> {
-                // Round 2 Point 3: Surface plain save/reset errors persistently on whichever page
-                // is open, and NEVER lift the privacy cover while a newer Privacy-ON write is
-                // pending or after a Privacy-ON write failed!
-                val failureToShow = retainedFailure ?: SettingsPersistence.peekUnshownFailure()
-                if (failureToShow != null) {
-                    applyRetainedFailure(failureToShow)
+                // Round 3 Points 1, 2 & 5: Always project live SettingsPersistence failures and
+                // recheck protection directly from the settings file on disk (never cached
+                // settingsSnapshotState) BEFORE any cached page can draw!
+                if (livePersistence.hasFailures) {
+                    syncFailureStateFromPersistence(livePersistence)
                 } else {
                     settingsSaveErrorState = result.error.message.ifBlank {
                         "That change couldn't be saved. Try again."
                     }
                     settingsSaveErrorOffersReset = SettingsPersistence.isResetEligibleCode(result.error.code)
                 }
-                val persistedPrivacy = settingsSnapshotState?.privacyMode
-                    ?: EarlyPrivacyModeReader.readPrivacyModeSync(filesDir)
-                val effectivePrivacy = resolveEffectivePrivacy(persistedPrivacy)
-                privacyModeActive = effectivePrivacy
-                applyPrivacyWindowProtection(effectivePrivacy)
-                if (effectivePrivacy) {
-                    dismissSensitiveSheetsForPrivacy()
-                }
-                // Round 2 Point 4: If settings saved the wake-up time (or fresh reset) before the
-                // sync-state step failed, reload SettingsSnapshot so UI matches the saved settings
-                // file while keeping the error banner visible.
-                if (result.error.code == "wake_sync_save_failed") {
+                val effectivePrivacy = refreshPrivacyProtectionFromDiskAndMemory()
+                if (wakeSyncReloadNeeded || result.error.code == "wake_sync_save_failed") {
                     enqueueSettingsReload()
                     holdMoment(reload = true)
+                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                        enqueueTrendsReload()
+                    }
+                } else if (effectivePrivacy || SettingsPersistence.isResetEligibleCode(result.error.code)) {
+                    // Refresh cached Today/Trends pages in the background while disk-backed cover is already up.
+                    enqueueTodayReload()
+                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                        enqueueTrendsReload()
+                    }
                 }
                 return false
             }
@@ -2350,7 +2385,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openSleepTimes(dayIso: String, preservePicked: Boolean = false) {
-        if (privacyModeActive) return
+        if (refreshPrivacyProtectionFromDiskAndMemory()) return
         val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
         val storageDir = filesDir.absolutePath
         val use24h = resolveUse24HourClock()

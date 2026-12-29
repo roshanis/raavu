@@ -915,8 +915,19 @@ private struct StrictRFC8259JSON {
             i += 1
             return true
         }
+        var seenPrivacyModeKey = false
         while true {
-            guard parseString() else { return false }
+            if depth == 1 {
+                guard let key = parseDecodedString() else { return false }
+                if key == "privacyMode" {
+                    // Round 3 Point 6: Duplicate "privacyMode" key counts as unreadable/damaged
+                    // (covered) in both Swift and Kotlin readers.
+                    if seenPrivacyModeKey { return false }
+                    seenPrivacyModeKey = true
+                }
+            } else {
+                guard parseString() else { return false }
+            }
             skipWs()
             guard i < bytes.count, bytes[i] == 0x3A else { return false } // ':'
             i += 1
@@ -934,6 +945,55 @@ private struct StrictRFC8259JSON {
                 return false
             }
         }
+    }
+
+    private mutating func parseDecodedString() -> String? {
+        guard i < bytes.count, bytes[i] == 0x22 else { return nil }
+        i += 1
+        var scalars: [UInt8] = []
+        while i < bytes.count {
+            let b = bytes[i]
+            i += 1
+            if b == 0x22 {
+                return String(bytes: scalars, encoding: .utf8)
+            }
+            if b < 0x20 { return nil }
+            if b == 0x5C { // '\\'
+                guard i < bytes.count else { return nil }
+                let esc = bytes[i]
+                i += 1
+                switch esc {
+                case 0x22: scalars.append(0x22)
+                case 0x5C: scalars.append(0x5C)
+                case 0x2F: scalars.append(0x2F)
+                case 0x62: scalars.append(0x08)
+                case 0x66: scalars.append(0x0C)
+                case 0x6E: scalars.append(0x0A)
+                case 0x72: scalars.append(0x0D)
+                case 0x74: scalars.append(0x09)
+                case 0x75: // 'u'
+                    guard let code = readHex4() else { return nil }
+                    let scalarValue: UInt32
+                    if code >= 0xD800 && code <= 0xDBFF {
+                        guard i + 6 <= bytes.count, bytes[i] == 0x5C, bytes[i + 1] == 0x75 else { return nil }
+                        i += 2
+                        guard let low = readHex4(), low >= 0xDC00 && low <= 0xDFFF else { return nil }
+                        scalarValue = 0x10000 + ((UInt32(code - 0xD800) << 10) | UInt32(low - 0xDC00))
+                    } else if code >= 0xDC00 && code <= 0xDFFF {
+                        return nil
+                    } else {
+                        scalarValue = UInt32(code)
+                    }
+                    guard let scalar = UnicodeScalar(scalarValue) else { return nil }
+                    scalars.append(contentsOf: String(scalar).utf8)
+                default:
+                    return nil
+                }
+            } else {
+                scalars.append(b)
+            }
+        }
+        return nil
     }
 
     private mutating func parseArray(depth: Int) -> Bool {

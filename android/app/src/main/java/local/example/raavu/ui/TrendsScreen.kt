@@ -172,7 +172,7 @@ fun TrendsScreen(
                                             .testTag("trends_header_title")
                                     )
                                     PrivacyCoverCard(
-                                        cover = snapshot?.privacyCover ?: privacyCover,
+                                        cover = privacyCover,
                                         onOpenSettings = onOpenPrivacySettings
                                     )
                                 }

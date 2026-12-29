@@ -59,6 +59,9 @@ object TodayTestOverrides {
     @Volatile
     var onStartupBeforeUiCallback: (() -> Unit)? = null
 
+    @Volatile
+    var onBeforeRestoreStateCallback: (() -> Unit)? = null
+
     fun consumeFailTempDirOnce(): Boolean {
         if (!failTempDirOnce) return false
         failTempDirOnce = false
@@ -101,5 +104,6 @@ object TodayTestOverrides {
         failTempDirOnce = false
         failTodayPageOnce = false
         onStartupBeforeUiCallback = null
+        onBeforeRestoreStateCallback = null
     }
 }

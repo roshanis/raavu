@@ -292,7 +292,7 @@ fun TodayScreen(
                                         modifier = Modifier.padding(horizontal = 4.dp)
                                     )
                                     PrivacyCoverCard(
-                                        cover = snapshot?.privacyCover ?: privacyCover,
+                                        cover = privacyCover,
                                         onOpenSettings = onOpenPrivacySettings
                                     )
                                 }
