@@ -65,15 +65,17 @@ final class HealthKitWorkouts: @unchecked Sendable {
         case .cardioDance, .socialDance: return .dance
         case .rowing: return .rowing
         case .elliptical: return .elliptical
-        case .stairClimbing, .stairs, .stepTraining: return .stairs
+        case .stairClimbing, .stairs: return .stairs
         case .climbing: return .climbing
         case .soccer: return .soccer
         case .tennis: return .tennis
         case .badminton: return .badminton
         case .basketball: return .basketball
         case .golf: return .golf
-        case .boxing, .kickboxing, .martialArts: return .martialArts
-        case .downhillSkiing, .crossCountrySkiing, .snowboarding, .snowSports, .skatingSports: return .winterSports
+        case .boxing: return .boxing
+        case .kickboxing, .martialArts: return .martialArts
+        case .downhillSkiing, .crossCountrySkiing, .snowboarding, .snowSports: return .winterSports
+        // Also kinds whose nearest name would be wrong: a step bench is no stairs, and skating can be on wheels.
         default: return .other
         }
     }

@@ -372,7 +372,11 @@ def test_the_workouts_are_only_read_and_only_with_the_switch_on():
     turning_on = section[section.index("private func setWorkouts"):]
     assert turning_on.index("asksForWorkouts = true") < turning_on.index("requestPermission()) != nil") \
         < turning_on.index("if isAnswered, asksForWorkouts, !DeleteAllRun.shared.blocksWork { showsWorkouts = true }")
-    assert turning_on.count("showsWorkouts = true") == 1
+    assert re.findall(r"showsWorkouts = \w+", turning_on) == ["showsWorkouts = on", "showsWorkouts = true"]
+    assert turning_on.index("showsWorkouts = on") < turning_on.index("return") < turning_on.index("asksForWorkouts = true")
+    # A name that would say something wrong is left out: these two are a "Workout".
+    for kind in (".stepTraining", ".skatingSports"):
+        assert kind not in code, kind
 
 
 def test_health_export_runs_only_in_the_foreground():

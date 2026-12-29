@@ -902,6 +902,11 @@ struct TodayView: View {
         case "activity-today", "activity-shower": proxy.scrollTo("activity", anchor: .top)
         // Sleep debt, Regularity and the last 14 nights, inside the Last night card.
         case "sleep-need": proxy.scrollTo("sleep-need", anchor: .center)
+        // They come once their card is there, so the card is brought in first.
+        case "workouts":
+            proxy.scrollTo("activity", anchor: .bottom)
+            try? await Task.sleep(for: .seconds(1))
+            proxy.scrollTo("workouts", anchor: .center)
         default: proxy.scrollTo(screen, anchor: .top)
         }
         // The large-text shots (08f): each chart from its title down. The cards above are laid out lazily and

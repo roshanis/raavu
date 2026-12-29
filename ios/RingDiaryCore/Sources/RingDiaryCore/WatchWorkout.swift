@@ -6,7 +6,7 @@ public struct WatchWorkout: Equatable, Identifiable, Sendable {
     /// The kinds with a name of their own. Health knows many more, and those are "Workout".
     public enum Kind: String, CaseIterable, Sendable {
         case walk, run, cycling, swim, hike, strength, core, intervals, yoga, pilates, dance, rowing, elliptical,
-             stairs, climbing, soccer, tennis, badminton, basketball, golf, martialArts, winterSports, other
+             stairs, climbing, soccer, tennis, badminton, basketball, golf, boxing, martialArts, winterSports, other
     }
 
     public let id: String
@@ -109,6 +109,7 @@ public enum WatchWorkoutWording {
         case .badminton: return "Badminton"
         case .basketball: return "Basketball"
         case .golf: return "Golf"
+        case .boxing: return "Boxing"
         case .martialArts: return "Martial arts"
         case .winterSports: return "Winter sports"
         case .other: return "Workout"
