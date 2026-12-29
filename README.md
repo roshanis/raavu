@@ -244,7 +244,7 @@ This is not a medical device; it is a personal wellness project. Sleep stages co
 
 ## Roadmap
 
-Current release: **0.7.2** (tag `v0.7.2`, 2026-12-27). What each release holds is in [CHANGELOG.md](CHANGELOG.md). Friends and family test it through TestFlight; `tools/testflight_upload.sh` builds the TestFlight copy on a Mac and uploads it only with `--upload` ([docs/IPHONE.md](docs/IPHONE.md#testflight)).
+Current release: **0.7.3** (tag `v0.7.3`, 2026-12-29). What each release holds is in [CHANGELOG.md](CHANGELOG.md). Friends and family test it through TestFlight; `tools/testflight_upload.sh` builds the TestFlight copy on a Mac and uploads it only with `--upload` ([docs/IPHONE.md](docs/IPHONE.md#testflight)).
 
 ### Shipped on `main`
 - Native iPhone app (`RingDiary` + `RingKit` + `RingWidget`) with direct CoreBluetooth sync, configurable sensor logging, Apple Health per-kind switches, Apple Watch workouts on the Activity card (off until you turn them on), daily tags, experiments and habits, morning check-in, dream diary (written or spoken, off until you turn it on), a feature tour for new people and "New in Raavu" after an update, interactive daily timeline, score revision history, weekly review, early-warning drift, privacy mode, metric/imperial units (the iPhone's own Measurement System until you pick), report for your doctor (PDF and FHIR R4), and Ask Raavu (questions about your own nights).

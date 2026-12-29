@@ -129,7 +129,8 @@ def test_the_guide_matches_the_minutes_and_the_target():
     assert "body-signals rule fires (D9)" in section
     assert "The steps bar above the line and its \"of 9,000 steps\" use the same target" in section
     # The load from 0 to 21 is gone, from the app and from the guide.
-    app = CARDS.read_text(encoding="utf-8") + "".join(p.read_text(encoding="utf-8") for p in CORE.glob("*.swift"))
+    app = CARDS.read_text(encoding="utf-8") + "".join(p.read_text(encoding="utf-8") for p in CORE.glob("*.swift")
+                                                   if p.name != "ReleaseNotes.swift")   # it says that it is gone
     assert "\N{EM DASH}" not in raised + (CORE / "DailyTarget.swift").read_text(encoding="utf-8")
     for text in (app, section):
         assert "ardio load" not in text and "CardioStrain" not in text and "load range" not in text

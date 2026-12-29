@@ -4,7 +4,11 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
-For 0.7.3, the fitness release.
+## 0.7.3 - 2026-12-29
+
+The fourteenth tagged release: fitness, and the first birds. With heart rate logged every 5 or 10 minutes, the Activity card says about how long your heart rate was raised, in place of the cardio load from 0 to 21. It can also show the workouts your Apple Watch saved in Health, once you turn that on. Starlings gather on the setup screens and, in the morning, into your Readiness. Butterflies, water and fireflies follow later in the day. On a day well past its step target, starlings rise from the step bar in place of the sparkles. No new request is sent to the ring.
+
+- App version 0.7.3 (`MARKETING_VERSION` in all four build configurations), with this heading and the README's current release line.
 
 ### Added
 
