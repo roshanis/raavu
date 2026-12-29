@@ -10,6 +10,77 @@ import RingDiaryCore
 import RingKit
 import RingStore
 
+#if os(Android)
+@_silgen_name("ALooper_forThread")
+private func raavu_ALooper_forThread() -> OpaquePointer?
+
+@_silgen_name("ALooper_acquire")
+private func raavu_ALooper_acquire(_ looper: OpaquePointer)
+
+@_silgen_name("ALooper_addFd")
+private func raavu_ALooper_addFd(
+    _ looper: OpaquePointer,
+    _ fd: Int32,
+    _ ident: Int32,
+    _ events: Int32,
+    _ callback: @convention(c) (Int32, Int32, UnsafeMutableRawPointer?) -> Int32,
+    _ data: UnsafeMutableRawPointer?
+) -> Int32
+
+@_silgen_name("_dispatch_get_main_queue_handle_4CF")
+private func raavu_dispatch_get_main_queue_handle() -> Int32
+
+@_silgen_name("_dispatch_main_queue_callback_4CF")
+private func raavu_dispatch_main_queue_callback(_ msg: UnsafeMutableRawPointer?)
+
+private let raavuAndroidMainLooperLock = NSLock()
+private var raavuAndroidMainLooperAttached = false
+
+private func raavuDrainDispatchMainEventFd(_ fd: Int32) {
+    var value: UInt64 = 0
+    _ = withUnsafeMutableBytes(of: &value) { buf in
+        read(fd, buf.baseAddress, buf.count)
+    }
+}
+
+private func raavuAndroidMainLooperCallback(
+    _ fd: Int32,
+    _ events: Int32,
+    _ data: UnsafeMutableRawPointer?
+) -> Int32 {
+    raavuDrainDispatchMainEventFd(fd)
+    raavu_dispatch_main_queue_callback(nil)
+    return 1
+}
+
+/// Bridges Swift 6.4's `libdispatch` main queue (`MainActor`) onto Android's main-thread
+/// `ALooper`. Must be called on the OS main thread (`gettid() == getpid()`). Safe to call
+/// repeatedly; attaches once per process.
+private func ensureAndroidMainQueueAttached() {
+    guard gettid() == getpid() else { return }
+    raavuAndroidMainLooperLock.lock()
+    if raavuAndroidMainLooperAttached {
+        raavuAndroidMainLooperLock.unlock()
+        return
+    }
+    raavuAndroidMainLooperLock.unlock()
+
+    guard let looper = raavu_ALooper_forThread() else { return }
+    let fd = raavu_dispatch_get_main_queue_handle()
+    guard fd >= 0 else { return }
+
+    raavuAndroidMainLooperLock.lock()
+    defer { raavuAndroidMainLooperLock.unlock() }
+    if raavuAndroidMainLooperAttached { return }
+    raavu_ALooper_acquire(looper)
+    // ALOOPER_POLL_CALLBACK = -2, ALOOPER_EVENT_INPUT = 1
+    let added = raavu_ALooper_addFd(looper, fd, -2, 1, raavuAndroidMainLooperCallback, nil)
+    if added == 1 {
+        raavuAndroidMainLooperAttached = true
+    }
+}
+#endif
+
 /// Status snapshot for Delete all my data (Promise D8), driven by shared `RingDiaryCore.DeleteAllFlow`.
 public struct DeleteAllStatusPayload: Codable, Equatable, Sendable {
     /// One of `"none"`, `"unknown"`, `"working"`, `"finishing"`, `"erasing"`, `"close_raavu"`, `"failed"`.
@@ -288,9 +359,12 @@ public enum AndroidDeleteAllRuntime {
     }
 
     /// Synchronous JNI bridge helper for `nativeDeleteAllStatus`.
-    /// On Darwin main thread, uses `MainActor.assumeIsolated`; off main thread (including all
-    /// Android JNI threads, where Swift 6.4 runs `DispatchMainExecutor(threaded: true)`), hops
-    /// cleanly to `MainActor`.
+    /// - On Darwin main thread: uses `MainActor.assumeIsolated`.
+    /// - On Android main thread (`gettid() == getpid()`): attaches `libdispatch`'s main-queue
+    ///   eventfd to Android's main `ALooper` (once per process), enqueues onto `DispatchQueue.main`,
+    ///   and pumps `_dispatch_main_queue_callback_4CF` synchronously on the main thread so
+    ///   `MainActor` isolation holds without blocking Android's UI loop.
+    /// - Off the main thread: hops cleanly to `MainActor` (drained by the attached main `ALooper`).
     public static func statusJSON(storageDir: String, dbPath: String = "") -> String {
         #if canImport(Darwin)
         if Thread.isMainThread {
@@ -298,6 +372,28 @@ public enum AndroidDeleteAllRuntime {
                 statusAsync(storageDir: storageDir, dbPath: dbPath)
             }
             return EngineBridge.encodeEnvelope(env)
+        }
+        #elseif os(Android)
+        if gettid() == getpid() {
+            ensureAndroidMainQueueAttached()
+            final class MainBox: @unchecked Sendable {
+                var json: String?
+            }
+            let box = MainBox()
+            DispatchQueue.main.async {
+                let env = MainActor.assumeIsolated {
+                    statusAsync(storageDir: storageDir, dbPath: dbPath)
+                }
+                box.json = EngineBridge.encodeEnvelope(env)
+            }
+            let fd = raavu_dispatch_get_main_queue_handle()
+            if fd >= 0 {
+                raavuDrainDispatchMainEventFd(fd)
+            }
+            raavu_dispatch_main_queue_callback(nil)
+            if let json = box.json {
+                return json
+            }
         }
         #endif
         final class Box: @unchecked Sendable { var json = "" }
@@ -361,7 +457,13 @@ public enum AndroidDeleteAllRuntime {
         let dbURL = URL(fileURLWithPath: dbPath)
         let dbDir = dbURL.deletingLastPathComponent()
         let dbName = dbURL.lastPathComponent
-        let ringTargets = [dbName, SleepTimes.fileName, "score-revisions.json"]
+        let ringTargets = [
+            dbName,
+            SleepTimes.fileName,
+            ".\(SleepTimes.fileName)",
+            ScoreRevisionFile.name,
+            ".\(ScoreRevisionFile.name)",
+        ]
         if !removeMatchingEntries(in: dbDir, prefixes: ringTargets, excluding: [DeleteAllMark.eraseName]) {
             left.append(.ringData)
         }

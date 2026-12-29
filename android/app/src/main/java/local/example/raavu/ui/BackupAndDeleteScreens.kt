@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import local.example.raavu.backup.BackupCrypto
 import local.example.raavu.engine.DeleteAllStatusInfo
 import local.example.raavu.engine.SettingsBackupsSection
@@ -84,7 +85,10 @@ fun BackupPasswordCreateDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = SecureFlagPolicy.SecureOn
+        ),
         containerColor = colors.card,
         titleContentColor = colors.inkPrimary,
         textContentColor = colors.inkSecondary,
@@ -258,7 +262,10 @@ fun BackupPasswordReenterDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = SecureFlagPolicy.SecureOn
+        ),
         containerColor = colors.card,
         titleContentColor = colors.inkPrimary,
         textContentColor = colors.inkSecondary,
@@ -388,7 +395,10 @@ fun RestorePasswordDialog(
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = SecureFlagPolicy.SecureOn
+        ),
         containerColor = colors.card,
         titleContentColor = colors.inkPrimary,
         textContentColor = colors.inkSecondary,
@@ -656,7 +666,9 @@ fun DeleteAllPage(
                         Row(
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s),
-                            modifier = Modifier.testTag("delete_all_message")
+                            modifier = Modifier
+                                .semantics(mergeDescendants = true) {}
+                                .testTag("delete_all_message")
                         ) {
                             RaavuSymbol(
                                 name = "exclamationmark.triangle",

@@ -1,5 +1,7 @@
 package local.example.raavu.engine
 
+import android.os.Handler
+import android.os.Looper
 import android.system.ErrnoException
 import android.system.Os
 import local.example.raavu.backup.BackupFolderCallbacks
@@ -9,6 +11,9 @@ import local.example.raavu.ble.RadioBridgeHost
 import java.io.File
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Normalizes a device or test locale to English with the phone's region only (`en-US`, `en-GB`,
@@ -47,12 +52,55 @@ object NativeEngine {
     @Volatile
     private var loadError: String? = null
 
+    /**
+     * Loads `libRaavuEngineJNI.so` on Android's main UI thread (`Looper.getMainLooper()`) when
+     * available. Swift 6.4's `libdispatch` records `_dispatch_main_q`'s owner thread inside its
+     * shared-library constructor (`libdispatch_init`), so loading on the main thread guarantees
+     * `MainActor` / `_dispatch_main_q` is always owned by Android's main `ALooper` thread even
+     * when the first native call originates from a background worker or instrumentation thread.
+     */
+    private fun loadNativeLibraryOnMainThread() {
+        val mainLooper = try {
+            Looper.getMainLooper()
+        } catch (_: Throwable) {
+            null
+        }
+        if (mainLooper == null || Looper.myLooper() == mainLooper) {
+            System.loadLibrary("RaavuEngineJNI")
+            return
+        }
+        val latch = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>(null)
+        val posted = Handler(mainLooper).post {
+            try {
+                System.loadLibrary("RaavuEngineJNI")
+            } catch (t: Throwable) {
+                failure.set(t)
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (!posted) {
+            System.loadLibrary("RaavuEngineJNI")
+            return
+        }
+        try {
+            if (!latch.await(15, TimeUnit.SECONDS)) {
+                throw UnsatisfiedLinkError("Timed out loading libRaavuEngineJNI.so on Android main thread.")
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw UnsatisfiedLinkError("Interrupted while loading libRaavuEngineJNI.so.")
+        }
+        failure.get()?.let { throw it }
+    }
+
     @Synchronized
     fun ensureLoaded(): EngineError? {
         if (loaded) return null
         loadError?.let { return EngineError("native_load_failed", it) }
         return try {
-            System.loadLibrary("RaavuEngineJNI")
+            loadNativeLibraryOnMainThread()
             loaded = true
             null
         } catch (t: UnsatisfiedLinkError) {

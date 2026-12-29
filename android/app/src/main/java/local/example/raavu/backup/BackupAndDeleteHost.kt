@@ -2,6 +2,8 @@ package local.example.raavu.backup
 
 import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import local.example.raavu.ble.AndroidKeyStoreIdentity
 import local.example.raavu.ble.RaavuSyncHost
 import local.example.raavu.engine.DeleteAllStatusInfo
@@ -13,7 +15,9 @@ import local.example.raavu.ui.SettingsPersistence
 import local.example.raavu.ui.SleepTimesPersistence
 import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Process-scoped coordinator for Delete all my data (Promise D8).
@@ -34,6 +38,36 @@ object DeleteAllHost {
 
     @Volatile
     private var actionInFlight: Boolean = false
+
+    @Volatile
+    private var mainLooperAttached: Boolean = false
+
+    /**
+     * Ensures Swift's `libdispatch` main queue (`MainActor`) is bridged onto Android's main
+     * `ALooper` once per process before any background thread awaits `@MainActor DeleteAllFlow`.
+     */
+    private fun ensureMainLooperAttached(storageDir: File, dbPath: String) {
+        if (mainLooperAttached) return
+        val mainLooper = Looper.getMainLooper() ?: return
+        if (Looper.myLooper() == mainLooper) {
+            // Current call is already on Android's main thread; nativeDeleteAllStatus attaches ALooper.
+            return
+        }
+        val latch = CountDownLatch(1)
+        Handler(mainLooper).post {
+            try {
+                RaavuSyncHost.engineClient.deleteAllStatus(storageDir.absolutePath, dbPath)
+                mainLooperAttached = true
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(5, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
 
     fun addListener(listener: (DeleteAllStatusInfo) -> Unit) {
         listeners.add(listener)
@@ -61,8 +95,13 @@ object DeleteAllHost {
     ): DeleteAllStatusInfo {
         val ctx = context.applicationContext
         NativeEngine.configureTempDirectory(ctx.cacheDir, overwrite = true)
+        val onMain = Looper.myLooper() == Looper.getMainLooper()
+        if (!onMain) {
+            ensureMainLooperAttached(storageDir, dbPath)
+        }
         return when (val res = RaavuSyncHost.engineClient.deleteAllStatus(storageDir.absolutePath, dbPath)) {
             is EngineResult.Success -> {
+                if (onMain) mainLooperAttached = true
                 publish(res.data)
                 res.data
             }
@@ -105,6 +144,7 @@ object DeleteAllHost {
         executor.execute {
             try {
                 NativeEngine.configureTempDirectory(appCtx.cacheDir, overwrite = true)
+                ensureMainLooperAttached(storageDir, dbPath)
                 val callbacks = object : DeleteAllCallbacks {
                     override fun confirmDeviceLock(): Boolean =
                         DeviceLockPrompt.confirmBlocking(

@@ -2822,7 +2822,7 @@ class MainActivity : ComponentActivity() {
     // MARK: - Part 4b Your backups, Restore & Delete all my data handlers
 
     private fun currentBackupDbPath(): String =
-        activeDbPath.ifBlank { TodayTestOverrides.dbPathOverride ?: RaavuSyncHost.syncDatabasePath(applicationContext) }
+        TodayTestOverrides.dbPathOverride ?: RaavuSyncHost.syncDatabasePath(applicationContext)
 
     private fun applyDeleteAllStatus(status: DeleteAllStatusInfo) {
         val wasHiding = wasHidingForDeleteAll

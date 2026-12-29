@@ -497,6 +497,37 @@ public enum AndroidSettingsBuilder {
         }()
         let firstSyncProblem = syncStatus?.message ?? AndroidWording.setupProblemText(syncProblemEnum)
 
+        // Read backup metadata, timezone, and database bytes OUTSIDE TodayPageBuilder.formatLock
+        // so formatLock remains strictly a leaf lock (never acquiring AndroidSyncController.lock).
+        let backupConfig = AndroidBackupStore.read(storageDir: trimmedStorage)
+        let resolvedTimeZone: TimeZone = {
+            if !timeZoneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let parsed = EngineBridge.resolveTimeZone(timeZoneID) {
+                return parsed
+            }
+            if let liveController {
+                return liveController.currentTimeZone
+            }
+            return TimeZone.current
+        }()
+        let dbBytes: Int64 = {
+            if let liveController,
+               liveController.stateStore.fileURL.deletingLastPathComponent().path == URL(fileURLWithPath: trimmedStorage).path {
+                return liveController.databaseBytesSync()
+            }
+            let path = fallbackDBPath
+                ?? URL(fileURLWithPath: trimmedStorage, isDirectory: true)
+                    .appendingPathComponent("ring.db", isDirectory: false).path
+            var total: Int64 = 0
+            for p in [path, path + "-wal"] {
+                var st = stat()
+                if stat(p, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG {
+                    total += Int64(st.st_size)
+                }
+            }
+            return total
+        }()
+
         let payload = TodayPageBuilder.formatLock.withLock { () -> SettingsSnapshotPayload in
             let previousStyle = ClockText.style
             ClockText.style = use24HourClock ? .hours24 : .hours12
@@ -580,17 +611,6 @@ public enum AndroidSettingsBuilder {
                 paragraphs: AndroidWording.aboutParagraphs
             )
 
-            let backupConfig = AndroidBackupStore.read(storageDir: trimmedStorage)
-            let resolvedTimeZone: TimeZone = {
-                if !timeZoneID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   let parsed = EngineBridge.resolveTimeZone(timeZoneID) {
-                    return parsed
-                }
-                if let liveController {
-                    return liveController.currentTimeZone
-                }
-                return TimeZone.current
-            }()
             var backupCal = Calendar(identifier: .gregorian)
             backupCal.timeZone = resolvedTimeZone
             let lastBackupText = PhoneBackupWording.lastBackup(
@@ -599,23 +619,6 @@ public enum AndroidSettingsBuilder {
                 calendar: backupCal,
                 locale: resolvedLocale
             )
-            let dbBytes: Int64 = {
-                if let liveController,
-                   liveController.stateStore.fileURL.deletingLastPathComponent().path == URL(fileURLWithPath: trimmedStorage).path {
-                    return liveController.databaseBytesSync()
-                }
-                let path = fallbackDBPath
-                    ?? URL(fileURLWithPath: trimmedStorage, isDirectory: true)
-                        .appendingPathComponent("ring.db", isDirectory: false).path
-                var total: Int64 = 0
-                for p in [path, path + "-wal"] {
-                    var st = stat()
-                    if stat(p, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG {
-                        total += Int64(st.st_size)
-                    }
-                }
-                return total
-            }()
             let backups = SettingsBackupsSectionPayload(
                 title: AndroidWording.backupSectionHeader,
                 hasFolder: backupConfig.hasFolder,

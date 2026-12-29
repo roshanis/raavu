@@ -18,6 +18,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -322,7 +323,8 @@ class SetupAndSettingsEmulatorTest {
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithText("4 of 4", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("setup_tour_page_title").assertTextContains("Privacy and your ring")
+            composeRule.onNodeWithTag("setup_tour_page_title").assertTextContains("Your data and your ring")
+            composeRule.onAllNodesWithText("Your backups", substring = true).onFirst().assertExists()
 
             // Left-out features must not appear on the tour.
             assertTrue(composeRule.onAllNodesWithText("Dream diary", substring = true).fetchSemanticsNodes().isEmpty())
@@ -530,15 +532,16 @@ class SetupAndSettingsEmulatorTest {
                 composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
             }
 
-            // Verify section order (Mornings < Display < About) and no left-out sections.
+            // Verify section order (Mornings < Display < Your backups < Delete all my data < About)
+            // and confirm left-out sections (App lock) remain absent.
             val morningsTop = composeRule.onNodeWithText("MORNINGS").getUnclippedBoundsInRoot().top
             val displayTop = composeRule.onNodeWithText("DISPLAY").getUnclippedBoundsInRoot().top
             assertTrue("Expected Mornings above Display ($morningsTop vs $displayTop)", morningsTop < displayTop)
 
+            composeRule.onNodeWithTag("settings_backups_card").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("setting_delete_all").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("setting_version").performScrollTo()
                 .assertTextContains("0.7.5 (1)", substring = true)
-            assertTrue(composeRule.onAllNodesWithText("Your backups", substring = true).fetchSemanticsNodes().isEmpty())
-            assertTrue(composeRule.onAllNodesWithText("Delete all my data", substring = true).fetchSemanticsNodes().isEmpty())
             assertTrue(composeRule.onAllNodesWithText("App lock", substring = true).fetchSemanticsNodes().isEmpty())
 
             // Open "What Raavu can do" feature list and go back

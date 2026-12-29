@@ -22,6 +22,9 @@ let package = Package(
                 .product(name: "RingSync", package: "RingKit"),
                 .product(name: "RingHealth", package: "RingKit"),
                 .product(name: "RingDiaryCore", package: "RingDiaryCore"),
+            ],
+            linkerSettings: [
+                .linkedLibrary("android", .when(platforms: [.android])),
             ]
         ),
         .target(

@@ -1,0 +1,944 @@
+package local.example.raavu
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Message
+import android.os.Messenger
+import android.os.ParcelFileDescriptor
+import android.view.WindowManager
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import local.example.raavu.backup.BackupCrypto
+import local.example.raavu.backup.BackupKeyStore
+import local.example.raavu.backup.JcaBackupSealerCallbacks
+import local.example.raavu.backup.LocalDirBackupFolderBridge
+import local.example.raavu.ble.AndroidKeyStoreIdentity
+import local.example.raavu.ble.RaavuSyncHost
+import local.example.raavu.engine.EngineResult
+import local.example.raavu.engine.NativeEngine
+import local.example.raavu.engine.ProcessRestartProbeService
+import local.example.raavu.engine.SampleDataSupport
+import local.example.raavu.engine.TodayTestOverrides
+import local.example.raavu.engine.resetPretendRing
+import local.example.raavu.engine.seedSampleDatabase
+import local.example.raavu.engine.setPretendRingMode
+import local.example.raavu.ui.SettingsPersistence
+import local.example.raavu.ui.SleepTimesPersistence
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.KeyStore
+import java.util.Calendar
+import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * End-to-end Android 16 emulator tests for Part 4b ("Your data"):
+ * 1. Choosing a backup folder, creating a backup password (twice, min length, mismatch, FLAG_SECURE),
+ *    writing a real 600,000-round PBKDF2 + AES-256-GCM key-kind-2 backup with D3 read-back,
+ *    skipping unchanged same-day backups, recovering cleanly when Android Keystore loses its
+ *    wrapping key, and stopping backups without deleting files in the chosen folder.
+ * 2. Restoring from a backup file: screen-lock cancel guard, unsecured-phone warning note, wrong
+ *    password, tampered ciphertext, iPhone key-kind-1 rejection, newer-version rejection,
+ *    out-of-bounds PBKDF2 rounds rejection, non-backup file rejection, successful restore, and
+ *    idempotent re-import ("already here").
+ * 3. Moving to a new phone: back up synthetic history, wipe every app file and Keystore key to a
+ *    clean fresh-install state, go through Setup without a ring, restore the backup, verify Today
+ *    and Trends show the restored scores/readings and the Ring tab still requires choosing a ring.
+ * 4. Delete all my data (Promise D8): UI screen with unsecured-phone note & cancelled screen-lock
+ *    guard, PLUS genuine multi-process OS kills (`Process.killProcess`) and fresh-PID restarts via
+ *    `ProcessRestartProbeService` after EVERY erase step (`mark_set`, `ring_data_deleted`,
+ *    `settings_deleted`, `platform_deleted`, `close_raavu`), verifying `DataGate` refuses data
+ *    access while finishing, all app files & temp copies & BOTH Keystore aliases are removed,
+ *    fresh Setup appears, and backups in the chosen folder still open with their password.
+ * 5. 200% font scale readability on Settings (`Units`, `Your backups`, `Delete all my data`) and
+ *    `DeleteAllPage` on the small 320x640 screen.
+ */
+@RunWith(AndroidJUnit4::class)
+class BackupRestoreDeleteEmulatorTest {
+    companion object {
+        private const val SAMPLE_DAY = "2026-11-16"
+        private const val TIME_ZONE_CHICAGO = "America/Chicago"
+        // Made-up synthetic passwords used strictly inside emulator tests.
+        private const val MADE_UP_PASS_BACKUP = "synthetic-4b-backup-pass"
+        private const val MADE_UP_PASS_RESTORE = "synthetic-4b-restore-pass"
+        private const val MADE_UP_PASS_NEW_PHONE = "synthetic-4b-newphone-pass"
+    }
+
+    @get:Rule
+    val composeRule = createEmptyComposeRule()
+
+    private val tempArtifacts = mutableListOf<File>()
+    private var initialFontScale: String? = null
+
+    @Before
+    fun setUp() {
+        TodayTestOverrides.reset()
+        SettingsPersistence.resetForTest()
+        SleepTimesPersistence.resetForTest()
+        initialFontScale = readCurrentFontScale()
+        runShellCommand("wm dismiss-keyguard")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        cleanupAllFilesAndKeys(context)
+        awaitMinuteHeadroom()
+    }
+
+    @After
+    fun tearDown() {
+        TodayTestOverrides.reset()
+        initialFontScale?.let { restoreFontScale(it) }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        cleanupAllFilesAndKeys(context)
+        tempArtifacts.forEach { it.deleteRecursively() }
+        tempArtifacts.clear()
+    }
+
+    private fun awaitMinuteHeadroom(minSecondsLeft: Int = 20) {
+        val minRemainingMs = minSecondsLeft * 1000L
+        val postTickSettleMs = 2_000L
+        while (true) {
+            val msInMinute = Math.floorMod(System.currentTimeMillis(), 60_000L)
+            val remainingMs = 60_000L - msInMinute
+            if (msInMinute >= postTickSettleMs && remainingMs >= minRemainingMs) {
+                return
+            }
+            val waitMs = if (remainingMs < minRemainingMs) {
+                remainingMs + postTickSettleMs
+            } else {
+                postTickSettleMs - msInMinute
+            }
+            Thread.sleep(waitMs.coerceIn(50L, 500L))
+        }
+    }
+
+    private fun cleanupAllFilesAndKeys(context: Context) {
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        listOf(
+            syncDb,
+            File("${syncDb.absolutePath}-wal"),
+            File("${syncDb.absolutePath}-shm"),
+            File(context.filesDir, "ring.db"),
+            File(context.filesDir, "ring.db-wal"),
+            File(context.filesDir, "ring.db-shm"),
+            File(context.filesDir, "raavu-sync-state.json"),
+            File(context.filesDir, "raavu-settings.json"),
+            File(context.filesDir, "raavu-privacy-on"),
+            File(context.filesDir, "raavu-backups.json"),
+            File(context.filesDir, "raavu-backup-key.json"),
+            File(context.filesDir, "sleep-times.json"),
+            File(context.filesDir, "score-revisions.json"),
+            File(context.filesDir, "delete-all-confirmed")
+        ).forEach { it.deleteRecursively() }
+        context.filesDir.listFiles { _, name ->
+            name.startsWith("raavu-settings.json.") ||
+                name.startsWith("sample-") ||
+                name.startsWith("probe-del-")
+        }?.forEach { it.deleteRecursively() }
+        context.cacheDir.listFiles { _, name ->
+            name.startsWith("phone-backup-") ||
+                name.startsWith("phone-restore-") ||
+                name.startsWith("ring-import-gz-")
+        }?.forEach { it.deleteRecursively() }
+        try {
+            BackupKeyStore().deleteForErase(context.filesDir)
+            AndroidKeyStoreIdentity().deleteForErase()
+        } catch (_: Throwable) {
+        }
+        RaavuSyncHost.resetAndReconfigure(context)
+        RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
+        RaavuSyncHost.engineClient.resetPretendRing()
+        SettingsPersistence.resetForTest()
+        SleepTimesPersistence.resetForTest()
+    }
+
+    private fun seedRealSyncDatabase(context: Context, throughDay: String = SAMPLE_DAY): File {
+        val tmpSample = File(context.filesDir, "sample-seed-4b-${UUID.randomUUID()}.db")
+        val seeded = RaavuSyncHost.engineClient.seedSampleDatabase(tmpSample.absolutePath, throughDay)
+        assertTrue("Failed to seed synthetic DB: $seeded", seeded is EngineResult.Success)
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        syncDb.delete()
+        File("${syncDb.absolutePath}-wal").delete()
+        File("${syncDb.absolutePath}-shm").delete()
+        assertTrue("Failed to move seeded DB to sync DB path", tmpSample.renameTo(syncDb))
+        val reinit = RaavuSyncHost.resetAndReconfigure(context)
+        assertTrue("Failed to reconfigure sync host after seeding: $reinit", reinit is EngineResult.Success)
+        return syncDb
+    }
+
+    private fun markSetupCompleteAndFeaturesSeen(context: Context) {
+        val r1 = RaavuSyncHost.engineClient.updateSettings(
+            context.filesDir.absolutePath,
+            """{"action":"finish_setup"}"""
+        )
+        assertTrue("Expected finish_setup to succeed: $r1", r1 is EngineResult.Success)
+        val r2 = RaavuSyncHost.engineClient.updateSettings(
+            context.filesDir.absolutePath,
+            """{"action":"note_features_seen"}"""
+        )
+        assertTrue("Expected note_features_seen to succeed: $r2", r2 is EngineResult.Success)
+    }
+
+    private fun newExternalTempDir(context: Context, prefix: String): File {
+        val dir = File(context.cacheDir, "$prefix-${UUID.randomUUID()}").apply { mkdirs() }
+        tempArtifacts.add(dir)
+        return dir
+    }
+
+    private fun unixSeconds(year: Int, month: Int, day: Int, hour: Int, minute: Int, tzId: String): Long {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone(tzId))
+        cal.set(year, month - 1, day, hour, minute, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis / 1000L
+    }
+
+    private fun runShellCommand(command: String): String {
+        val pfd: ParcelFileDescriptor =
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readText() }
+    }
+
+    private fun readCurrentFontScale(): String =
+        runShellCommand("settings get system font_scale").trim().ifBlank { "1.0" }
+
+    private fun restoreFontScale(scale: String) {
+        val clean = scale.toFloatOrNull()?.let { scale } ?: "1.0"
+        runShellCommand("settings put system font_scale $clean")
+        val target = clean.toFloatOrNull() ?: 1.0f
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (kotlin.math.abs(context.resources.configuration.fontScale - target) < 0.15f) return
+            Thread.sleep(30L)
+        }
+    }
+
+    private fun isActivityFlagSecureSet(scenario: ActivityScenario<MainActivity>): Boolean {
+        var secure = false
+        scenario.onActivity { activity ->
+            secure = (activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        }
+        return secure
+    }
+
+    private fun openSettingsFromMainTabs() {
+        composeRule.waitUntil(15_000L) {
+            composeRule.onAllNodesWithTag("tab_ring").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("tab_ring").performClick()
+        composeRule.waitUntil(10_000L) {
+            composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("ring_settings_button").performClick()
+        composeRule.waitUntil(10_000L) {
+            composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun buildSyntheticLockedHeaderFile(
+        file: File,
+        version: Int = 1,
+        keyKind: Int = 2,
+        rounds: Int = BackupCrypto.DEFAULT_PBKDF2_ROUNDS
+    ) {
+        val header = ByteBuffer.allocate(34 + 28).order(ByteOrder.BIG_ENDIAN)
+        header.put(byteArrayOf('R'.code.toByte(), 'R'.code.toByte(), 'B'.code.toByte(), 'K'.code.toByte()))
+        header.put(version.toByte())
+        header.put(keyKind.toByte())
+        header.put(ByteArray(8) { 0x11 }) // keyId
+        header.put(ByteArray(16) { 0x22 }) // salt
+        header.putInt(rounds)
+        header.put(ByteArray(28) { 0x33 }) // dummy nonce + tag
+        file.writeBytes(header.array())
+    }
+
+    @Test
+    fun backupFlowKeystoreRecoveryAndStopBackups() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val backupDir = newExternalTempDir(context, "ext-backup-test")
+        seedRealSyncDatabase(context, SAMPLE_DAY)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        val noonUnix = unixSeconds(2026, 11, 16, 12, 0, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { noonUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+        TodayTestOverrides.allowLocalBackupFileUris = true
+        TodayTestOverrides.pickedBackupFolderUriOverride = { Uri.fromFile(backupDir) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openSettingsFromMainTabs()
+
+            // Tap Choose a folder -> info alert mentions MB size, no password recovery, online drive.
+            composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            val inAlert = hasAnyAncestor(hasTestTag("backup_folder_alert_dialog"))
+            composeRule.onNode(hasText("MB", substring = true) and inAlert).assertExists()
+            composeRule.onNode(hasText("Nobody can recover that password", substring = true) and inAlert).assertExists()
+            composeRule.onNode(hasText("online drive", substring = true) and inAlert).assertExists()
+
+            // Confirm alert -> folder picker override returns backupDir -> password creation opens.
+            composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                "FLAG_SECURE must be set on Activity Window while password creation dialog is open",
+                isActivityFlagSecureSet(scenario)
+            )
+
+            // Short password rejected.
+            composeRule.onNodeWithTag("backup_password_first_input").performTextInput("short")
+            composeRule.onNodeWithTag("backup_password_second_input").performTextInput("short")
+            composeRule.onNodeWithTag("backup_password_create_confirm").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("backup_password_create_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("backup_password_create_error")
+                .assertTextContains("at least 8 characters", substring = true)
+
+            // Mismatched passwords rejected.
+            composeRule.onNodeWithTag("backup_password_first_input").performTextClearance()
+            composeRule.onNodeWithTag("backup_password_second_input").performTextClearance()
+            composeRule.onNodeWithTag("backup_password_first_input").performTextInput(MADE_UP_PASS_BACKUP)
+            composeRule.onNodeWithTag("backup_password_second_input").performTextInput("mismatch-pass-4b")
+            composeRule.onNodeWithTag("backup_password_create_confirm").performClick()
+            composeRule.onNodeWithTag("backup_password_create_error")
+                .assertTextContains("don't match", substring = true)
+
+            // Enter matching made-up password twice -> real 600,000-round PBKDF2 + AES-GCM + D3 backup runs.
+            composeRule.onNodeWithTag("backup_password_second_input").performTextClearance()
+            composeRule.onNodeWithTag("backup_password_second_input").performTextInput(MADE_UP_PASS_BACKUP)
+            composeRule.onNodeWithTag("backup_password_create_confirm").performClick()
+
+            composeRule.waitUntil(30_000L) {
+                composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                    backupDir.listFiles()?.any { it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") } == true
+            }
+            assertFalse(
+                "FLAG_SECURE should clear after password dialog closes when Privacy mode is off",
+                isActivityFlagSecureSet(scenario)
+            )
+            assertTrue(
+                "Expected no backup problem after first backup",
+                composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty()
+            )
+            composeRule.onNodeWithTag("backup_folder_row").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("backup_last_row").performScrollTo()
+                .assertTextContains("Today", substring = true)
+
+            // Inspect written locked backup header on disk: magic "RRBK", version 1, key kind 2, rounds 600,000.
+            val writtenFile = backupDir.listFiles()
+                ?.firstOrNull { it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") }
+            assertNotNull("Expected ring-phone-*.db.gz in backup folder", writtenFile)
+            val bytes = writtenFile!!.readBytes()
+            assertTrue("Expected locked backup > 34 bytes, got ${bytes.size}", bytes.size > 64)
+            assertEquals("RRBK", String(bytes.copyOfRange(0, 4), Charsets.US_ASCII))
+            assertEquals(1, bytes[4].toInt() and 0xFF)
+            assertEquals(2, bytes[5].toInt() and 0xFF)
+            val rounds = ByteBuffer.wrap(bytes, 30, 4).order(ByteOrder.BIG_ENDIAN).int
+            assertEquals(BackupCrypto.DEFAULT_PBKDF2_ROUNDS, rounds)
+
+            // Verify D5 temp cleanup: no phone-backup-* directory left behind in cacheDir.
+            val leftoverTemps = context.cacheDir.listFiles { _, name ->
+                name.startsWith("phone-backup-") || name.startsWith("phone-restore-")
+            }?.toList() ?: emptyList()
+            assertTrue("Expected zero leftover temp backup dirs, found $leftoverTemps", leftoverTemps.isEmpty())
+
+            // Tap Back up now again -> unchanged DB skips cleanly with no error.
+            composeRule.onNodeWithTag("backup_now_button").performScrollTo().assertIsEnabled().performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_now_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty())
+
+            // Simulate Android Keystore losing the wrapping key -> Back up now asks to re-enter password!
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            assertTrue(ks.containsAlias(BackupKeyStore.DEFAULT_KEY_ALIAS))
+            ks.deleteEntry(BackupKeyStore.DEFAULT_KEY_ALIAS)
+            assertFalse(ks.containsAlias(BackupKeyStore.DEFAULT_KEY_ALIAS))
+
+            composeRule.onNodeWithTag("backup_now_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("backup_password_reenter_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                "FLAG_SECURE must be set while password re-entry dialog is open",
+                isActivityFlagSecureSet(scenario)
+            )
+
+            // Wrong password rejected with clear message.
+            composeRule.onNodeWithTag("backup_password_reenter_input").performTextInput("wrong-reentry-pass")
+            composeRule.onNodeWithTag("backup_password_reenter_confirm").performClick()
+            composeRule.waitUntil(25_000L) {
+                composeRule.onAllNodesWithTag("backup_password_reenter_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("backup_password_reenter_error")
+                .assertTextContains("doesn't match", substring = true)
+
+            // Correct password re-wraps under a fresh Keystore key and completes backup!
+            composeRule.onNodeWithTag("backup_password_reenter_input").performTextClearance()
+            composeRule.onNodeWithTag("backup_password_reenter_input").performTextInput(MADE_UP_PASS_BACKUP)
+            composeRule.onNodeWithTag("backup_password_reenter_confirm").performClick()
+            composeRule.waitUntil(30_000L) {
+                composeRule.onAllNodesWithTag("backup_password_reenter_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty()
+            }
+            val ksAfter = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            assertTrue("Keystore wrapping key must be recreated after password re-entry",
+                ksAfter.containsAlias(BackupKeyStore.DEFAULT_KEY_ALIAS))
+            assertTrue(composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty())
+
+            // Stop backups -> forgets folder, leaves backup file untouched on disk!
+            composeRule.onNodeWithTag("backup_stop_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("backup_stop_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("backup_stop_confirm_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("backup_choose_folder_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("Stop backups must NEVER delete backup files in the chosen folder", writtenFile.isFile)
+        }
+    }
+
+    @Test
+    fun restoreFlowLockGuardsAndErrorCases() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val backupDir = newExternalTempDir(context, "ext-restore-cases")
+
+        // Create one real password-locked backup from a synthetic DB, then clear the phone's DB.
+        val seededDb = seedRealSyncDatabase(context, SAMPLE_DAY)
+        val passChars = MADE_UP_PASS_RESTORE.toCharArray()
+        val unwrapped = try {
+            BackupKeyStore().setNewPassword(context.filesDir, passChars)
+        } finally {
+            passChars.fill('\u0000')
+        }
+        val bridge = LocalDirBackupFolderBridge(backupDir)
+        val checked = RaavuSyncHost.engineClient.checkBackupFolder(
+            context.filesDir.absolutePath, seededDb.absolutePath,
+            "file://${backupDir.absolutePath}", "Backups", TIME_ZONE_CHICAGO, bridge
+        )
+        assertTrue("checkBackupFolder failed: $checked", checked is EngineResult.Success && checked.data.accepted)
+        val backed = unwrapped.use { k ->
+            RaavuSyncHost.engineClient.runBackup(
+                context.filesDir.absolutePath, seededDb.absolutePath, TIME_ZONE_CHICAGO, true, "en-US",
+                k.key, k.salt, k.rounds, bridge, JcaBackupSealerCallbacks()
+            )
+        }
+        assertTrue("runBackup failed: $backed", backed is EngineResult.Success && backed.data.saved)
+        val validBackup = backupDir.listFiles()!!
+            .first { it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") }
+
+        // Craft every error fixture alongside validBackup.
+        val tamperedBackup = File(backupDir, "ring-phone-2026-11-15-tampered.db.gz").apply {
+            val raw = validBackup.readBytes()
+            raw[raw.size - 1] = (raw[raw.size - 1].toInt() xor 0xFF).toByte()
+            writeBytes(raw)
+        }
+        val iphoneKey1File = File(backupDir, "ring-phone-2026-11-14-iphone.db.gz").apply {
+            buildSyntheticLockedHeaderFile(this, version = 1, keyKind = 1, rounds = 0)
+        }
+        val newerVersionFile = File(backupDir, "ring-phone-2026-11-13-newer.db.gz").apply {
+            buildSyntheticLockedHeaderFile(this, version = 99, keyKind = 2, rounds = 600_000)
+        }
+        val hugeRoundsFile = File(backupDir, "ring-phone-2026-11-12-rounds.db.gz").apply {
+            buildSyntheticLockedHeaderFile(this, version = 1, keyKind = 2, rounds = BackupCrypto.MAX_PBKDF2_ROUNDS + 1)
+        }
+        val plainTextFile = File(backupDir, "not-a-backup.txt").apply {
+            writeText("hello plain text, definitely not a ring backup")
+        }
+
+        // Wipe phone's DB and backup config so Restore runs into an empty phone.
+        cleanupAllFilesAndKeys(context)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        val noonUnix = unixSeconds(2026, 11, 16, 12, 0, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { noonUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            openSettingsFromMainTabs()
+
+            fun startRestoreExpectingSummary(file: File, expectedSubstring: String) {
+                TodayTestOverrides.pickedRestoreFileUriOverride = { Uri.fromFile(file) }
+                composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                    .assertTextContains(expectedSubstring, substring = true)
+            }
+
+            // A. Cancelled screen lock changes nothing.
+            val syncDb = SampleDataSupport.syncDatabaseFile(context)
+            val beforeBytes = if (syncDb.isFile) syncDb.readBytes() else ByteArray(0)
+            TodayTestOverrides.deviceSecureOverride = true
+            TodayTestOverrides.deviceLockPromptOverride = { _, _ -> false }
+            startRestoreExpectingSummary(validBackup, "Not confirmed, so nothing was changed.")
+            val scoresAfterCancel = RaavuSyncHost.engineClient.dayScores(
+                syncDb.absolutePath, SAMPLE_DAY, TIME_ZONE_CHICAGO
+            )
+            assertTrue("Expected readable empty DB after cancelled lock: $scoresAfterCancel", scoresAfterCancel is EngineResult.Success)
+            assertFalse("Cancelled lock must leave DB with zero readings", (scoresAfterCancel as EngineResult.Success).data.hasData)
+            val afterBytes = if (syncDb.isFile) syncDb.readBytes() else ByteArray(0)
+            assertTrue("Cancelled lock must not modify DB bytes", beforeBytes.contentEquals(afterBytes))
+
+            // B. Phone without screen lock shows explicit note in confirm dialog, then rejects non-backup file.
+            TodayTestOverrides.deviceSecureOverride = false
+            TodayTestOverrides.deviceLockPromptOverride = null
+            TodayTestOverrides.pickedRestoreFileUriOverride = { Uri.fromFile(plainTextFile) }
+            composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("This phone has no screen lock set", substring = true).assertExists()
+            composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                .assertTextContains("isn't a ring backup", substring = true)
+
+            // C. iPhone key-kind-1 backup gets specific iPhone explanation.
+            startRestoreExpectingSummary(
+                iphoneKey1File,
+                "That backup was locked on an iPhone with a key Android can't have. Nothing was changed."
+            )
+
+            // D. Newer backup format version rejected cleanly.
+            startRestoreExpectingSummary(newerVersionFile, "newer version of the app")
+
+            // E. Out-of-bounds PBKDF2 rounds (> 5,000,000) rejected immediately without hanging.
+            startRestoreExpectingSummary(hugeRoundsFile, "didn't pass its check")
+
+            // F. Tampered ciphertext rejected after password entry.
+            TodayTestOverrides.pickedRestoreFileUriOverride = { Uri.fromFile(tamperedBackup) }
+            composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("FLAG_SECURE must be set while restore password dialog is open", isActivityFlagSecureSet(scenario))
+            composeRule.onNodeWithTag("restore_password_input").performTextInput(MADE_UP_PASS_RESTORE)
+            composeRule.onNodeWithTag("restore_password_confirm").performClick()
+            composeRule.waitUntil(30_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                .assertTextContains("didn't pass its check", substring = true)
+
+            // G. Valid backup: wrong password stays in dialog with error, right password restores!
+            TodayTestOverrides.pickedRestoreFileUriOverride = { Uri.fromFile(validBackup) }
+            composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_password_input").performTextInput("wrong-password-4b")
+            composeRule.onNodeWithTag("restore_password_confirm").performClick()
+            composeRule.waitUntil(30_000L) {
+                composeRule.onAllNodesWithTag("restore_password_error").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_password_error")
+                .assertTextContains("That password didn't open the backup", substring = true)
+
+            // Now enter the real made-up password -> restores rows cleanly!
+            composeRule.onNodeWithTag("restore_password_input").performTextClearance()
+            composeRule.onNodeWithTag("restore_password_input").performTextInput(MADE_UP_PASS_RESTORE)
+            composeRule.onNodeWithTag("restore_password_confirm").performClick()
+            composeRule.waitUntil(30_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                .assertTextContains("from the backup.", substring = true)
+
+            // H. Restoring the exact same valid backup a second time adds nothing ("already here").
+            composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_password_input").performTextInput(MADE_UP_PASS_RESTORE)
+            composeRule.onNodeWithTag("restore_password_confirm").performClick()
+            composeRule.waitUntil(30_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                .assertTextContains("already here", substring = true)
+        }
+    }
+
+    @Test
+    fun movingToNewPhoneBackupFreshInstallAndRestoreRequiresChoosingRingAgain() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val externalFolder = newExternalTempDir(context, "ext-new-phone-backup")
+
+        // 1. Phone A: seed synthetic history and record exact scores, then write a locked backup.
+        val oldDb = seedRealSyncDatabase(context, SAMPLE_DAY)
+        val originalScores = (RaavuSyncHost.engineClient.dayScores(
+            oldDb.absolutePath, SAMPLE_DAY, TIME_ZONE_CHICAGO
+        ) as EngineResult.Success).data
+        assertTrue(originalScores.hasData)
+        assertNotNull(originalScores.readiness)
+        assertNotNull(originalScores.sleep)
+
+        val passChars = MADE_UP_PASS_NEW_PHONE.toCharArray()
+        val unwrapped = try {
+            BackupKeyStore().setNewPassword(context.filesDir, passChars)
+        } finally {
+            passChars.fill('\u0000')
+        }
+        val bridge = LocalDirBackupFolderBridge(externalFolder)
+        val checked = RaavuSyncHost.engineClient.checkBackupFolder(
+            context.filesDir.absolutePath, oldDb.absolutePath,
+            "file://${externalFolder.absolutePath}", "Backups", TIME_ZONE_CHICAGO, bridge
+        )
+        assertTrue("checkBackupFolder failed: $checked", checked is EngineResult.Success && checked.data.accepted)
+        val backed = unwrapped.use { k ->
+            RaavuSyncHost.engineClient.runBackup(
+                context.filesDir.absolutePath, oldDb.absolutePath, TIME_ZONE_CHICAGO, true, "en-US",
+                k.key, k.salt, k.rounds, bridge, JcaBackupSealerCallbacks()
+            )
+        }
+        assertTrue("runBackup failed: $backed", backed is EngineResult.Success && backed.data.saved)
+        val backupFile = externalFolder.listFiles()!!
+            .first { it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") }
+
+        // 2. Phone B (fresh install): wipe every app file and Keystore key completely!
+        cleanupAllFilesAndKeys(context)
+
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+        TodayTestOverrides.deviceSecureOverride = true
+        TodayTestOverrides.deviceLockPromptOverride = { _, _ -> true }
+        TodayTestOverrides.pickedRestoreFileUriOverride = { Uri.fromFile(backupFile) }
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            // Fresh install starts on Setup ("Do you have a ring?").
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("setup_question_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_no_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_example_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_example_continue").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_tour_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+            repeat(3) {
+                composeRule.onNodeWithTag("setup_tour_next_button").performClick()
+                composeRule.waitForIdle()
+            }
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("setup_tour_open_without_ring_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setup_tour_open_without_ring_button").performClick()
+
+            // Go to Ring tab -> Settings -> Restore from backup.
+            openSettingsFromMainTabs()
+            composeRule.onNodeWithTag("backup_restore_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("restore_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_confirm_choose_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_password_input").performTextInput(MADE_UP_PASS_NEW_PHONE)
+            composeRule.onNodeWithTag("restore_password_confirm").performClick()
+            composeRule.waitUntil(30_000L) {
+                composeRule.onAllNodesWithTag("restore_password_dialog").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_working_row").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("restore_summary_row").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("restore_summary_row").performScrollTo()
+                .assertTextContains("from the backup.", substring = true)
+
+            // Go back to Ring tab -> saved ring MUST NOT have been restored (ring must be chosen again!).
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_status_label").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_status_label").performScrollTo()
+                .assertTextContains(context.getString(R.string.ring_none_chosen))
+
+            // Switch to Today -> restored Readiness & Sleep scores match original Phone A exactly!
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("hero_score_Readiness").performScrollTo()
+                .assertTextContains(originalScores.readiness.toString(), substring = true)
+            composeRule.onNodeWithTag("hero_score_Sleep").performScrollTo()
+                .assertTextContains(originalScores.sleep.toString(), substring = true)
+
+            // Switch to Trends -> restored charts render (not empty state).
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("trends_scores_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("trends_scores_card").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun deleteAllUiGuardsAndMultiProcessKillRestartAfterEveryStep() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val syncDb = seedRealSyncDatabase(context, SAMPLE_DAY)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        val noonUnix = unixSeconds(2026, 11, 16, 12, 0, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { noonUnix }
+        TodayTestOverrides.deviceSecureOverride = false
+        TodayTestOverrides.deviceLockPromptOverride = { _, _ -> false }
+
+        // Part A: UI DeleteAllPage shows unsecured-phone note and cancelled lock deletes nothing.
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openSettingsFromMainTabs()
+            composeRule.onNodeWithTag("setting_delete_all").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("delete_all_page").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("delete_all_no_lock_note").performScrollTo()
+                .assertTextContains("This phone has no screen lock set", substring = true)
+            composeRule.onNodeWithTag("delete_all_start_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("delete_all_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("delete_all_confirm_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("delete_all_message").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("delete_all_message").performScrollTo()
+                .assertTextContains("Not confirmed, so nothing was deleted.", substring = true)
+            assertTrue("Cancelled Delete All must leave ring DB intact", syncDb.isFile)
+        }
+
+        // Part B: Real OS process death (`Process.killProcess`) and fresh-PID restart after EVERY step!
+        val steps = listOf(
+            "mark_set",
+            "ring_data_deleted",
+            "settings_deleted",
+            "platform_deleted",
+            "close_raavu"
+        )
+        val replyThread = HandlerThread("delete-all-probe-reply").apply { start() }
+        try {
+            for (step in steps) {
+                val probeStorage = File(context.filesDir, "probe-del-$step-${UUID.randomUUID()}").apply { mkdirs() }
+                val probeBackup = newExternalTempDir(context, "ext-probe-del-$step")
+                val probeDb = File(probeStorage, "ring.db")
+                tempArtifacts.add(probeStorage)
+
+                fun callProbe(command: Int, waitForDisconnect: Boolean): Bundle {
+                    val bindLatch = CountDownLatch(1)
+                    val disconnectLatch = CountDownLatch(1)
+                    val messengerRef = AtomicReference<Messenger?>()
+                    val conn = object : ServiceConnection {
+                        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                            messengerRef.set(Messenger(service))
+                            bindLatch.countDown()
+                        }
+                        override fun onServiceDisconnected(name: ComponentName?) {
+                            disconnectLatch.countDown()
+                        }
+                    }
+                    val intent = Intent(context, ProcessRestartProbeService::class.java)
+                    assertTrue("Failed to bind probe for step=$step", context.bindService(intent, conn, Context.BIND_AUTO_CREATE))
+                    assertTrue("Timed out binding probe for step=$step", bindLatch.await(15, TimeUnit.SECONDS))
+
+                    val replyLatch = CountDownLatch(1)
+                    val replyRef = AtomicReference<Bundle>()
+                    val replyMessenger = Messenger(object : Handler(replyThread.looper) {
+                        override fun handleMessage(msg: Message) {
+                            replyRef.set(Bundle(msg.data))
+                            replyLatch.countDown()
+                        }
+                    })
+                    val req = Message.obtain(null, command).apply {
+                        replyTo = replyMessenger
+                        data = Bundle().apply {
+                            putString(ProcessRestartProbeService.KEY_STORAGE_DIR, probeStorage.absolutePath)
+                            putString(ProcessRestartProbeService.KEY_DB_PATH, probeDb.absolutePath)
+                            putString(ProcessRestartProbeService.KEY_BACKUP_DIR, probeBackup.absolutePath)
+                            putString(ProcessRestartProbeService.KEY_KILL_STEP, step)
+                            putString(ProcessRestartProbeService.KEY_TIME_ZONE, TIME_ZONE_CHICAGO)
+                            putString(ProcessRestartProbeService.KEY_BACKUP_PASSWORD, MADE_UP_PASS_BACKUP)
+                        }
+                    }
+                    messengerRef.get()!!.send(req)
+                    assertTrue("Timed out waiting probe reply for step=$step cmd=$command", replyLatch.await(45, TimeUnit.SECONDS))
+                    if (waitForDisconnect) {
+                        assertTrue(
+                            "Expected :restart_probe OS process to die at step=$step",
+                            disconnectLatch.await(15, TimeUnit.SECONDS)
+                        )
+                    }
+                    try {
+                        context.unbindService(conn)
+                    } catch (_: Exception) {
+                    }
+                    return replyRef.get()!!
+                }
+
+                val killed = callProbe(ProcessRestartProbeService.MSG_DELETE_ALL_KILL_AT_STEP, waitForDisconnect = true)
+                assertTrue(
+                    "Kill-at-step=$step failed: ${killed.getString(ProcessRestartProbeService.KEY_ERROR)}",
+                    killed.getBoolean(ProcessRestartProbeService.KEY_OK)
+                )
+                assertTrue("Expected delete-all-confirmed mark present at step=$step",
+                    killed.getBoolean(ProcessRestartProbeService.KEY_MARK_PRESENT))
+                val pid1 = killed.getInt(ProcessRestartProbeService.KEY_PID)
+
+                val finished = callProbe(ProcessRestartProbeService.MSG_DELETE_ALL_FINISH_AFTER_RESTART, waitForDisconnect = false)
+                assertTrue(
+                    "Restart finish after step=$step failed: ${finished.getString(ProcessRestartProbeService.KEY_ERROR)}",
+                    finished.getBoolean(ProcessRestartProbeService.KEY_OK)
+                )
+                val pid2 = finished.getInt(ProcessRestartProbeService.KEY_PID)
+                assertNotEquals("Expected brand-new OS PID after kill at step=$step", pid1, pid2)
+                assertTrue("DataGate must refuse DB/settings before retry finishes (step=$step)",
+                    finished.getBoolean(ProcessRestartProbeService.KEY_BLOCKED_BEFORE_RETRY))
+                assertTrue("Fresh Setup must appear after Delete All finishes (step=$step)",
+                    finished.getBoolean(ProcessRestartProbeService.KEY_SETUP_SHOWN_AFTER_DELETE))
+                assertTrue("Backup file in chosen folder must still open with password after Delete All (step=$step)",
+                    finished.getBoolean(ProcessRestartProbeService.KEY_RESTORED_AFTER_DELETE))
+
+                // Stop :restart_probe cleanly before next step so each step gets its own fresh process.
+                callProbe(ProcessRestartProbeService.MSG_KILL_SELF, waitForDisconnect = true)
+            }
+        } finally {
+            replyThread.quitSafely()
+        }
+    }
+
+    @Test
+    fun settingsBackupsAndDeleteAllReadableAt200PercentFontScale() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val backupDir = newExternalTempDir(context, "ext-200pct-backup")
+        val seededDb = seedRealSyncDatabase(context, SAMPLE_DAY)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        // Pre-configure a backup folder so all Your backups rows render on Settings.
+        val bridge = LocalDirBackupFolderBridge(backupDir)
+        val checked = RaavuSyncHost.engineClient.checkBackupFolder(
+            context.filesDir.absolutePath, seededDb.absolutePath,
+            "file://${backupDir.absolutePath}", "Raavu Backups", TIME_ZONE_CHICAGO, bridge
+        )
+        assertTrue("checkBackupFolder failed: $checked", checked is EngineResult.Success && checked.data.accepted)
+
+        runShellCommand("settings put system font_scale 2.0")
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline &&
+            kotlin.math.abs(context.resources.configuration.fontScale - 2.0f) >= 0.15f
+        ) {
+            Thread.sleep(30L)
+        }
+
+        val noonUnix = unixSeconds(2026, 11, 16, 12, 0, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { noonUnix }
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openSettingsFromMainTabs()
+            val rootWidth = composeRule.onNodeWithTag("settings_screen").getUnclippedBoundsInRoot().right
+
+            for (tag in listOf(
+                "setting_units",
+                "backup_folder_row",
+                "backup_last_row",
+                "backup_now_button",
+                "backup_choose_another_button",
+                "backup_restore_button",
+                "backup_stop_button",
+                "setting_delete_all"
+            )) {
+                val bounds = composeRule.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+                assertTrue("Expected $tag width > 0 at 200% scale", bounds.right > bounds.left)
+                assertTrue("Expected $tag height > 0 at 200% scale", bounds.bottom > bounds.top)
+                assertTrue("Expected $tag not clipped past root right ($bounds vs $rootWidth)", bounds.right <= rootWidth)
+            }
+
+            composeRule.onNodeWithTag("setting_delete_all").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("delete_all_page").fetchSemanticsNodes().isNotEmpty()
+            }
+            val delWidth = composeRule.onNodeWithTag("delete_all_page").getUnclippedBoundsInRoot().right
+            val headerBounds = composeRule.onNodeWithTag("delete_all_header_title").assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("DeleteAll header clipped at 200% scale", headerBounds.right <= delWidth)
+            val btnBounds = composeRule.onNodeWithTag("delete_all_start_button").performScrollTo()
+                .assertIsDisplayed().assertIsEnabled().getUnclippedBoundsInRoot()
+            assertTrue("DeleteAll button clipped at 200% scale", btnBounds.right <= delWidth)
+        }
+    }
+}
