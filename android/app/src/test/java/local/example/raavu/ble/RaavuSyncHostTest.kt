@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import local.example.raavu.MainActivity
+import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.LoggingPrefsInfo
 import local.example.raavu.engine.SyncStatus
 import org.junit.Assert.assertEquals
@@ -124,6 +125,35 @@ class RaavuSyncHostTest {
             assertFalse(MainActivity.shouldApplyStatus(lastRenderedRevision = 12L, incomingRevision = 11L))
             assertFalse(MainActivity.shouldApplyStatus(lastRenderedRevision = 12L, incomingRevision = 12L))
             assertTrue(MainActivity.shouldApplyStatus(lastRenderedRevision = 12L, incomingRevision = 13L))
+        } finally {
+            RaavuSyncHost.removeListener(listener)
+            RaavuSyncHost.clearCachedStatusForTest()
+        }
+    }
+
+    @Test
+    fun supersededConfigureResultNeverOverwritesNewerConfigurationStatus() {
+        // Leftover #1: Configuration A starts (genA), configuration B starts and finishes (genB,
+        // revision 1, no ring), then slow configuration A returns late with a higher Swift revision
+        // (revision 3, ring saved). Host must drop A's result and keep B active!
+        RaavuSyncHost.clearCachedStatusForTest()
+        val received = mutableListOf<SyncStatus>()
+        val listener: (SyncStatus) -> Unit = { received.add(it) }
+        RaavuSyncHost.addListener(listener)
+        try {
+            val genA = RaavuSyncHost.nextConfigGenerationForTest()
+            val genB = RaavuSyncHost.nextConfigGenerationForTest()
+            val statusB = status(revision = 1L, isSyncing = false).copy(hasRing = false, ringName = null)
+            val statusA = status(revision = 3L, isSyncing = false).copy(hasRing = true, ringName = "R09 stale-A")
+
+            val resB = RaavuSyncHost.applyConfigureResult(genB, EngineResult.Success(statusB))
+            assertTrue(resB is EngineResult.Success && resB.data == statusB)
+            assertEquals(statusB, RaavuSyncHost.latestStatus)
+
+            val resA = RaavuSyncHost.applyConfigureResult(genA, EngineResult.Success(statusA))
+            assertTrue("Superseded config A must not overwrite B", resA is EngineResult.Success && resA.data == statusB)
+            assertEquals("Host latestStatus must remain configuration B", statusB, RaavuSyncHost.latestStatus)
+            assertEquals(listOf(statusB), received)
         } finally {
             RaavuSyncHost.removeListener(listener)
             RaavuSyncHost.clearCachedStatusForTest()

@@ -110,7 +110,8 @@ object NativeEngine {
         use24HourClock: Boolean,
         useImperialUnits: Boolean,
         alwaysOpen: Boolean,
-        localeId: String
+        localeId: String,
+        isSampleData: Boolean
     ): String?
     external fun nativeToggleCardFold(storageDir: String, cardKey: String): String?
     external fun nativeTrendsPage(
@@ -121,7 +122,8 @@ object NativeEngine {
         nowUnixSeconds: Long,
         use24HourClock: Boolean,
         useImperialUnits: Boolean,
-        localeId: String
+        localeId: String,
+        isSampleData: Boolean
     ): String?
     external fun nativeMarkWeekSeen(storageDir: String, weekEnd: String): String?
     external fun nativeSetLoggingPreferences(
@@ -144,7 +146,13 @@ object NativeEngine {
     external fun nativeCancelSync(): String?
     external fun nativeForgetRing(timeZoneId: String): String?
     external fun nativeOnRadioEvent(eventJson: String): Boolean
-    external fun nativeOnRadioPacket(connGen: Long, channel: Int, bytes: ByteArray): Boolean
+    external fun nativeOnRadioPacket(
+        connGen: Long,
+        channel: Int,
+        bytes: ByteArray,
+        receivedAtUnixMs: Long,
+        utcOffsetSeconds: Int
+    ): Boolean
 }
 
 /**
@@ -178,7 +186,8 @@ class NativeEngineClient {
         use24HourClock: Boolean = true,
         useImperialUnits: Boolean = false,
         alwaysOpen: Boolean = false,
-        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault()),
+        isSampleData: Boolean = false
     ): EngineResult<TodayPageSnapshot> = callNative(
         invoke = {
             val encodedNeed = heldNeedMinutes
@@ -194,7 +203,8 @@ class NativeEngineClient {
                 use24HourClock,
                 useImperialUnits,
                 alwaysOpen,
-                localeId
+                localeId,
+                isSampleData
             )
         },
         parse = TodayJsonParser::parseTodayPage
@@ -216,7 +226,8 @@ class NativeEngineClient {
         nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
         use24HourClock: Boolean = true,
         useImperialUnits: Boolean = false,
-        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault()),
+        isSampleData: Boolean = false
     ): EngineResult<TrendsPageSnapshot> = callNative(
         invoke = {
             NativeEngine.nativeTrendsPage(
@@ -227,7 +238,8 @@ class NativeEngineClient {
                 nowUnixSeconds,
                 use24HourClock,
                 useImperialUnits,
-                localeId
+                localeId,
+                isSampleData
             )
         },
         parse = TrendsJsonParser::parseTrendsPage

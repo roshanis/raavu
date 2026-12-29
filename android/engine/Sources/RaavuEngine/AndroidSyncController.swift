@@ -69,7 +69,6 @@ public final class AndroidSyncController: @unchecked Sendable {
     private var syncProblem: SyncProblem?
     private var customProblemText: String?
     private var activeSyncStartedAt: Date?
-    private var inFlightStepsReadAt: Date?
     private var candidates: [RingCandidate] = []
     private var searched = false
     private var confirming: RingCandidate?
@@ -227,8 +226,20 @@ public final class AndroidSyncController: @unchecked Sendable {
         }
     }
 
-    public func handleRadioPacket(connGen: Int64, channel: RadioPacketChannel, bytes: [UInt8]) {
-        realLink.handlePacket(connGen: connGen, channel: channel, bytes: bytes)
+    public func handleRadioPacket(
+        connGen: Int64,
+        channel: RadioPacketChannel,
+        bytes: [UInt8],
+        receivedAtUnixMs: Int64 = -1,
+        utcOffsetSeconds: Int = 0
+    ) {
+        realLink.handlePacket(
+            connGen: connGen,
+            channel: channel,
+            bytes: bytes,
+            receivedAtUnixMs: receivedAtUnixMs,
+            utcOffsetSeconds: utcOffsetSeconds
+        )
     }
 
     // MARK: - Public actions
@@ -433,17 +444,17 @@ public final class AndroidSyncController: @unchecked Sendable {
     /// Cancels an open confirmation dialog, an in-progress first connection, or a first sync that
     /// has just started right after choosing a ring (#269, point 6).
     public func cancelChoosing() -> SyncStatusSnapshot {
-        let (taskToCancel, storeToCancel): (Task<Void, Never>?, AndroidRingStore?) = lock.withLock {
+        let (taskToCancel, storeToCancel, wasSyncing): (Task<Void, Never>?, AndroidRingStore?, Bool) = lock.withLock {
             confirming = nil
             if connectingTo != nil || firstSyncInProgress {
                 activeOpCancelled = true
-                return (activeTask, firstSyncInProgress ? ringStore : nil)
+                return (activeTask, firstSyncInProgress ? ringStore : nil, isSyncing)
             }
-            return (nil, nil)
+            return (nil, nil, false)
         }
         storeToCancel?.running.cancel()
         taskToCancel?.cancel()
-        if taskToCancel != nil {
+        if taskToCancel != nil && !wasSyncing {
             realLink.cancelConnectionNow()
             #if DEBUG
             lock.withLock { pretendLink?.cancelConnectionNow() }
@@ -547,20 +558,26 @@ public final class AndroidSyncController: @unchecked Sendable {
     /// Cancels any active search, first connection, or sync cleanly, disconnecting the ring and
     /// leaving the controller ready for the next sync.
     public func cancelSync() -> SyncStatusSnapshot {
-        let (task, store, snap) = lock.withLock { () -> (Task<Void, Never>?, AndroidRingStore?, SyncStatusSnapshot) in
+        let (task, store, wasSyncing, snap) = lock.withLock { () -> (Task<Void, Never>?, AndroidRingStore?, Bool, SyncStatusSnapshot) in
             searchTracker.leave()
             confirming = nil
+            let syncingNow = isSyncing
             if isFinding || isSyncing || activeTask != nil {
                 activeOpCancelled = true
             }
-            return (activeTask, ringStore, buildSnapshotLocked())
+            return (activeTask, ringStore, syncingNow, buildSnapshotLocked())
         }
         store?.running.cancel()
         task?.cancel()
-        realLink.cancelConnectionNow()
-        #if DEBUG
-        lock.withLock { pretendLink?.cancelConnectionNow() }
-        #endif
+        // When a SyncEngine run is active, let SyncEngine.closeLink run disconnectAndDrainResult()
+        // so queued packets (including a late 0x81 clock rejection) finish draining instead of being
+        // dropped in the window right before disconnect starts (#269 point 3).
+        if !wasSyncing {
+            realLink.cancelConnectionNow()
+            #if DEBUG
+            lock.withLock { pretendLink?.cancelConnectionNow() }
+            #endif
+        }
         notify(snap)
         return snap
     }
@@ -641,10 +658,6 @@ public final class AndroidSyncController: @unchecked Sendable {
     public func todaySyncContext() -> TodayPageBuilder.SyncContext {
         lock.withLock {
             let s = stateStore.state
-            var effectiveLog = s.syncLog
-            if let earlyStepsAt = inFlightStepsReadAt {
-                effectiveLog.stepsReadAt = earlyStepsAt
-            }
             return TodayPageBuilder.SyncContext(
                 hasRing: s.pinnedRing != nil,
                 isSyncing: isSyncing,
@@ -652,7 +665,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 syncProblemCode: syncProblem.map { String(describing: $0) },
                 syncProblemText: customProblemText ?? AndroidWording.syncProblemText(for: syncProblem),
                 lastSync: s.lastSync,
-                syncLog: effectiveLog,
+                syncLog: s.syncLog,
                 loggingIsOn: s.loggingIsOn,
                 clockSent: !s.clockSetLog.isEmpty || s.clockSetDay != nil,
                 wakeMinute: s.wakeMinute,
@@ -667,10 +680,6 @@ public final class AndroidSyncController: @unchecked Sendable {
     public func trendsSyncContext() -> TrendsPageBuilder.SyncContext {
         lock.withLock {
             let s = stateStore.state
-            var effectiveLog = s.syncLog
-            if let earlyStepsAt = inFlightStepsReadAt {
-                effectiveLog.stepsReadAt = earlyStepsAt
-            }
             return TrendsPageBuilder.SyncContext(
                 hasRing: s.pinnedRing != nil,
                 isSyncing: isSyncing,
@@ -678,7 +687,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 syncProblemCode: syncProblem.map { String(describing: $0) },
                 syncProblemText: customProblemText ?? AndroidWording.syncProblemText(for: syncProblem),
                 lastSync: s.lastSync,
-                syncLog: effectiveLog,
+                syncLog: s.syncLog,
                 batterySince: s.batterySinceISO.flatMap(WallMinute.init(iso:)),
                 settledWeekEnd: s.settledWeekEnd,
                 seenWeekEnd: s.seenWeekEnd,
@@ -1007,7 +1016,6 @@ public final class AndroidSyncController: @unchecked Sendable {
         let gen = opGeneration
         isSyncing = true
         activeSyncStartedAt = startedAt
-        inFlightStepsReadAt = nil
         syncFraction = 0
         syncStageLabel = SyncStageKind.connecting.label
         syncProblem = nil
@@ -1181,41 +1189,27 @@ public final class AndroidSyncController: @unchecked Sendable {
     }
 
     internal func applyEarlyTodayDisplay(gen: Int64, store: AndroidRingStore) async {
-        // Publish in-memory stepsReadAt BEFORE advancing the WAL snapshot so no concurrent
-        // reader can observe newly stored today rows paired with the older steps read time,
-        // and restore the previous value if `showStoredSoFar()` returns false.
-        let capture = lock.withLock { () -> Date?? in
+        // Capture `startedAt` without mutating any shared read time ahead of the actor; `store.showStoredSoFar`
+        // pairs `stepsReadAt` atomically with the advanced WAL snapshot ONLY when `beginReadSnapshot()` succeeds
+        // so a failed/rolled-back read can never expose a newer read time next to older rows (Leftover #2).
+        let startedAt: Date? = lock.withLock {
             guard isSyncing, opGeneration == gen else { return nil }
-            let prev = inFlightStepsReadAt
-            if let startedAt = activeSyncStartedAt {
-                inFlightStepsReadAt = startedAt
-            }
-            return .some(prev)
+            return activeSyncStartedAt
         }
-        guard let previous = capture else { return }
-        let advanced = await store.showStoredSoFar()
-        let hasReadingsNow = advanced ? await store.hasReadings() : false
-        if advanced {
-            let earlySnap = lock.withLock { () -> SyncStatusSnapshot? in
-                guard isSyncing, opGeneration == gen else { return nil }
-                if hasReadingsNow {
-                    dbHasReadings = true
-                }
-                if let startedAt = activeSyncStartedAt {
-                    inFlightStepsReadAt = startedAt
-                }
-                dataGeneration += 1
-                return buildSnapshotLocked()
+        guard let startedAt else { return }
+        let advanced = await store.showStoredSoFar(stepsReadAt: startedAt)
+        guard advanced else { return }
+        let hasReadingsNow = await store.hasReadings()
+        let earlySnap = lock.withLock { () -> SyncStatusSnapshot? in
+            guard isSyncing, opGeneration == gen else { return nil }
+            if hasReadingsNow {
+                dbHasReadings = true
             }
-            if let earlySnap {
-                notify(earlySnap)
-            }
-        } else {
-            lock.withLock {
-                if isSyncing && opGeneration == gen {
-                    inFlightStepsReadAt = previous
-                }
-            }
+            dataGeneration += 1
+            return buildSnapshotLocked()
+        }
+        if let earlySnap {
+            notify(earlySnap)
         }
     }
 
@@ -1243,7 +1237,6 @@ public final class AndroidSyncController: @unchecked Sendable {
             isSyncing = false
             firstSyncInProgress = false
             activeSyncStartedAt = nil
-            inFlightStepsReadAt = nil
             syncFraction = nil
             syncStageLabel = nil
             dbHasReadings = hasDataNow
@@ -1324,8 +1317,15 @@ public final class AndroidSyncController: @unchecked Sendable {
                         if writeProfile != nil {
                             s.loggingSummary = summaryForResult()
                         } else {
+                            // Leftover #12: On a read-only sync with a simultaneous phone edit,
+                            // still update `s.loggingSummary` when the ring's reply contradicts
+                            // `requestedLoggingPrefs` or confirms all settings, while keeping a
+                            // prior confirmed line only if the read was cut short with no contrary
+                            // evidence.
                             let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
-                            if requestedProfile.unconfirmed(by: result.settings).isEmpty {
+                            var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
+                            known.take(result.settings, for: requestedProfile)
+                            if known.confirmed != true || requestedProfile.unconfirmed(by: result.settings).isEmpty {
                                 s.loggingSummary = Self.loggingWords(result.settings)
                             }
                         }
@@ -1373,6 +1373,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             }
             return buildSnapshotLocked()
         }
+        await store.clearInFlightStepsReadAt()
         refreshPairing()
         notify(finalSnap)
     }

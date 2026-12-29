@@ -70,6 +70,7 @@ object RaavuSyncHost {
         private set
 
     private var highWaterRevision: Long = -1L
+    private var activeConfigGeneration: Long = 0L
 
     @Volatile
     var lastBluetoothBroadcastIsOn: Boolean? = null
@@ -195,6 +196,7 @@ object RaavuSyncHost {
         }
 
         val host: RadioBridgeHost
+        val myConfigGen: Long
         synchronized(initLock) {
             if (initialized && !forceReconfigure && currentDbPath == dbFile.absolutePath) {
                 val cached = latestStatus
@@ -202,6 +204,8 @@ object RaavuSyncHost {
                     return EngineResult.Success(cached)
                 }
             }
+            activeConfigGeneration += 1L
+            myConfigGen = activeConfigGeneration
             appContext = ctx
             if (bleRadio == null || radioHost == null) {
                 val adapter = AndroidBlePlatformAdapter(ctx)
@@ -239,8 +243,37 @@ object RaavuSyncHost {
             radioHost = host,
             timeZoneId = TimeZone.getDefault().id
         )
+        return applyConfigureResult(myConfigGen, configured)
+    }
+
+    /**
+     * Commits a `configureSync` response ONLY if no newer configuration has superseded
+     * [configGen] while it was in flight (Leftover #1: a slow configuration A that finishes after
+     * configuration B must never publish A's status over B).
+     */
+    internal fun applyConfigureResult(
+        configGen: Long,
+        configured: EngineResult<SyncStatus>
+    ): EngineResult<SyncStatus> {
+        val isCurrent = synchronized(initLock) {
+            if (configGen != activeConfigGeneration) {
+                false
+            } else {
+                if (configured is EngineResult.Success) {
+                    initialized = true
+                }
+                true
+            }
+        }
+        if (!isCurrent) {
+            val current = latestStatus
+            return if (current != null) {
+                EngineResult.Success(current)
+            } else {
+                EngineResult.Failure(EngineError("superseded", "Configuration was superseded by a newer request."))
+            }
+        }
         if (configured is EngineResult.Success) {
-            synchronized(initLock) { initialized = true }
             publish(configured.data)
         } else {
             synchronized(statusLock) {
@@ -248,6 +281,11 @@ object RaavuSyncHost {
             }
         }
         return configured
+    }
+
+    internal fun nextConfigGenerationForTest(): Long = synchronized(initLock) {
+        activeConfigGeneration += 1L
+        activeConfigGeneration
     }
 
     fun syncDatabasePath(context: Context): String =

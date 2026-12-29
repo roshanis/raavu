@@ -84,7 +84,8 @@ final class TrendsAndRingBridgeTests: XCTestCase {
                 timeZoneID: "America/Chicago",
                 nowUnixSeconds: nowSec,
                 use24HourClock: true,
-                useImperialUnits: useImperial
+                useImperialUnits: useImperial,
+                isSampleData: true
             )
             let snap = try XCTUnwrap(env.data, "Expected TrendsPageSnapshot for range=\(rangeDays), imperial=\(useImperial)")
             XCTAssertNil(snap.emptyState)
@@ -482,23 +483,51 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         let works = try XCTUnwrap(controller.statusSnapshot().candidates.first { $0.displayName.contains("(works)") })
         let worksUUID = try XCTUnwrap(UUID(uuidString: works.peripheralID))
 
-        // 1. Choose ring on slow pace, wait until the first sync HAS STARTED (`isSyncing == true`),
-        //    then call `cancelChoosing()` (#269, point 6) -> MUST stop the first sync cleanly!
-        _ = controller.setPretendRingMode(enabled: true, fastPace: false)
-        _ = controller.chooseRing(peripheralID: worksUUID, confirmed: false, timeZone: tz)
-        let deadline = Date().addingTimeInterval(15)
-        while Date() < deadline && !controller.statusSnapshot().isSyncing {
-            try await Task.sleep(nanoseconds: 25_000_000)
+        // 1. Choose ring on a gated radio whose first sync pauses mid-sync until cancelled:
+        //    calling `cancelChoosing()` (#269, point 6; Leftover #10) MUST actively interrupt the
+        //    first sync (leaving `lastSync == nil` and `lastFullSync == nil` — passes ONLY if cancel runs).
+        let gatedDir = tempDir.appendingPathComponent("cancel-first-sync-gated", isDirectory: true)
+        try FileManager.default.createDirectory(at: gatedDir, withIntermediateDirectories: true)
+        let gatedDB = gatedDir.appendingPathComponent("ring-gated.db").path
+        let gatedRadio = GatedFirstSyncRadio()
+        let gatedController = try AndroidSyncController(
+            storageDir: gatedDir.path,
+            dbPath: gatedDB,
+            timeZone: tz,
+            radio: gatedRadio,
+            searchDuration: .milliseconds(30),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(20)
+        )
+        gatedRadio.controller = gatedController
+        _ = gatedController.startSearch(timeZone: tz)
+        await gatedController.waitForIdle()
+        let gatedCandidate = try XCTUnwrap(gatedController.statusSnapshot().candidates.first)
+        let gatedUUID = try XCTUnwrap(UUID(uuidString: gatedCandidate.peripheralID))
+
+        _ = gatedController.chooseRing(peripheralID: gatedUUID, confirmed: false, timeZone: tz)
+        let writeStartedDeadline = Date().addingTimeInterval(5)
+        while Date() < writeStartedDeadline && !gatedRadio.didStartFirstSyncWrite {
+            try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertTrue(controller.statusSnapshot().isSyncing, "Expected first sync to have started after choosing")
-        _ = controller.cancelChoosing()
-        await controller.waitForIdle()
-        let afterCancelChoosing = controller.statusSnapshot()
+        XCTAssertTrue(gatedRadio.didStartFirstSyncWrite, "Expected first sync to reach its first write before cancel")
+        XCTAssertTrue(gatedController.statusSnapshot().isSyncing, "Expected first sync to be actively running")
+
+        _ = gatedController.cancelChoosing()
+        await gatedController.waitForIdle()
+        let afterCancelChoosing = gatedController.statusSnapshot()
         XCTAssertFalse(afterCancelChoosing.isSyncing, "#269 point 6: cancelChoosing() must stop a just-started first sync")
         XCTAssertFalse(afterCancelChoosing.isFinding)
+        XCTAssertTrue(afterCancelChoosing.hasRing, "Ring remains saved once tryout reached it")
+        XCTAssertNil(afterCancelChoosing.lastSync, "First sync must have been cancelled, not allowed to finish")
+        XCTAssertNil(gatedController.stateStore.state.syncLog.lastFullSync, "Cancelled first sync must not record a full sync")
+        XCTAssertEqual(afterCancelChoosing.syncProblemCode, "interrupted", "Cancelled first sync must report interrupted")
+        XCTAssertGreaterThanOrEqual(gatedRadio.disconnectCount, 1, "Cancelled first sync must disconnect the ring")
 
         // 2. Start a sync, call forgetRing while syncing -> shows "Wait for the current sync...",
         //    then let the sync finish -> message MUST clear automatically!
+        _ = controller.chooseRing(peripheralID: worksUUID, confirmed: false, timeZone: tz)
+        await controller.waitForIdle()
         _ = controller.setPretendRingMode(enabled: true, fastPace: true)
         _ = controller.startSync(timeZone: tz)
         let waitDeadline = Date().addingTimeInterval(10)
@@ -822,7 +851,9 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             radio: DummyIdleRadio(),
             searchDuration: .milliseconds(30)
         )
-        // Defaults: 15 min, SpO2 on, Stress on.
+        // Defaults: 30 min, SpO2 on, Stress on (Leftover #11).
+        XCTAssertEqual(controller.statusSnapshot().loggingPrefs, .standard)
+        XCTAssertEqual(controller.statusSnapshot().loggingPrefs.hrIntervalMinutes, 30)
         let s1 = controller.setLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: nil, stressEnabled: nil)
         XCTAssertEqual(s1.loggingPrefs, RingLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: true, stressEnabled: true))
 
@@ -1206,7 +1237,7 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             nowUnixSeconds: nowSec,
             use24HourClock: true,
             useImperialUnits: false,
-            dispatch: { _, _, _, _, _, _, _, _ in
+            dispatch: { _, _, _, _, _, _, _, _, _ in
                 dispatchCalled = true
                 return "{}"
             }
@@ -1214,5 +1245,155 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         XCTAssertNil(res)
         XCTAssertFalse(dispatchCalled)
         #endif
+    }
+
+    // MARK: - 9. Leftovers #3 and #4: Data coverage locale date order & explicit isSampleData flag
+
+    func testDataCoverageExplanationsFollowRegionLocaleAndExplicitSampleFlagControlsWeekSettled() throws {
+        #if DEBUG
+        let dbPath = tempDir.appendingPathComponent("sample-leftovers-locale.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
+        let nowSec = try unixSeconds(year: 2026, month: 11, day: 16, hour: 10, minute: 0, timeZoneID: "America/Chicago")
+
+        // Leftover #3: Data coverage explanations must follow passed phone region date order ("Nov 16" vs "16 Nov").
+        let usSnap = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            rangeDays: 7,
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec,
+            use24HourClock: false,
+            useImperialUnits: false,
+            localeID: "en-US",
+            isSampleData: true
+        ).data)
+        let gbSnap = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            rangeDays: 7,
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec,
+            use24HourClock: true,
+            useImperialUnits: false,
+            localeID: "en-GB",
+            isSampleData: true
+        ).data)
+        let deSnap = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            rangeDays: 7,
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec,
+            use24HourClock: true,
+            useImperialUnits: false,
+            localeID: "de-DE",
+            isSampleData: true
+        ).data)
+        let usCell = try XCTUnwrap(usSnap.dataCoverage?.rows.first?.cells.last)
+        let gbCell = try XCTUnwrap(gbSnap.dataCoverage?.rows.first?.cells.last)
+        let deCell = try XCTUnwrap(deSnap.dataCoverage?.rows.first?.cells.last)
+        XCTAssertTrue(usCell.explanation.contains("Nov 16"), "US coverage must use month-first date: \(usCell.explanation)")
+        XCTAssertTrue(gbCell.explanation.contains("16 Nov"), "UK coverage must use day-first date: \(gbCell.explanation)")
+        XCTAssertTrue(deCell.explanation.contains("16. Nov") || deCell.explanation.contains("16 Nov"),
+                      "German-region coverage must use English day-first date: \(deCell.explanation)")
+        XCTAssertTrue(usSnap.weekReview?.settled == true, "Explicit isSampleData=true settles sample Last week")
+        XCTAssertEqual(usSnap.weekReview?.shouldMarkSeen, false, "Sample data must not mark real week seen")
+
+        // Leftover #4: Same standalone DB with explicit isSampleData=false (no ring, no lastSync)
+        // must NOT be guessed as sample data — Last week stays unsettled until a real sync settles it!
+        let realStandaloneSnap = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            rangeDays: 7,
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: nowSec,
+            use24HourClock: true,
+            useImperialUnits: false,
+            localeID: "en-US",
+            isSampleData: false
+        ).data)
+        XCTAssertEqual(
+            realStandaloneSnap.weekReview?.settled,
+            false,
+            "With explicit isSampleData=false and no sync, Last week must not be falsely treated as settled sample data"
+        )
+        #endif
+    }
+}
+
+private final class GatedFirstSyncRadio: AndroidRadioTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    weak var controller: AndroidSyncController?
+    private let candidateID = UUID()
+    private var _didStartFirstSyncWrite = false
+    private var _disconnectCount = 0
+
+    var didStartFirstSyncWrite: Bool { lock.withLock { _didStartFirstSyncWrite } }
+    var disconnectCount: Int { lock.withLock { _disconnectCount } }
+
+    func queryState() -> RadioStateSnapshot {
+        RadioStateSnapshot(
+            bluetoothSupported: true,
+            bluetoothOn: true,
+            scanPermissionGranted: true,
+            connectPermissionGranted: true,
+            phoneBindingTag: "gated-phone-tag",
+            phoneIdentityError: nil,
+            heldDevices: []
+        )
+    }
+
+    func startScan(scanID: Int64) -> String? {
+        let id = candidateID
+        let mfg: [UInt8] = [0x34, 0x12, 0xFE, 0xE7, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF]
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
+            self?.controller?.handleRadioEvent(.scanResult(
+                scanID: scanID,
+                peripheralID: id,
+                name: "R09 Gated",
+                rssi: -52,
+                manufacturerData: mfg
+            ))
+        }
+        return nil
+    }
+
+    func stopScan(scanID: Int64) {}
+
+    func connect(connGen: Int64, peripheralID: UUID, timeoutMs: Int64) -> String? {
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
+            self?.controller?.handleRadioEvent(.connected(connGen: connGen))
+        }
+        return nil
+    }
+
+    func discover(connGen: Int64, timeoutMs: Int64) -> String? {
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
+            self?.controller?.handleRadioEvent(.discovered(connGen: connGen))
+        }
+        return nil
+    }
+
+    func write(
+        connGen: Int64,
+        opID: Int64,
+        characteristicUUID: String,
+        writeKind: RingProtocol.WriteKind,
+        bytes: [UInt8],
+        timeoutMs: Int64
+    ) -> String? {
+        lock.withLock { _didStartFirstSyncWrite = true }
+        // Never send a reply: the first sync stays paused here until cancelChoosing() aborts it.
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
+            self?.controller?.handleRadioEvent(.writeCompleted(connGen: connGen, opID: opID, error: nil))
+        }
+        return nil
+    }
+
+    func disconnect(connGen: Int64) {
+        lock.withLock { _disconnectCount += 1 }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
+            self?.controller?.handleRadioEvent(.disconnected(connGen: connGen, reason: nil))
+        }
     }
 }

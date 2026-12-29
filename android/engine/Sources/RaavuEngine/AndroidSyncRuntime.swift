@@ -16,6 +16,24 @@ public enum AndroidSyncRuntime {
         radio: any AndroidRadioTransport,
         onStateChanged: (@Sendable (String) -> Void)?
     ) -> String {
+        configureInternal(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            timeZoneID: timeZoneID,
+            radio: radio,
+            onStateChanged: onStateChanged,
+            beforeInstall: nil
+        )
+    }
+
+    static func configureInternal(
+        storageDir: String,
+        dbPath: String,
+        timeZoneID: String,
+        radio: any AndroidRadioTransport,
+        onStateChanged: (@Sendable (String) -> Void)?,
+        beforeInstall: (() -> Void)?
+    ) -> String {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
             return EngineBridge.encodeEnvelope(
                 EngineEnvelope<SyncStatusSnapshot>.failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
@@ -58,6 +76,7 @@ public enum AndroidSyncRuntime {
                 radio: radio,
                 onStateChanged: stateCallback
             )
+            beforeInstall?()
             let installed = lock.withLock { () -> Bool in
                 guard runtimeGeneration == myGen else { return false }
                 activeController = controller
@@ -65,6 +84,12 @@ public enum AndroidSyncRuntime {
             }
             if !installed {
                 _ = controller.cancelSync()
+                return EngineBridge.encodeEnvelope(
+                    EngineEnvelope<SyncStatusSnapshot>.failure(
+                        code: "superseded",
+                        message: "Configuration was superseded by a newer request."
+                    )
+                )
             }
             return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.statusSnapshot()))
         } catch let storeErr as AndroidStateStoreError {
@@ -116,7 +141,8 @@ public enum AndroidSyncRuntime {
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool,
-        localeID: String = ""
+        localeID: String = "",
+        isSampleData: Bool = false
     ) -> String {
         let live = lock.withLock { activeController }
         let env = TodayPageBuilder.build(
@@ -132,6 +158,7 @@ public enum AndroidSyncRuntime {
             useImperialUnits: useImperialUnits,
             alwaysOpen: alwaysOpen,
             localeID: localeID,
+            isSampleData: isSampleData,
             liveController: live
         )
         return EngineBridge.encodeEnvelope(env)
@@ -150,7 +177,8 @@ public enum AndroidSyncRuntime {
         nowUnixSeconds: Int64,
         use24HourClock: Bool,
         useImperialUnits: Bool,
-        localeID: String = ""
+        localeID: String = "",
+        isSampleData: Bool = false
     ) -> String {
         let live = lock.withLock { activeController }
         let env = TrendsPageBuilder.build(
@@ -162,6 +190,7 @@ public enum AndroidSyncRuntime {
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
             localeID: localeID,
+            isSampleData: isSampleData,
             liveController: live
         )
         return EngineBridge.encodeEnvelope(env)
@@ -302,12 +331,24 @@ public enum AndroidSyncRuntime {
         return true
     }
 
-    public static func handleRadioPacket(connGen: Int64, channel: Int32, bytes: [UInt8]) -> Bool {
+    public static func handleRadioPacket(
+        connGen: Int64,
+        channel: Int32,
+        bytes: [UInt8],
+        receivedAtUnixMs: Int64 = -1,
+        utcOffsetSeconds: Int = 0
+    ) -> Bool {
         guard let controller = lock.withLock({ activeController }),
               let parsedChannel = RadioPacketChannel(rawValue: channel) else {
             return false
         }
-        controller.handleRadioPacket(connGen: connGen, channel: parsedChannel, bytes: bytes)
+        controller.handleRadioPacket(
+            connGen: connGen,
+            channel: parsedChannel,
+            bytes: bytes,
+            receivedAtUnixMs: receivedAtUnixMs,
+            utcOffsetSeconds: utcOffsetSeconds
+        )
         return true
     }
 

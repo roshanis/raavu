@@ -25,7 +25,8 @@ public enum EngineJNIDispatch {
         use24HourClock: Bool,
         useImperialUnits: Bool,
         alwaysOpen: Bool,
-        localeID: String = ""
+        localeID: String = "",
+        isSampleData: Bool = false
     ) -> String {
         AndroidSyncRuntime.todayPageJSON(
             storageDir: storageDir,
@@ -39,7 +40,8 @@ public enum EngineJNIDispatch {
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
             alwaysOpen: alwaysOpen,
-            localeID: localeID
+            localeID: localeID,
+            isSampleData: isSampleData
         )
     }
 
@@ -55,7 +57,8 @@ public enum EngineJNIDispatch {
         nowUnixSeconds: Int64,
         use24HourClock: Bool,
         useImperialUnits: Bool,
-        localeID: String = ""
+        localeID: String = "",
+        isSampleData: Bool = false
     ) -> String {
         AndroidSyncRuntime.trendsPageJSON(
             storageDir: storageDir,
@@ -65,7 +68,8 @@ public enum EngineJNIDispatch {
             nowUnixSeconds: nowUnixSeconds,
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
-            localeID: localeID
+            localeID: localeID,
+            isSampleData: isSampleData
         )
     }
 
@@ -121,8 +125,20 @@ public enum EngineJNIDispatch {
         AndroidSyncRuntime.handleRadioEventJSON(eventJSON)
     }
 
-    public static func onRadioPacket(connGen: Int64, channel: Int32, bytes: [UInt8]) -> Bool {
-        AndroidSyncRuntime.handleRadioPacket(connGen: connGen, channel: channel, bytes: bytes)
+    public static func onRadioPacket(
+        connGen: Int64,
+        channel: Int32,
+        bytes: [UInt8],
+        receivedAtUnixMs: Int64 = -1,
+        utcOffsetSeconds: Int = 0
+    ) -> Bool {
+        AndroidSyncRuntime.handleRadioPacket(
+            connGen: connGen,
+            channel: channel,
+            bytes: bytes,
+            receivedAtUnixMs: receivedAtUnixMs,
+            utcOffsetSeconds: utcOffsetSeconds
+        )
     }
 
     #if DEBUG
@@ -250,7 +266,8 @@ public enum JNIBridgeCore {
         use24HourClock: Bool,
         useImperialUnits: Bool,
         localeId: OpaquePointer? = nil,
-        dispatch: (String, String, Int, String, Int64, Bool, Bool, String) -> String = EngineJNIDispatch.trendsPage
+        isSampleData: Bool = false,
+        dispatch: (String, String, Int, String, Int64, Bool, Bool, String, Bool) -> String = EngineJNIDispatch.trendsPage
     ) -> OpaquePointer? {
         if env.exceptionCheck() { return nil }
         guard let storage = readString(from: env, jstr: storageDir),
@@ -259,7 +276,7 @@ public enum JNIBridgeCore {
               let loc = readString(from: env, jstr: localeId) else {
             return nil
         }
-        return makeString(in: env, string: dispatch(storage, db, rangeDays, tz, nowUnixSeconds, use24HourClock, useImperialUnits, loc))
+        return makeString(in: env, string: dispatch(storage, db, rangeDays, tz, nowUnixSeconds, use24HourClock, useImperialUnits, loc, isSampleData))
     }
 
     public static func handleTwoStrings(
@@ -315,7 +332,8 @@ public enum JNIBridgeCore {
         useImperialUnits: Bool,
         alwaysOpen: Bool,
         localeId: OpaquePointer? = nil,
-        dispatch: (String, String, String, String, Int64, Int64, Int?, Bool, Bool, Bool, Bool, String) -> String = EngineJNIDispatch.todayPage
+        isSampleData: Bool = false,
+        dispatch: (String, String, String, String, Int64, Int64, Int?, Bool, Bool, Bool, Bool, String, Bool) -> String = EngineJNIDispatch.todayPage
     ) -> OpaquePointer? {
         guard let storage = readString(from: env, jstr: storageDir),
               let db = readString(from: env, jstr: dbPath),
@@ -327,7 +345,7 @@ public enum JNIBridgeCore {
         return makeString(in: env, string: dispatch(
             storage, db, day, zone,
             nowUnixSeconds, momentNowUnixSeconds, heldNeedMinutes, holdEmptyNeed,
-            use24HourClock, useImperialUnits, alwaysOpen, loc
+            use24HourClock, useImperialUnits, alwaysOpen, loc, isSampleData
         ))
     }
 
@@ -692,7 +710,8 @@ public func raavu_nativeTodayPage(
     use24HourClock: jboolean,
     useImperialUnits: jboolean,
     alwaysOpen: jboolean,
-    localeId: jstring?
+    localeId: jstring?,
+    isSampleData: jboolean
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
     let resolvedHeldNeed: Int? = heldNeedMinutes >= 0 ? Int(heldNeedMinutes) : nil
@@ -710,7 +729,8 @@ public func raavu_nativeTodayPage(
         use24HourClock: use24HourClock != 0,
         useImperialUnits: useImperialUnits != 0,
         alwaysOpen: alwaysOpen != 0,
-        localeId: localeId.map { OpaquePointer($0) }
+        localeId: localeId.map { OpaquePointer($0) },
+        isSampleData: isSampleData != 0
     ).map { UnsafeMutableRawPointer($0) }
 }
 
@@ -860,7 +880,8 @@ public func raavu_nativeTrendsPage(
     nowUnixSeconds: jlong,
     use24HourClock: jboolean,
     useImperialUnits: jboolean,
-    localeId: jstring?
+    localeId: jstring?,
+    isSampleData: jboolean
 ) -> jstring? {
     guard let bridgeEnv = makeBridgeEnv(env) else { return nil }
     return JNIBridgeCore.handleTrendsPage(
@@ -872,7 +893,8 @@ public func raavu_nativeTrendsPage(
         nowUnixSeconds: Int64(nowUnixSeconds),
         use24HourClock: use24HourClock != 0,
         useImperialUnits: useImperialUnits != 0,
-        localeId: localeId.map { OpaquePointer($0) }
+        localeId: localeId.map { OpaquePointer($0) },
+        isSampleData: isSampleData != 0
     ).map { UnsafeMutableRawPointer($0) }
 }
 
@@ -942,7 +964,9 @@ public func raavu_nativeOnRadioPacket(
     clazz: jclass?,
     connGen: jlong,
     channel: jint,
-    bytesArray: jbyteArray?
+    bytesArray: jbyteArray?,
+    receivedAtUnixMs: jlong,
+    utcOffsetSeconds: jint
 ) -> jboolean {
     guard let env, let table = env.pointee?.pointee, table.ExceptionCheck(env) == 0 else { return 0 }
     guard let bytesArray else { return 0 }
@@ -957,7 +981,13 @@ public func raavu_nativeOnRadioPacket(
         }
         if table.ExceptionCheck(env) != 0 { return 0 }
     }
-    return EngineJNIDispatch.onRadioPacket(connGen: connGen, channel: channel, bytes: bytes) ? 1 : 0
+    return EngineJNIDispatch.onRadioPacket(
+        connGen: connGen,
+        channel: channel,
+        bytes: bytes,
+        receivedAtUnixMs: Int64(receivedAtUnixMs),
+        utcOffsetSeconds: Int(utcOffsetSeconds)
+    ) ? 1 : 0
 }
 
 // MARK: - Debug-only JNI exports on DebugNativeEngine (excluded from Release builds)

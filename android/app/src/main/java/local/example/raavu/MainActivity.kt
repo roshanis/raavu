@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
         val useImperialUnits: Boolean,
         val alwaysOpen: Boolean,
         val localeId: String,
+        val isSampleData: Boolean,
         val syncingAtEnqueue: Boolean = false,
         val dataGenerationAtEnqueue: Int = -1
     )
@@ -80,7 +81,8 @@ class MainActivity : ComponentActivity() {
         val nowUnixSeconds: Long,
         val use24HourClock: Boolean,
         val useImperialUnits: Boolean,
-        val localeId: String
+        val localeId: String,
+        val isSampleData: Boolean
     )
 
     private val engineClient: NativeEngineClient get() = RaavuSyncHost.engineClient
@@ -183,6 +185,8 @@ class MainActivity : ComponentActivity() {
     private var requestedDayIso: String? by mutableStateOf(null)
     @Volatile
     private var activeDbPath: String = ""
+    @Volatile
+    private var isSampleDatabase: Boolean = false
     private var sampleClockUnixSeconds: Long? = null
     private var momentNowUnixSeconds: Long = 0L
     private var heldNeedDayIso: String? = null
@@ -389,6 +393,7 @@ class MainActivity : ComponentActivity() {
             var initSyncError: EngineError? = null
             var resolvedSampleClock: Long? = null
             var resolvedDbPath = ""
+            var resolvedIsSample = false
 
             // Ensure any fold tapped right before recreation/close finishes saving before we read (Addition A).
             FoldPersistence.awaitPending()
@@ -409,7 +414,9 @@ class MainActivity : ComponentActivity() {
 
                     val resolved = resolveDatabaseAndDay(initialSyncStatus, initSyncError)
                     resolvedDbPath = resolved.dbPath
+                    resolvedIsSample = resolved.isSample
                     activeDbPath = resolved.dbPath
+                    isSampleDatabase = resolved.isSample
                     resolvedSampleClock = resolved.sampleClockUnixSeconds
                     val tzId = TodayTestOverrides.currentTimeZoneId()
                     val nowSec = effectiveNowUnixSeconds(resolvedSampleClock)
@@ -448,7 +455,8 @@ class MainActivity : ComponentActivity() {
                             use24HourClock = use24h,
                             useImperialUnits = useImperial,
                             alwaysOpen = alwaysOpen,
-                            localeId = localeId
+                            localeId = localeId,
+                            isSampleData = resolved.isSample
                         )
                     }
                     InitialLoadPayload(
@@ -476,6 +484,7 @@ class MainActivity : ComponentActivity() {
                                 val payload = initialResult.data
                                 if (resolvedDbPath.isNotEmpty()) {
                                     activeDbPath = resolvedDbPath
+                                    isSampleDatabase = resolvedIsSample
                                 }
                                 sampleClockUnixSeconds = resolvedSampleClock
                                 if (!clockChangedDuringStartup) {
@@ -562,6 +571,7 @@ class MainActivity : ComponentActivity() {
             val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
             if (latest.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null) {
                 activeDbPath = syncDbPath
+                isSampleDatabase = false
                 sampleClockUnixSeconds = null
                 requestedDayIso = null
                 lastGoodRingBattery = null
@@ -838,27 +848,28 @@ class MainActivity : ComponentActivity() {
 
     private data class ResolvedLaunchDb(
         val dbPath: String,
-        val sampleClockUnixSeconds: Long?
+        val sampleClockUnixSeconds: Long?,
+        val isSample: Boolean
     )
 
     private fun resolveDatabaseAndDay(status: SyncStatus?, initError: EngineError?): ResolvedLaunchDb {
         TodayTestOverrides.dbPathOverride?.let { overridePath ->
-            return ResolvedLaunchDb(dbPath = overridePath, sampleClockUnixSeconds = null)
+            return ResolvedLaunchDb(dbPath = overridePath, sampleClockUnixSeconds = null, isSample = false)
         }
         val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
         if (initError != null) {
-            return ResolvedLaunchDb(syncDbPath, null)
+            return ResolvedLaunchDb(syncDbPath, null, false)
         }
         if (status != null && (status.hasData || status.hasRing || status.syncProblemCode != null)) {
-            return ResolvedLaunchDb(syncDbPath, null)
+            return ResolvedLaunchDb(syncDbPath, null, false)
         }
         if (TodayTestOverrides.autoSampleEnabled) {
             val launch = SampleDataSupport.prepareLaunchDatabase(applicationContext, engineClient)
             if (launch is EngineResult.Success && launch.data.isSample) {
-                return ResolvedLaunchDb(launch.data.path, launch.data.sampleClockUnixSeconds)
+                return ResolvedLaunchDb(launch.data.path, launch.data.sampleClockUnixSeconds, true)
             }
         }
-        return ResolvedLaunchDb(syncDbPath, null)
+        return ResolvedLaunchDb(syncDbPath, null, false)
     }
 
     private fun effectiveNowUnixSeconds(sampleClockOverride: Long? = sampleClockUnixSeconds): Long =
@@ -910,6 +921,7 @@ class MainActivity : ComponentActivity() {
             if (generationChanged || switchedToRealDb || fingerprintChanged) {
                 if (switchedToRealDb) {
                     activeDbPath = syncDbPath
+                    isSampleDatabase = false
                     sampleClockUnixSeconds = null
                     requestedDayIso = null
                     lastGoodRingBattery = null
@@ -941,6 +953,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 if (switchedToRealDb) {
                     activeDbPath = syncDbPath
+                    isSampleDatabase = false
                     sampleClockUnixSeconds = null
                     lastGoodRingBattery = null
                     latestRingBattery = null
@@ -983,6 +996,7 @@ class MainActivity : ComponentActivity() {
             useImperialUnits = resolveUseImperialUnits(),
             alwaysOpen = TodayTestOverrides.alwaysOpenCards,
             localeId = TodayTestOverrides.currentLocaleId(),
+            isSampleData = isSampleDatabase,
             syncingAtEnqueue = syncStatusState?.isSyncing == true,
             dataGenerationAtEnqueue = syncStatusState?.dataGeneration ?: lastLoadedDataGeneration
         )
@@ -1033,7 +1047,8 @@ class MainActivity : ComponentActivity() {
                 use24HourClock = next.use24HourClock,
                 useImperialUnits = next.useImperialUnits,
                 alwaysOpen = next.alwaysOpen,
-                localeId = next.localeId
+                localeId = next.localeId,
+                isSampleData = next.isSampleData
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
@@ -1293,7 +1308,8 @@ class MainActivity : ComponentActivity() {
             nowUnixSeconds = nowSec,
             use24HourClock = resolveUse24HourClock(),
             useImperialUnits = resolveUseImperialUnits(),
-            localeId = TodayTestOverrides.currentLocaleId()
+            localeId = TodayTestOverrides.currentLocaleId(),
+            isSampleData = isSampleDatabase
         )
         val shouldStartWorker: Boolean
         synchronized(reloadLock) {
@@ -1329,7 +1345,8 @@ class MainActivity : ComponentActivity() {
                 nowUnixSeconds = next.nowUnixSeconds,
                 use24HourClock = next.use24HourClock,
                 useImperialUnits = next.useImperialUnits,
-                localeId = next.localeId
+                localeId = next.localeId,
+                isSampleData = next.isSampleData
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {

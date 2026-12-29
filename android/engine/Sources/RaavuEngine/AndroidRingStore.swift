@@ -26,6 +26,8 @@ public struct TodayHistoryData: Sendable {
     public let recordedNightStartISO: String?
     public let recordedNightEndISO: String?
     public let noteText: String?
+    /// Early in-flight `stepsReadAt` paired atomically on the store actor with this WAL snapshot.
+    public let inFlightStepsReadAt: Date?
 }
 
 /// Raw Trends and Last-week inputs read atomically from a `RingHistory` (or concurrent WAL
@@ -38,6 +40,8 @@ public struct TrendsHistoryData: Sendable {
     public let wholeStepDays: Set<RingDay>
     public let battery: BatteryOverview
     public let weekReview: WeekReview?
+    /// Early in-flight `stepsReadAt` paired atomically on the store actor with this WAL snapshot.
+    public let inFlightStepsReadAt: Date?
 }
 
 /// Android database actor mirroring `PhoneRingStore` (`ios/RingDiary/RingDiary/PhoneRingStore.swift`),
@@ -64,6 +68,7 @@ public actor AndroidRingStore {
     private let reader: RingHistory?
     private var readerHeld = false
     private var syncing = false
+    private var inFlightStepsReadAt: Date?
     private var cacheGeneration = 0
     private var dashboardCache: (today: RingDay, generation: Int, sleepTimes: SleepTimes, days: [DashboardDay])?
     private var weekCache: (end: RingDay, generation: Int, sleepTimes: SleepTimes, review: WeekReview?)?
@@ -177,14 +182,24 @@ public actor AndroidRingStore {
     }
 
     @discardableResult
-    public func showStoredSoFar() -> Bool {
+    public func showStoredSoFar(stepsReadAt: Date? = nil) -> Bool {
         guard syncing, readerHeld, let reader else { return false }
         reader.database.connection.endReadSnapshot()
         readerHeld = (try? reader.database.connection.beginReadSnapshot()) != nil
         if readerHeld {
+            // Update the early steps read time ONLY after the WAL snapshot has actually advanced,
+            // on the same actor that serves reads, so a rolled-back read can never expose a newer
+            // timestamp paired with older rows (Leftover #2).
+            if let stepsReadAt {
+                inFlightStepsReadAt = stepsReadAt
+            }
             dataChanged()
         }
         return readerHeld
+    }
+
+    public func clearInFlightStepsReadAt() {
+        inFlightStepsReadAt = nil
     }
 
     /// Reads all history inputs needed to render one day on Today, using the concurrent WAL
@@ -219,7 +234,8 @@ public actor AndroidRingStore {
             timeZone: timeZone,
             batterySince: batterySince,
             ownSleepNeed: ownSleepNeed,
-            preloadedDashboardDays: cachedDays
+            preloadedDashboardDays: cachedDays,
+            inFlightStepsReadAt: inFlightStepsReadAt
         )
         if cachedDays == nil {
             dashboardCache = (today, cacheGeneration, currentSleepTimes, result.dashboardDays)
@@ -236,7 +252,8 @@ public actor AndroidRingStore {
         timeZone: TimeZone,
         batterySince: WallMinute?,
         ownSleepNeed: Int?,
-        preloadedDashboardDays: [DashboardDay]? = nil
+        preloadedDashboardDays: [DashboardDay]? = nil,
+        inFlightStepsReadAt: Date? = nil
     ) throws -> TodayHistoryData {
         let minute = WallMinute(instant: now, timeZone: timeZone)
             ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
@@ -293,7 +310,8 @@ public actor AndroidRingStore {
             isCorrected: isCorrected,
             recordedNightStartISO: recordedStartISO,
             recordedNightEndISO: recordedEndISO,
-            noteText: noteText
+            noteText: noteText,
+            inFlightStepsReadAt: inFlightStepsReadAt
         )
     }
 
@@ -339,7 +357,8 @@ public actor AndroidRingStore {
             timeZone: timeZone,
             batterySince: batterySince,
             preloadedDashboardDays: cachedDays,
-            cachedWeekReview: hasCachedWeek ? .some(cachedWeek) : .none
+            cachedWeekReview: hasCachedWeek ? .some(cachedWeek) : .none,
+            inFlightStepsReadAt: inFlightStepsReadAt
         )
         if !syncing {
             if cachedDays == nil {
@@ -360,7 +379,8 @@ public actor AndroidRingStore {
         timeZone: TimeZone,
         batterySince: WallMinute?,
         preloadedDashboardDays: [DashboardDay]? = nil,
-        cachedWeekReview: WeekReview?? = nil
+        cachedWeekReview: WeekReview?? = nil,
+        inFlightStepsReadAt: Date? = nil
     ) throws -> TrendsHistoryData {
         let minute = WallMinute(instant: now, timeZone: timeZone)
             ?? Self.phoneNow(at: now, timeZone: timeZone).wall.minute
@@ -396,7 +416,8 @@ public actor AndroidRingStore {
             dashboardDays: days,
             wholeStepDays: wholeSteps,
             battery: battery,
-            weekReview: weekReview
+            weekReview: weekReview,
+            inFlightStepsReadAt: inFlightStepsReadAt
         )
     }
 
@@ -449,6 +470,7 @@ public actor AndroidRingStore {
     ) async -> SyncResult? {
         guard !syncing else { return nil }
         syncing = true
+        inFlightStepsReadAt = nil
         defer { syncing = false }
 
         if let reader {

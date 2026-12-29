@@ -3167,5 +3167,352 @@ final class AndroidSyncTests: XCTestCase {
             expectedFinalSummary: "Heart rate every 5 min · SpO2 off · Stress off · HRV on · Temperature on"
         )
     }
+
+    // MARK: - Part 4a Leftovers (#1, #2, #12, #269)
+
+    func testSupersededRuntimeConfigureReturnsSupersededAndLeavesNewerControllerActive() throws {
+        // Leftover #1: if configure #2 lands while configure #1 is creating its controller,
+        // configure #1 must fail with code "superseded" and must NOT replace configure #2's active controller.
+        let dir1 = tempDir.appendingPathComponent("cfg-1", isDirectory: true)
+        let dir2 = tempDir.appendingPathComponent("cfg-2", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        let radio1 = MockAndroidRadio(phoneBindingTag: "phone-1")
+        let radio2 = MockAndroidRadio(phoneBindingTag: "phone-2")
+        var secondResultJSON: String = ""
+
+        let firstResultJSON = AndroidSyncRuntime.configureInternal(
+            storageDir: dir1.path,
+            dbPath: dir1.appendingPathComponent("ring.db").path,
+            timeZoneID: "America/Chicago",
+            radio: radio1,
+            onStateChanged: nil,
+            beforeInstall: {
+                secondResultJSON = AndroidSyncRuntime.configure(
+                    storageDir: dir2.path,
+                    dbPath: dir2.appendingPathComponent("ring.db").path,
+                    timeZoneID: "America/Chicago",
+                    radio: radio2,
+                    onStateChanged: nil
+                )
+            }
+        )
+
+        let firstEnv = try JSONDecoder().decode(EngineEnvelope<SyncStatusSnapshot>.self, from: Data(firstResultJSON.utf8))
+        let secondEnv = try JSONDecoder().decode(EngineEnvelope<SyncStatusSnapshot>.self, from: Data(secondResultJSON.utf8))
+        XCTAssertFalse(firstEnv.ok, "Superseded configure must return ok=false")
+        XCTAssertEqual(firstEnv.error?.code, "superseded")
+        XCTAssertTrue(secondEnv.ok, "Newer configure must succeed")
+        XCTAssertNotNil(AndroidSyncRuntime.activeControllerFor(storageDir: dir2.path))
+        XCTAssertNil(AndroidSyncRuntime.activeControllerFor(storageDir: dir1.path))
+    }
+
+    func testShowStoredSoFarDoesNotExposeNewerStepsReadAtWhenNotHoldingSnapshot() async throws {
+        // Leftover #2: calling showStoredSoFar(stepsReadAt:) when no WAL snapshot is held must
+        // return false and must NOT expose the newer stepsReadAt to subsequent Today/Trends reads.
+        let dbPath = tempDir.appendingPathComponent("leftover2-steps-read.db").path
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let now = Date(timeIntervalSince1970: 1_794_848_400)
+        let store = try AndroidRingStore(dbPath: dbPath)
+
+        let advanced = await store.showStoredSoFar(stepsReadAt: now)
+        XCTAssertFalse(advanced)
+        let todayData = try await store.readTodayData(
+            requestedDay: nil,
+            now: now,
+            timeZone: zone,
+            batterySince: nil,
+            ownSleepNeed: nil
+        )
+        XCTAssertNil(todayData.inFlightStepsReadAt,
+                     "Failed/idle showStoredSoFar must never expose inFlightStepsReadAt")
+        let trendsData = try await store.readTrendsData(
+            now: now,
+            timeZone: zone,
+            batterySince: nil
+        )
+        XCTAssertNil(trendsData.inFlightStepsReadAt,
+                     "Failed/idle showStoredSoFar must never expose inFlightStepsReadAt on Trends")
+    }
+
+    func testReadOnlySyncWithRingChangeAndMidSyncPhoneEditUpdatesLoggingSummaryAndSurvivesReopen() async throws {
+        // Leftover #12: Starting from 30 min + SpO2 on (confirmed), ring independently returns SpO2 off
+        // during a read-only sync while the phone saves 15 min mid-sync. Summary must update to show
+        // "SpO2 off" (not keep stale "SpO2 on"), survive reopen with Apply offered, and next sync writes
+        // 15 min and SpO2 on.
+        let subDir = tempDir.appendingPathComponent("leftover12", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let dbPath = subDir.appendingPathComponent("ring.db").path
+        let today = try XCTUnwrap(RingDay(iso: "2026-11-16"))
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-16T14:30:00Z"))
+        let address = try XCTUnwrap(RingAddress(bytes: [0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF]))
+        let pinID = UUID()
+
+        let fake = FakeRing(today: today)
+        let radio = MockAndroidRadio(phoneBindingTag: "phone-l12")
+        wireFakeRing(fake, radio: radio, peripheralID: pinID, address: address, name: "R09 L12")
+
+        let fastTimeouts = SyncTimeouts(
+            connect: .seconds(2),
+            discovery: .seconds(2),
+            firstReply: .milliseconds(250),
+            stall: .milliseconds(200),
+            request: .milliseconds(250),
+            bigDataRequest: .seconds(2),
+            optionalReply: .milliseconds(50),
+            endMarkerGrace: .milliseconds(50),
+            bigDataFrameGap: .milliseconds(50),
+            settle: .milliseconds(20)
+        )
+        let controller = try AndroidSyncController(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            timeZone: zone,
+            radio: radio,
+            timeouts: fastTimeouts,
+            searchDuration: .milliseconds(80),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(40),
+            now: { now }
+        )
+        radio.controller = controller
+
+        // 1. Baseline sync confirms 30 min, SpO2 on, Stress on, HRV on, Temp on.
+        _ = controller.startSearch(timeZone: zone)
+        await controller.waitForIdle()
+        _ = controller.chooseRing(peripheralID: pinID, confirmed: false, timeZone: zone)
+        await controller.waitForIdle()
+        XCTAssertEqual(controller.statusSnapshot().loggingIsOn, true)
+        XCTAssertEqual(
+            controller.statusSnapshot().loggingSummary,
+            "Heart rate every 30 min · SpO2 on · Stress on · HRV on · Temperature on"
+        )
+
+        // 2. Simulate an independent change on the ring: SpO2 read returns off, while the phone
+        //    saves HR 15 min mid-sync during an otherwise read-only sync.
+        let baseWrite = try XCTUnwrap(radio.onWrite)
+        let editLock = NSLock()
+        var editedMidSync = false
+        radio.onWrite = { [weak controller] call, r in
+            let isSpo2Read = call.bytes.count == 16 && call.bytes[0] == 0x2C && call.bytes[1] == 0x01
+            if isSpo2Read {
+                let shouldEdit = editLock.withLock { () -> Bool in
+                    if editedMidSync { return false }
+                    editedMidSync = true
+                    return true
+                }
+                if shouldEdit {
+                    _ = controller?.setLoggingPreferences(hrIntervalMinutes: 15, spo2Enabled: nil, stressEnabled: nil)
+                }
+                // Return SpO2 off directly from the ring!
+                DispatchQueue.global().async {
+                    r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                    r.emitPacket(
+                        connGen: call.connGen,
+                        channel: .uart,
+                        bytes: SyntheticRing.settingsRead(.spo2(enabled: false))
+                    )
+                }
+                return nil
+            }
+            return baseWrite(call, r)
+        }
+
+        _ = controller.startSync(timeZone: zone)
+        await controller.waitForIdle()
+        XCTAssertTrue(editLock.withLock { editedMidSync })
+
+        let expectedObserved = "Heart rate every 30 min · SpO2 off · Stress on · HRV on · Temperature on"
+        let afterReadOnly = controller.statusSnapshot()
+        XCTAssertEqual(afterReadOnly.loggingSummary, expectedObserved,
+                       "Read-only sync seeing SpO2 off with simultaneous phone edit must not keep stale SpO2 on")
+        XCTAssertEqual(afterReadOnly.loggingIsOn, false, "Apply must remain offered for the 15 min + SpO2 on prefs")
+
+        // 3. Reopen controller on same storage: observed summary and pending Apply must persist.
+        let fakeAfterRingChange = FakeRing(today: today)
+        let reopenedRadio = MockAndroidRadio(phoneBindingTag: "phone-l12")
+        wireFakeRing(fakeAfterRingChange, radio: reopenedRadio, peripheralID: pinID, address: address, name: "R09 L12")
+        let reopened = try AndroidSyncController(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            timeZone: zone,
+            radio: reopenedRadio,
+            timeouts: fastTimeouts,
+            searchDuration: .milliseconds(80),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(40),
+            now: { now.addingTimeInterval(60) }
+        )
+        reopenedRadio.controller = reopened
+        XCTAssertEqual(reopened.statusSnapshot().loggingSummary, expectedObserved)
+        XCTAssertEqual(reopened.statusSnapshot().loggingIsOn, false)
+
+        // 4. Next sync writes HR 15 (and SpO2 on when ring reports SpO2 off on initial read) and confirms both.
+        let reopenedBase = try XCTUnwrap(reopenedRadio.onWrite)
+        let writesLock = NSLock()
+        var nextWrites: [[UInt8]] = []
+        var spo2WriteSeen = false
+        reopenedRadio.onWrite = { call, r in
+            let isSpo2Read = call.bytes.count == 16 && call.bytes[0] == 0x2C && call.bytes[1] == 0x01
+            let isSpo2Write = call.bytes.count == 16 && call.bytes[0] == 0x2C && call.bytes[1] == 0x02
+            if isSpo2Write {
+                writesLock.withLock {
+                    spo2WriteSeen = true
+                    nextWrites.append(call.bytes)
+                }
+                return reopenedBase(call, r)
+            }
+            if isSpo2Read && !writesLock.withLock({ spo2WriteSeen }) {
+                DispatchQueue.global().async {
+                    r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                    r.emitPacket(
+                        connGen: call.connGen,
+                        channel: .uart,
+                        bytes: SyntheticRing.settingsRead(.spo2(enabled: false))
+                    )
+                }
+                return nil
+            }
+            if call.bytes.count == 16 && (call.bytes[0] == 0x16 || call.bytes[0] == 0x36) && call.bytes[1] == 0x02 {
+                writesLock.withLock { nextWrites.append(call.bytes) }
+            }
+            return reopenedBase(call, r)
+        }
+        _ = reopened.startSync(timeZone: zone)
+        await reopened.waitForIdle()
+        let captured = writesLock.withLock { nextWrites }
+        XCTAssertEqual(captured.count, 2, "Next sync must write HR 15 and SpO2 on, got \(captured)")
+        XCTAssertTrue(captured.contains { $0[0] == 0x16 && $0[1] == 0x02 && $0[2] == 0x01 && $0[3] == 15 })
+        XCTAssertTrue(captured.contains { $0[0] == 0x2C && $0[1] == 0x02 && $0[2] == 0x01 })
+        XCTAssertEqual(
+            reopened.statusSnapshot().loggingSummary,
+            "Heart rate every 15 min · SpO2 on · Stress on · HRV on · Temperature on"
+        )
+        XCTAssertEqual(reopened.statusSnapshot().loggingIsOn, true)
+    }
+
+    func testAndroidRingLinkDrainTimeoutAndCancelBeforeDisconnectKeepClockUncertainAndMidnightReceiptStaysYesterday() async throws {
+        // Issue #269 points 1, 2, 3 + Codex write-cancel marker check.
+        let subDir = tempDir.appendingPathComponent("issue269", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let pinID = UUID()
+        let radio = MockAndroidRadio(
+            phoneBindingTag: "phone-269",
+            heldDevices: [RadioHeldDevice(peripheralID: pinID, name: "R09 269", isConnected: true, isBonded: true)]
+        )
+        radio.onConnect = { connGen, _, _, r in
+            DispatchQueue.global().async { r.emit(.connected(connGen: connGen)) }
+            return nil
+        }
+        radio.onDiscover = { connGen, _, r in
+            DispatchQueue.global().async { r.emit(.discovered(connGen: connGen)) }
+            return nil
+        }
+        radio.onDisconnect = { _, _ in
+            // Never deliver onDisconnected -> forces disconnectTimeout to fire.
+        }
+        let store = try AndroidStateStore(storageDir: subDir.path)
+        try store.savePinnedRing(RingPin(address: nil, peripheralID: pinID), phoneBindingTag: "phone-269", ringName: "R09 269")
+        let link = AndroidRingLink(
+            radio: radio,
+            pinStore: store.makePinStore { "phone-269" },
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(10),
+            writeTimeout: .milliseconds(200),
+            readyTimeout: .milliseconds(200),
+            disconnectTimeout: .milliseconds(60)
+        )
+        radio.link = link
+
+        try await link.connect(timeout: .seconds(2))
+        try await link.discover(timeout: .seconds(2))
+        let firstConnGen = try XCTUnwrap(radio.connectCalls.last?.0)
+
+        // #269 point 2: packet with Kotlin receipt time 23:59:59 UTC-06 keeps 23:59:59 even when
+        // link's arrivalClock has already rolled past midnight to 00:00:01!
+        let beforeMidnightMs: Int64 = 1_794_895_199_900 // 2026-11-16T23:59:59.900-06:00 (2026-11-17T05:59:59.900Z)
+        let afterMidnightWall = WallSecond(instant: Date(timeIntervalSince1970: 1_794_895_201), secondsFromGMT: -21_600)!
+        link.stampArrivals { PhoneTime(wall: afterMidnightWall, offsetSeconds: -21_600) }
+        let samplePkt = SyntheticRing.battery(BatteryStatus(percent: 80, charging: false))
+        link.handlePacket(
+            connGen: firstConnGen,
+            channel: .uart,
+            bytes: samplePkt,
+            receivedAtUnixMs: beforeMidnightMs,
+            utcOffsetSeconds: -21_600
+        )
+        let arrivalRaw = try await link.nextArrival(timeout: .seconds(1))
+        let arrival = try XCTUnwrap(arrivalRaw)
+        XCTAssertEqual(arrival.at?.wall.iso, "2026-11-16T23:59:59",
+                       "#269 point 2: packet received at 23:59:59 must keep pre-midnight receipt timestamp")
+        XCTAssertEqual(arrival.at?.offsetSeconds, -21_600)
+
+        // #269 point 1: timed-out disconnectAndDrainResult() must report completed == false.
+        let timedOutDrain = await link.disconnectAndDrainResult()
+        XCTAssertFalse(timedOutDrain.completed, "#269 point 1: timed-out drain must report completed=false")
+
+        // #269 point 3: cancelConnectionNow() before disconnectAndDrainResult() marks completed == false.
+        radio.onDisconnect = { gen, r in
+            r.emit(.disconnected(connGen: gen, reason: nil))
+        }
+        try await link.connect(timeout: .seconds(2))
+        try await link.discover(timeout: .seconds(2))
+        link.cancelConnectionNow()
+        let abortedDrain = await link.disconnectAndDrainResult()
+        XCTAssertFalse(abortedDrain.completed, "#269 point 3: cancelConnectionNow before drain must report completed=false")
+
+        // Write-cancel safety: cancelling a clock write task must NOT wake a second caller's `onlyIf`
+        // before the radio callback completes.
+        try await link.connect(timeout: .seconds(2))
+        try await link.discover(timeout: .seconds(2))
+        let thirdConnGen = try XCTUnwrap(radio.connectCalls.last?.0)
+        final class LockedFlag<T>: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: T
+            init(_ value: T) { self.value = value }
+            func get() -> T { lock.withLock { value } }
+            func set(_ newValue: T) { lock.withLock { value = newValue } }
+        }
+        let firstOpID = LockedFlag<Int64?>(nil)
+        radio.onWrite = { call, _ in
+            firstOpID.set(call.opID)
+            return nil // Hold callback until released manually
+        }
+        let clockCmd = RingCommand.setTime(afterMidnightWall, language: .english)
+        let guarded = try PacketGuard.prepare(
+            clockCmd,
+            context: GuardContext(buildMode: .owner, markerMode: .owner, hostNow: afterMidnightWall, historyPulled: true)
+        )
+        let t1 = Task { try await link.write(guarded, onlyIf: { true }) }
+        let waitDeadline = Date().addingTimeInterval(2)
+        while Date() < waitDeadline && firstOpID.get() == nil {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let capturedOpID = try XCTUnwrap(firstOpID.get())
+        t1.cancel()
+        _ = try? await t1.value
+
+        // Immediately start a second write: its `onlyIf` must wait until the first write's callback finishes!
+        let secondOnlyIfCalled = LockedFlag(false)
+        let batGuarded = try PacketGuard.prepare(
+            .battery,
+            context: GuardContext(buildMode: .owner, markerMode: .owner, hostNow: afterMidnightWall, historyPulled: true)
+        )
+        let t2 = Task {
+            try await link.write(batGuarded, onlyIf: {
+                secondOnlyIfCalled.set(true)
+                return false
+            })
+        }
+        try await Task.sleep(nanoseconds: 40_000_000)
+        XCTAssertFalse(secondOnlyIfCalled.get(),
+                       "Cancelling first write task must not wake a second write's onlyIf before radio completion")
+        // Deliver write 1 completion -> now write 2's onlyIf runs!
+        link.handleEvent(.writeCompleted(connGen: thirdConnGen, opID: capturedOpID, error: nil))
+        _ = try await t2.value
+        XCTAssertTrue(secondOnlyIfCalled.get())
+        await link.disconnect()
+    }
     #endif
 }

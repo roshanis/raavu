@@ -1948,7 +1948,7 @@ final class TodayPageTests: XCTestCase {
             use24HourClock: true,
             useImperialUnits: false,
             alwaysOpen: false
-        ) { _, _, _, _, _, _, _, _, _, _, _, _ in
+        ) { _, _, _, _, _, _, _, _, _, _, _, _, _ in
             dispatched = true
             return "{}"
         })

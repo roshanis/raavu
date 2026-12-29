@@ -196,6 +196,7 @@ public enum TrendsPageBuilder {
         use24HourClock: Bool,
         useImperialUnits: Bool,
         localeID: String = "",
+        isSampleData: Bool = false,
         liveController: AndroidSyncController? = nil
     ) -> EngineEnvelope<TrendsPageSnapshot> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
@@ -383,7 +384,6 @@ public enum TrendsPageBuilder {
                 )), nil)
             }
 
-            let isStandaloneSample = !useLive && !syncContext.hasRing && syncContext.lastSync == nil && syncContext.settledWeekEnd == nil
             let (page, settledToRecord) = assemblePageLocked(
                 data: historyData,
                 sync: syncContext,
@@ -393,7 +393,7 @@ public enum TrendsPageBuilder {
                 units: units,
                 locale: locale,
                 ringBattery: ringBattery,
-                isStandaloneSample: isStandaloneSample
+                isSampleData: isSampleData
             )
             return (.success(page), settledToRecord)
         }
@@ -587,7 +587,7 @@ public enum TrendsPageBuilder {
         units: UnitSystem,
         locale: Locale,
         ringBattery: RingBatteryPayload,
-        isStandaloneSample: Bool
+        isSampleData: Bool
     ) -> (TrendsPageSnapshot, String?) {
         let todayISO = data.today.iso
         let allTrends = data.dashboardDays.map { InternalTrendDay($0, locale: locale) }
@@ -608,7 +608,7 @@ public enum TrendsPageBuilder {
             var cal = Calendar(identifier: .gregorian)
             cal.timeZone = timeZone
             let settled: Bool
-            if isStandaloneSample {
+            if isSampleData {
                 settled = true
             } else {
                 settled = WeekReview.isSettled(
@@ -628,7 +628,7 @@ public enum TrendsPageBuilder {
             let moreRows = WeekReviewWording.moreRows(review, locale: locale).map {
                 WeekReviewRowPayload(id: $0.id, title: $0.title, value: $0.value, caption: $0.caption, spoken: $0.spoken)
             }
-            let shouldMarkSeen = !isStandaloneSample && settled && review.enoughDays && (sync.seenWeekEnd != review.weekEnd)
+            let shouldMarkSeen = !isSampleData && settled && review.enoughDays && (sync.seenWeekEnd != review.weekEnd)
             return WeekReviewPayload(
                 title: WeekReviewWording.title,
                 rangeLabel: WeekReviewWording.range(review, locale: locale),
@@ -697,7 +697,7 @@ public enum TrendsPageBuilder {
         // Today in-progress status (`TrendsScreen.swift:179-184`, matching Today screen):
         // use `syncLog.stepsReadAt` alone — never fall back to a general sync timestamp so a
         // partial sync without steps never marks today's Activity or steps as finished.
-        let stepsAsOfDate: Date? = sync.syncLog.stepsReadAt
+        let stepsAsOfDate: Date? = data.inFlightStepsReadAt ?? sync.syncLog.stepsReadAt
         let stepsAsOfWall: WallMinute? = stepsAsOfDate.flatMap { WallMinute(instant: $0, timeZone: timeZone) }
         let todayInProgress = DashboardWording.activityInProgress(
             day: todayISO,
@@ -874,7 +874,13 @@ public enum TrendsPageBuilder {
                 temperature: d.temp
             )
         }
-        let grid = DataCoverageCalendar.build(days: coverageInputs, throughISO: todayISO, windowDays: 7, units: units)
+        let grid = DataCoverageCalendar.build(
+            days: coverageInputs,
+            throughISO: todayISO,
+            windowDays: 7,
+            units: units,
+            locale: locale
+        )
         let coveragePayload = DataCoveragePayload(
             title: "Data coverage",
             summaryLine: grid.summaryLine,

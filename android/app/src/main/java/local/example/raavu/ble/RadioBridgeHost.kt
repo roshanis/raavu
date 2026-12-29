@@ -15,8 +15,8 @@ class RadioBridgeHost(
     private val radio: BleRadio,
     private val onStateJsonChanged: (String) -> Unit,
     private val emitEventToNative: (String) -> Boolean = { NativeEngine.nativeOnRadioEvent(it) },
-    private val emitPacketToNative: (Long, Int, ByteArray) -> Boolean = { gen, ch, bytes ->
-        NativeEngine.nativeOnRadioPacket(gen, ch, bytes)
+    private val emitPacketToNative: (Long, Int, ByteArray, Long, Int) -> Boolean = { gen, ch, bytes, receivedMs, offsetSec ->
+        NativeEngine.nativeOnRadioPacket(gen, ch, bytes, receivedMs, offsetSec)
     }
 ) : BleRadioCallback {
     init {
@@ -166,8 +166,14 @@ class RadioBridgeHost(
         }.toString())
     }
 
-    override fun onPacket(connGen: Long, channel: Int, bytes: ByteArray) {
-        emitPacketToNative(connGen, channel, bytes)
+    override fun onPacket(
+        connGen: Long,
+        channel: Int,
+        bytes: ByteArray,
+        receivedAtUnixMs: Long,
+        utcOffsetSeconds: Int
+    ) {
+        emitPacketToNative(connGen, channel, bytes, receivedAtUnixMs, utcOffsetSeconds)
     }
 
     override fun onDisconnected(connGen: Long, reason: String?) {

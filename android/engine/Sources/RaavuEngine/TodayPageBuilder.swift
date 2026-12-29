@@ -115,6 +115,7 @@ public enum TodayPageBuilder {
         alwaysOpen: Bool,
         sameOrderAllDay: Bool = false,
         localeID: String = "",
+        isSampleData: Bool = false,
         liveController: AndroidSyncController? = nil
     ) -> EngineEnvelope<TodayPageSnapshot> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
@@ -626,7 +627,7 @@ public enum TodayPageBuilder {
         let canJumpToToday = !isToday && dayISOs.contains(todayISO)
 
         // Steps read-at timestamp (mirrors TodayView.todaysStepsReadAt + RingSyncModel.stepsAsOf).
-        let stepsReadDate: Date? = sync.syncLog.stepsReadAt
+        let stepsReadDate: Date? = data.inFlightStepsReadAt ?? sync.syncLog.stepsReadAt
         let stepsReadWallISO: String? = stepsReadDate.map { WallClock.isoMinute($0, timeZone: timeZone) }
         let stepsAsOfDate: Date? = {
             guard let readDate = stepsReadDate, let iso = stepsReadWallISO else { return nil }
