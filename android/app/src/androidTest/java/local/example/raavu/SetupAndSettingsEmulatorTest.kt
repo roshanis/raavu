@@ -1982,4 +1982,224 @@ class SetupAndSettingsEmulatorTest {
             composeRule.onNodeWithText("Second change couldn't be saved.", substring = true).assertIsDisplayed()
         }
     }
+
+    @Test
+    fun failedPrivacyActivationStaysCoveredFromFrameOneAfterProcessDeath() {
+        // Round 2 comment 8181702636 Point 2: When turning Privacy mode ON fails while the file on
+        // disk still says privacyMode:false and Android kills the process in the background
+        // (SettingsPersistence.resetForTest() + recreate()), Frame 1 MUST arm FLAG_SECURE and keep
+        // readings covered from savedInstanceState until "Try again" works or "Leave it off" is tapped.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Newer schema with explicit privacyMode:false causes Privacy-ON save to fail while file stays false.
+            settingsFile.writeText("""{"kind":"raavu-android-settings","schema":99,"privacyMode":false}""")
+            composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().performClick()
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("tab_today").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_retry_button").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Simulate Android killing the process in the background: wipe in-memory SettingsPersistence
+            // right before recreate() restores from savedInstanceState!
+            SettingsPersistence.resetForTest()
+            assertFalse(SettingsPersistence.isPrivacyActivationFailed())
+            scenario.recreate()
+
+            // Frame 1 MUST arm FLAG_SECURE, restore SettingsPersistence, and keep Today covered!
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Frame 1 after process death MUST arm FLAG_SECURE from savedInstanceState", hasSecure)
+                assertTrue("SettingsPersistence must restore privacyActivationFailed", SettingsPersistence.isPrivacyActivationFailed())
+            }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("privacy_retry_button").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("privacy_leave_off_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("Readings MUST stay hidden after process death", composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+
+            // Tapping "Leave it off" cleanly uncovers Today and clears FLAG_SECURE.
+            composeRule.onNodeWithTag("privacy_leave_off_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty()
+            }
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertFalse("'Leave it off' must clear FLAG_SECURE after process death recovery", hasSecure)
+            }
+        }
+    }
+
+    @Test
+    fun successfulStartFreshClearsFailedPrivacyAndJoinedErrorsAndErrorBarKeepsButtonsInViewAt200Percent() {
+        // Round 2 comment 8181702636 Points 3 & 4:
+        // - Point 3: When a broken file causes Compact dashboard AND Privacy mode ON to fail
+        //   (joined failure + settingsSaveErrorPrivacyFailed=true), tapping "Start with fresh settings"
+        //   must clear EVERY earlier failure and the bar cleanly (even though fresh settings have Privacy OFF).
+        // - Point 4: At 200% font scale on 320x640, two joined messages inside SettingsSaveErrorBar
+        //   scroll inside a bounded height while "Try again", "Leave it off", and "Dismiss" stay in view!
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+        val damagedBackup = File(context.filesDir, "raavu-settings.json.damaged")
+
+        // Part 1 (Point 3): Broken file -> failed Compact + failed Privacy-ON -> Start fresh clears bar & cover!
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            settingsFile.writeText("{broken before privacy on")
+            composeRule.onNodeWithTag("setting_compact_dashboard").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_retry_button").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("privacy_leave_off_button").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("More than one settings change couldn't be saved.", substring = true)
+                .assertIsDisplayed()
+
+            // Start fresh -> MUST clear EVERY earlier failure and the bar completely (and clear FLAG_SECURE)!
+            composeRule.onNodeWithTag("reset_settings_button").performScrollTo().performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("confirm_reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("confirm_reset_settings_button").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("reset_settings_button").fetchSemanticsNodes().isEmpty() &&
+                    damagedBackup.isFile
+            }
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertFalse("Successful Start fresh must clear FLAG_SECURE", hasSecure)
+            }
+            composeRule.onNodeWithTag("settings_back_button").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("tab_today").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_today").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty())
+        }
+
+        // Part 2 (Point 4): At 200% font scale on 320x640, two long joined messages scroll inside
+        // SettingsSaveErrorBar's bounded text region while action buttons stay completely in view!
+        cleanupAllFiles(context)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        runShellCommand("settings put system font_scale 2.0")
+        waitForFontScale(2.0f)
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            val gate = java.util.concurrent.CountDownLatch(1)
+            SettingsPersistence.submitUpdate(
+                activatingPrivacy = false,
+                reloadPages = false,
+                resetHeldMoment = false
+            ) {
+                gate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                EngineResult.Failure(
+                    local.example.raavu.engine.EngineError(
+                        "wake_sync_save_failed",
+                        "Your wake-up time was saved, but your ring settings couldn't be updated just now. Raavu will line them up again next time it opens."
+                    )
+                )
+            }
+            SettingsPersistence.submitUpdate(
+                activatingPrivacy = true,
+                reloadPages = true,
+                resetHeldMoment = false
+            ) {
+                EngineResult.Failure(
+                    local.example.raavu.engine.EngineError(
+                        "settings_damaged_reset_required",
+                        "Earlier settings couldn't be read, so that change wasn't saved. Start with fresh settings first."
+                    )
+                )
+            }
+            gate.countDown()
+
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_retry_button").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("privacy_leave_off_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            val barBounds = composeRule.onNodeWithTag("settings_save_error_banner").getUnclippedBoundsInRoot()
+            val textBounds = composeRule.onNodeWithTag("settings_save_error_text_scroll").getUnclippedBoundsInRoot()
+            val retryBounds = composeRule.onNodeWithTag("privacy_retry_button").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val leaveBounds = composeRule.onNodeWithTag("privacy_leave_off_button").assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(
+                "Point 4: Error bar height must be bounded at 200% font scale (top=${barBounds.top}, bottom=${barBounds.bottom})",
+                barBounds.bottom < 420.dp
+            )
+            assertTrue(
+                "Point 4: Only text region scrolls with bounded height <= 160dp (height=${textBounds.bottom - textBounds.top})",
+                (textBounds.bottom - textBounds.top) <= 160.dp
+            )
+            assertTrue(
+                "Point 4: 'Try again' button must remain fully inside screen at 200% (bottom=${retryBounds.bottom})",
+                retryBounds.bottom <= 640.dp
+            )
+            assertTrue(
+                "Point 4: 'Leave it off' button must remain fully inside screen at 200% (bottom=${leaveBounds.bottom})",
+                leaveBounds.bottom <= 640.dp
+            )
+            composeRule.onNodeWithTag("privacy_leave_off_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
 }

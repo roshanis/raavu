@@ -12,13 +12,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,6 +34,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -188,9 +195,10 @@ fun RaavuApp(
         ) {
             // Round 2 Point 3: Show any settings save failure fixed at the top of whichever page
             // is open (without scrolling) until the person explicitly closes or resolves it.
-            if (!settingsSaveError.isNullOrBlank()) {
+            val showingErrorBar = !settingsSaveError.isNullOrBlank()
+            if (showingErrorBar) {
                 SettingsSaveErrorBar(
-                    message = settingsSaveError,
+                    message = settingsSaveError!!,
                     privacyActivationFailed = settingsSaveErrorPrivacyFailed,
                     onRetryPrivacy = onRetryPrivacyModeOn,
                     onLeavePrivacyOff = onLeavePrivacyModeOff,
@@ -198,10 +206,19 @@ fun RaavuApp(
                 )
             }
 
+            // Consume top status-bar inset for the page below while the fixed error bar already
+            // occupies it, avoiding a double gap above Setup, Settings, or main tabs.
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .then(
+                        if (showingErrorBar) {
+                            Modifier.consumeWindowInsets(WindowInsets.statusBars)
+                        } else {
+                            Modifier
+                        }
+                    )
             ) {
                 if (showingSetup) {
                     SetupScreen(
@@ -457,6 +474,8 @@ private fun SettingsSaveErrorBar(
     onDismiss: () -> Unit
 ) {
     val colors = LocalRaavuColors.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val maxTextHeight = (screenHeightDp * 0.22f).dp.coerceIn(72.dp, 180.dp)
     Surface(
         shape = RoundedCornerShape(RaavuRadius.inner),
         color = colors.card,
@@ -473,9 +492,16 @@ private fun SettingsSaveErrorBar(
                 .padding(horizontal = RaavuSpace.l, vertical = RaavuSpace.m),
             verticalArrangement = Arrangement.spacedBy(RaavuSpace.xs)
         ) {
+            // Bound only the message text so long joined errors scroll inside the bar while the
+            // action buttons stay visible at 200% text scale and in landscape.
             Row(
                 horizontalArrangement = Arrangement.spacedBy(RaavuSpace.m),
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.Top,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxTextHeight)
+                    .verticalScroll(rememberScrollState())
+                    .testTag("settings_save_error_text_scroll")
             ) {
                 RaavuSymbol(name = "exclamationmark.circle.fill", tint = colors.statusFairInk, size = 18.dp)
                 Text(

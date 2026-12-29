@@ -617,4 +617,163 @@ class SettingsAndPrivacyUnitTest {
         assertEquals("Nothing", info.footerFor(0, 0))
         assertNotNull(info.currentStartIso)
     }
+
+    @Test
+    fun settingsPersistenceRestoresPrivacyFailureAfterProcessDeathAndClearsAllEarlierFailuresOnReset() {
+        SettingsPersistence.resetForTest()
+        val dir = tempFolder.newFolder("proc-death-and-reset")
+        val file = File(dir, "raavu-settings.json")
+        file.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false}""")
+
+        // Point 2: After process death (resetForTest), restoring savedInstanceState flags must keep
+        // effectiveInitialPrivacyMode=true from Frame 1 even while disk still says privacyMode:false!
+        assertFalse(SettingsPersistence.effectiveInitialPrivacyMode(dir))
+        SettingsPersistence.restoreFailureAfterProcessDeath(
+            message = "Privacy mode couldn't be saved.",
+            offersReset = true,
+            privacyActivationFailed = true
+        )
+        assertTrue(SettingsPersistence.isPrivacyActivationFailed())
+        assertTrue(
+            "Restored failed Privacy-ON must keep Frame 1 covered even when file says false",
+            SettingsPersistence.effectiveInitialPrivacyMode(dir)
+        )
+        assertEquals("Privacy mode couldn't be saved.", SettingsPersistence.peekUnshownFailure()?.error?.message)
+
+        // Point 3: A successful "Start with fresh settings" (isResetAction=true) must clear EVERY
+        // earlier failure (even multiple joined failures + failed Privacy-ON), while a failure
+        // arriving AFTER the reset stays (without the cleared pre-reset messages)!
+        val dummySnapJson = """
+            {
+              "ok": true,
+              "data": {
+                "settingsTitle": "Settings", "settingsProblemCode": null, "settingsProblemMessage": null,
+                "canSaveSettings": true, "privacyMode": false, "compactDashboard": false,
+                "foldCards": true, "sameOrderAllDay": false, "hideStress": false, "hideCalories": false,
+                "effectiveUnits": "metric", "effectiveLook": "ambient", "wakeMinute": 450,
+                "ownSleepNeedMinutes": null, "tourSeen": true,
+                "mornings": {
+                  "title": "Mornings", "wakeTitle": "Wake-up time", "wakeMinute": 450,
+                  "wakeValueLabel": "07:30", "wakeNote": "note", "wakeChoices": [],
+                  "sleepNeedTitle": "Sleep need", "sleepNeedMinutes": null,
+                  "sleepNeedValueLabel": "Default", "sleepNeedFooter": "footer", "sleepNeedChoices": []
+                },
+                "display": {
+                  "title": "Display", "unitsTitle": "Units", "effectiveUnits": "metric", "unitsChoices": [],
+                  "lookTitle": "Look", "effectiveLook": "ambient", "lookNote": "note", "lookChoices": [],
+                  "compactTitle": "Compact", "compactDashboard": false,
+                  "foldCardsTitle": "Fold", "foldCards": true,
+                  "sameOrderTitle": "Same order", "sameOrderNote": "note", "sameOrderAllDay": false,
+                  "hideStressTitle": "Hide stress", "hideStress": false,
+                  "hideCaloriesTitle": "Hide cal", "hideCalories": false,
+                  "privacyModeTitle": "Privacy", "privacyModeNote": "note", "privacyMode": false,
+                  "footer": "footer"
+                },
+                "about": { "title": "About", "versionLabel": "Version", "versionText": "0.7.5", "whatRaavuCanDoLabel": "What Raavu can do", "paragraphs": [] },
+                "setup": {
+                  "isShown": false, "step": null, "phase": "ready", "title": "", "promise": "",
+                  "notMedical": "", "question": "", "supported": "", "yesLabel": "", "noLabel": "",
+                  "backLabel": "", "laterLabel": "", "chooseAnotherLabel": "", "chooseAnotherTitle": "",
+                  "chooseAnotherNote": "", "keepSavedLabel": "", "pairedFirstNote": "", "steps": [],
+                  "beforeTheSearch": "", "changesTitle": "", "changes": [], "exactChangesLabel": "",
+                  "exactChangesLines": [], "onlyYours": "", "keepClose": "", "searchButtonLabel": null,
+                  "allowBluetoothTitle": "", "allowBluetoothHow": "", "openSettingsLabel": "",
+                  "bluetoothRefused": false, "ringSavedLabel": "", "firstSyncRunning": false,
+                  "firstSyncDone": false, "firstSyncOffersSync": false, "firstSyncReadInWhole": false,
+                  "firstSyncUnfinishedLine": "", "firstSyncDetailsLabel": "", "firstSyncResultLines": [],
+                  "firstSyncRunningNote": "", "firstSyncProblemText": null, "firstSyncNeedsSettingsButton": false,
+                  "nextLines": [], "goOnLabel": "", "syncAgainLabel": "", "doneLabel": "",
+                  "openWithoutRingLabel": "", "haveRingLabel": ""
+                },
+                "exampleMorning": {
+                  "title": "Example", "label": "Made up", "openLabel": "See", "readiness": 84,
+                  "readinessBand": "Good", "sleep": 88, "sleepBand": "Good", "activity": 32,
+                  "activityBand": "In progress", "comparedWithYou": "", "note": "", "nightTitle": "Last night",
+                  "night": [], "usual": ""
+                },
+                "tour": {
+                  "title": "Tour", "staysIn": "", "nextLabel": "Next", "skipLabel": "Skip",
+                  "newsTitle": "New", "seeAllLabel": "See all", "currentPage": 0, "positionLabel": "1 of 4",
+                  "pages": [], "unseenFeatures": []
+                },
+                "privacyCover": { "title": "Readings hidden", "detail": "Privacy mode is on.", "symbol": "eye.slash" }
+              }
+            }
+        """.trimIndent()
+        val okSnap = (SettingsJsonParser.parseSettingsSnapshot(dummySnapJson) as EngineResult.Success).data
+
+        val delivered = mutableListOf<SettingsPersistence.Outcome>()
+        var latch = CountDownLatch(1)
+        val listener: (SettingsPersistence.Outcome) -> Unit = { out ->
+            delivered.add(out)
+            latch.countDown()
+        }
+        SettingsPersistence.addListener(listener)
+        try {
+            // Join a second failure onto the restored Privacy-ON failure, then succeed with isResetAction=true!
+            val gate1 = CountDownLatch(1)
+            SettingsPersistence.submitUpdate(
+                activatingPrivacy = false,
+                reloadPages = false,
+                resetHeldMoment = false
+            ) {
+                gate1.await(5, TimeUnit.SECONDS)
+                EngineResult.Failure(EngineError("settings_damaged_reset_required", "Earlier settings couldn't be read."))
+            }
+            SettingsPersistence.submitUpdate(
+                activatingPrivacy = false,
+                reloadPages = true,
+                resetHeldMoment = true,
+                isResetAction = true
+            ) {
+                EngineResult.Success(okSnap)
+            }
+            gate1.countDown()
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            assertEquals(1, delivered.size)
+            assertTrue(delivered[0].resetSucceeded)
+            assertNull("Successful Start fresh must clear all earlier joined failures", delivered[0].retainedFailure)
+            assertNull(SettingsPersistence.peekUnshownFailure())
+            assertFalse(SettingsPersistence.isPrivacyActivationFailed())
+            assertFalse(SettingsPersistence.effectiveInitialPrivacyMode(dir))
+
+            // Now verify a failure arriving AFTER a successful reset in the same burst stays,
+            // containing ONLY the post-reset failure (not any pre-reset failures)!
+            delivered.clear()
+            latch = CountDownLatch(1)
+            SettingsPersistence.restoreFailureAfterProcessDeath(
+                message = "Old pre-reset error.",
+                offersReset = true,
+                privacyActivationFailed = true
+            )
+            val gate2 = CountDownLatch(1)
+            SettingsPersistence.submitUpdate(
+                activatingPrivacy = false,
+                reloadPages = true,
+                resetHeldMoment = true,
+                isResetAction = true
+            ) {
+                gate2.await(5, TimeUnit.SECONDS)
+                EngineResult.Success(okSnap)
+            }
+            SettingsPersistence.submitUpdate(
+                activatingPrivacy = false,
+                reloadPages = false,
+                resetHeldMoment = false
+            ) {
+                EngineResult.Failure(EngineError("settings_save_failed", "Post-reset edit failed."))
+            }
+            gate2.countDown()
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            val postFail = delivered[0].retainedFailure
+            assertNotNull("Post-reset failure must stay", postFail)
+            assertEquals(1, postFail!!.failureCount)
+            assertEquals("Post-reset edit failed.", postFail.error.message)
+            assertFalse(postFail.error.message.contains("Old pre-reset error."))
+            assertFalse(postFail.privacyActivationFailed)
+        } finally {
+            SettingsPersistence.removeListener(listener)
+            SettingsPersistence.resetForTest()
+        }
+    }
 }

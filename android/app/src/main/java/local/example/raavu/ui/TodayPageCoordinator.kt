@@ -223,7 +223,8 @@ object SettingsPersistence {
         val reloadPages: Boolean,
         val resetHeldMoment: Boolean,
         val retainedFailure: RetainedFailure? = null,
-        val latestSuccessSnapshot: SettingsSnapshot? = null
+        val latestSuccessSnapshot: SettingsSnapshot? = null,
+        val resetSucceeded: Boolean = false
     )
 
     private val lock = Any()
@@ -238,6 +239,7 @@ object SettingsPersistence {
     private var privacyActivationFailed: Boolean = false
     private var pendingReloadPages: Boolean = false
     private var pendingResetHeldMoment: Boolean = false
+    private var pendingResetSucceeded: Boolean = false
     private var pendingSuccessSnapshot: SettingsSnapshot? = null
     private var unshownFailure: RetainedFailure? = null
 
@@ -265,6 +267,39 @@ object SettingsPersistence {
             }
             if (clearPrivacyFailure) {
                 privacyActivationFailed = false
+            }
+        }
+    }
+
+    /**
+     * Restores a retained failure (and failed Privacy-ON protection) from Android's
+     * `savedInstanceState` after background process death, so Frame 1 stays covered until
+     * "Try again" succeeds or "Leave it off" is tapped.
+     */
+    fun restoreFailureAfterProcessDeath(
+        message: String?,
+        offersReset: Boolean,
+        privacyActivationFailed: Boolean
+    ) {
+        if (!privacyActivationFailed && message.isNullOrBlank()) return
+        synchronized(lock) {
+            if (privacyActivationFailed) {
+                this.privacyActivationFailed = true
+            }
+            if (unshownFailure == null && !message.isNullOrBlank()) {
+                latestSeq += 1L
+                unshownFailure = RetainedFailure(
+                    failureSeq = latestSeq,
+                    error = local.example.raavu.engine.EngineError(
+                        code = if (offersReset) "settings_problem_reset_required" else "settings_save_failed",
+                        message = message
+                    ),
+                    failureCount = 1,
+                    offersReset = offersReset,
+                    privacyActivationFailed = privacyActivationFailed
+                )
+            } else if (unshownFailure != null && privacyActivationFailed && !unshownFailure!!.privacyActivationFailed) {
+                unshownFailure = unshownFailure!!.copy(privacyActivationFailed = true)
             }
         }
     }
@@ -349,13 +384,12 @@ object SettingsPersistence {
                             }
                         }
                         if (isResetAction) {
+                            // A successful "Start with fresh settings" clears EVERY earlier failure
+                            // (including joined messages and failed Privacy-ON); any failure that
+                            // arrives after the reset is still recorded normally.
                             privacyActivationFailed = false
-                            val cur = unshownFailure
-                            if (cur != null && cur.offersReset && cur.failureCount == 1) {
-                                unshownFailure = null
-                            } else if (cur != null && cur.offersReset) {
-                                unshownFailure = cur.copy(offersReset = false)
-                            }
+                            unshownFailure = null
+                            pendingResetSucceeded = true
                         }
                     }
                     is EngineResult.Failure -> {
@@ -370,37 +404,52 @@ object SettingsPersistence {
                             message = plainMessage
                         )
                         val incomingOffersReset = isResetEligibleCode(incomingError.code)
-                        val existing = unshownFailure
-                        unshownFailure = if (existing == null) {
-                            RetainedFailure(
+                        // If Start fresh wrote fresh settings (privacy off) and only sync-state
+                        // update failed, drop pre-reset errors and show only the sync error.
+                        if (isResetAction && incomingError.code == "wake_sync_save_failed") {
+                            privacyActivationFailed = false
+                            unshownFailure = RetainedFailure(
                                 failureSeq = mySeq,
                                 error = incomingError,
                                 failureCount = 1,
-                                offersReset = incomingOffersReset,
-                                privacyActivationFailed = activatingPrivacy
+                                offersReset = false,
+                                privacyActivationFailed = false
                             )
                         } else {
-                            val combinedMessage = combineFailureMessages(existing, plainMessage)
-                            RetainedFailure(
-                                failureSeq = mySeq,
-                                error = local.example.raavu.engine.EngineError(
-                                    code = incomingError.code,
-                                    message = combinedMessage
-                                ),
-                                failureCount = existing.failureCount + 1,
-                                offersReset = existing.offersReset || incomingOffersReset,
-                                privacyActivationFailed = existing.privacyActivationFailed || activatingPrivacy
-                            )
+                            val existing = unshownFailure
+                            unshownFailure = if (existing == null) {
+                                RetainedFailure(
+                                    failureSeq = mySeq,
+                                    error = incomingError,
+                                    failureCount = 1,
+                                    offersReset = incomingOffersReset,
+                                    privacyActivationFailed = activatingPrivacy
+                                )
+                            } else {
+                                val combinedMessage = combineFailureMessages(existing, plainMessage)
+                                RetainedFailure(
+                                    failureSeq = mySeq,
+                                    error = local.example.raavu.engine.EngineError(
+                                        code = incomingError.code,
+                                        message = combinedMessage
+                                    ),
+                                    failureCount = existing.failureCount + 1,
+                                    offersReset = existing.offersReset || incomingOffersReset,
+                                    privacyActivationFailed = existing.privacyActivationFailed || activatingPrivacy
+                                )
+                            }
                         }
                     }
                 }
                 if (mySeq == latestSeq) {
                     val finalReload = pendingReloadPages
                     val finalResetHeld = pendingResetHeldMoment
+                    val finalResetSucceeded = pendingResetSucceeded
                     val finalFailure = unshownFailure
                     val finalSuccess = pendingSuccessSnapshot
                     pendingReloadPages = false
                     pendingResetHeldMoment = false
+                    pendingResetSucceeded = false
                     pendingSuccessSnapshot = null
                     Outcome(
                         seq = mySeq,
@@ -408,7 +457,8 @@ object SettingsPersistence {
                         reloadPages = finalReload,
                         resetHeldMoment = finalResetHeld,
                         retainedFailure = finalFailure,
-                        latestSuccessSnapshot = finalSuccess
+                        latestSuccessSnapshot = finalSuccess,
+                        resetSucceeded = finalResetSucceeded
                     )
                 } else {
                     null
@@ -453,6 +503,7 @@ object SettingsPersistence {
             privacyActivationFailed = false
             pendingReloadPages = false
             pendingResetHeldMoment = false
+            pendingResetSucceeded = false
             pendingSuccessSnapshot = null
             unshownFailure = null
         }

@@ -116,6 +116,18 @@ class AndroidStringsAuditTest {
         return literals
     }
 
+    internal fun findForbiddenKotlinLiterals(source: String): List<String> {
+        val matches = mutableListOf<String>()
+        for (literal in extractKotlinStringLiterals(source)) {
+            for (pattern in FORBIDDEN_TERMS) {
+                if (pattern.containsMatchIn(literal)) {
+                    matches.add("${pattern.pattern} in \"$literal\"")
+                }
+            }
+        }
+        return matches
+    }
+
     @Test
     fun mainSourceStringLiteralsContainNoAppleOrLeftOutTerms() {
         val root = mainSrcDir()
@@ -126,12 +138,8 @@ class AndroidStringsAuditTest {
             .forEach { file ->
                 val rel = file.relativeTo(root).path
                 if (file.extension == "kt") {
-                    for (literal in extractKotlinStringLiterals(file.readText())) {
-                        for (pattern in FORBIDDEN_TERMS) {
-                            if (pattern.containsMatchIn(literal)) {
-                                violations.add("$rel matched ${pattern.pattern} in \"$literal\"")
-                            }
-                        }
+                    for (hit in findForbiddenKotlinLiterals(file.readText())) {
+                        violations.add("$rel matched $hit")
                     }
                 } else {
                     val xml = file.readText()
@@ -167,5 +175,18 @@ class AndroidStringsAuditTest {
         assertTrue(literals.contains("raw line\nwith value"))
         assertTrue(literals.contains("done"))
         assertTrue("Comments must be excluded", literals.none { it.contains("iPhone") || it.contains("iOS") })
+        assertTrue("Clean sample should have zero forbidden hits", findForbiddenKotlinLiterals(sample).isEmpty())
+
+        // Point 1: A forbidden word appearing AFTER a `'"'` character literal (and inside a `"""`
+        // raw string after `'"'`) must STILL be found by the audit!
+        val badAfterCharQuote = """
+            val quote = '"'
+            val backslash = '\\'
+            val msg = "Open settings on your iPhone."
+            val raw = ${"\"\"\""}Sync with Apple Health${"\"\"\""}
+        """.trimIndent()
+        val hits = findForbiddenKotlinLiterals(badAfterCharQuote)
+        assertTrue("Expected forbidden 'iPhone' after '\"' to be caught: $hits", hits.any { it.contains("iPhone") })
+        assertTrue("Expected forbidden 'Apple Health' in raw string after '\"' to be caught: $hits", hits.any { it.contains("Apple Health") })
     }
 }

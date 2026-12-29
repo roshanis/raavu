@@ -308,9 +308,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Promise P2 (Frame 1): Synchronously check in-flight fail-closed Privacy writes plus
-        // `<filesDir>/raavu-settings.json` BEFORE setContent so FLAG_SECURE, recents protection,
-        // and PrivacyCover are active before the very first frame renders (Round 1 Points 1 & 2).
+        // Promise P2 (Frame 1): Restore any saved failed Privacy-ON state from savedInstanceState
+        // first so readings stay covered from Frame 1 even if Android killed the process in the
+        // background, then arm FLAG_SECURE and recents protection BEFORE setContent.
+        if (savedInstanceState != null) {
+            val savedErrMsg = savedInstanceState.getString(STATE_SETTINGS_SAVE_ERROR)
+            val savedOffersReset = savedInstanceState.getBoolean(STATE_SETTINGS_SAVE_ERROR_OFFERS_RESET, false)
+            val savedPrivacyFailed = savedInstanceState.getBoolean(STATE_SETTINGS_SAVE_ERROR_PRIVACY_FAILED, false)
+            if (savedPrivacyFailed || !savedErrMsg.isNullOrBlank()) {
+                SettingsPersistence.restoreFailureAfterProcessDeath(
+                    message = savedErrMsg,
+                    offersReset = savedOffersReset,
+                    privacyActivationFailed = savedPrivacyFailed
+                )
+            }
+        }
         val initialPrivacy = SettingsPersistence.effectiveInitialPrivacyMode(filesDir)
         privacyModeActive = initialPrivacy
         applyPrivacyWindowProtection(initialPrivacy)
@@ -2170,7 +2182,8 @@ class MainActivity : ComponentActivity() {
                     result = res,
                     fromInitialLaunch = false,
                     fromPersistence = true,
-                    retainedFailure = outcome.retainedFailure
+                    retainedFailure = outcome.retainedFailure,
+                    fromResetSuccess = outcome.resetSucceeded
                 )
             }
             is EngineResult.Failure -> {
@@ -2180,7 +2193,8 @@ class MainActivity : ComponentActivity() {
                         result = EngineResult.Success(prevSnap),
                         fromInitialLaunch = false,
                         fromPersistence = true,
-                        retainedFailure = outcome.retainedFailure
+                        retainedFailure = outcome.retainedFailure,
+                        fromResetSuccess = outcome.resetSucceeded
                     )
                 }
                 applySettingsResult(
@@ -2188,7 +2202,8 @@ class MainActivity : ComponentActivity() {
                     result = res,
                     fromInitialLaunch = false,
                     fromPersistence = true,
-                    retainedFailure = outcome.retainedFailure
+                    retainedFailure = outcome.retainedFailure,
+                    fromResetSuccess = outcome.resetSucceeded
                 )
             }
         }
@@ -2210,7 +2225,8 @@ class MainActivity : ComponentActivity() {
         fromInitialLaunch: Boolean,
         fromPersistence: Boolean = false,
         builtAtSyncRevision: Long? = null,
-        retainedFailure: SettingsPersistence.RetainedFailure? = null
+        retainedFailure: SettingsPersistence.RetainedFailure? = null,
+        fromResetSuccess: Boolean = false
     ): Boolean {
         if (fromPersistence) {
             synchronized(reloadLock) {
@@ -2227,11 +2243,7 @@ class MainActivity : ComponentActivity() {
                 val pendingFailure = retainedFailure ?: SettingsPersistence.peekUnshownFailure()
                 if (pendingFailure != null) {
                     applyRetainedFailure(pendingFailure)
-                } else if (fromPersistence && !settingsSaveErrorPrivacyFailed) {
-                    settingsSaveErrorState = null
-                    settingsSaveErrorOffersReset = false
-                    displayedSettingsFailureSeq = null
-                } else if (fromPersistence && snap.privacyMode) {
+                } else if (fromPersistence && (fromResetSuccess || !settingsSaveErrorPrivacyFailed || snap.privacyMode)) {
                     settingsSaveErrorState = null
                     settingsSaveErrorOffersReset = false
                     settingsSaveErrorPrivacyFailed = false
