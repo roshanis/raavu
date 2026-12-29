@@ -141,13 +141,24 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
 
     // MARK: - 2. AndroidFeatureTour omits every unimplemented 0.7.5 feature and tracks seen/unseen
 
-    func testAndroidFeatureTourMatchesOnlyShippedAndroid075Features() {
+    func testAndroidFeatureTourMatchesOnlyShippedAndroid075Features() throws {
         XCTAssertEqual(AndroidFeatureTour.pages.count, 4)
         XCTAssertGreaterThanOrEqual(AndroidFeatureTour.all.count, 9)
 
+        let forbiddenIds: Set<String> = [
+            "check-in", "dreams", "tags", "experiments", "ask", "starlings",
+            "widget", "reminders", "watch-workouts", "health", "files", "ring-help",
+        ]
+        for id in forbiddenIds {
+            XCTAssertFalse(AndroidFeatureTour.all.contains { $0.id == id }, "Tour must omit '\(id)'")
+            XCTAssertFalse(AndroidFeatureTour.unseen(seen: nil).contains { $0.id == id }, "News must omit '\(id)'")
+        }
+
         let forbiddenTerms = [
             "check-in", "Morning check-in", "Daily tags", "Experiments", "Ask Raavu",
-            "Widgets", "Home Screen", "Lock Screen", "Reminders", "Dream diary",
+            "Widgets", "Home Screen", "Lock Screen", "Reminders", "Dream diary", "dream",
+            "Starlings", "starling", "butterflies", "butterfly",
+            "Apple Watch", "watch workouts", "sparkle", "sparkles",
             "Apple Health", "App lock", "Face ID", "Touch ID", "doctor",
             "All your days", "Ring nearby", "Setup check",
             "iPhone", "iOS", "iCloud", "Files app", "Control Center"
@@ -155,7 +166,7 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         XCTAssertTrue(AndroidFeatureTour.all.contains { $0.id == "backups" })
         for page in AndroidFeatureTour.pages {
             for item in page.features {
-                let combined = [page.title, item.title, item.line, item.place].joined(separator: " ")
+                let combined = [page.title, item.title, item.line, item.place, item.symbol].joined(separator: " ")
                 for term in forbiddenTerms {
                     let pattern = "\\b" + NSRegularExpression.escapedPattern(for: term) + "\\b"
                     let matches = combined.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
@@ -165,6 +176,22 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
                     )
                 }
             }
+        }
+
+        // Also check the full serialized settings snapshot (tour + "New in Raavu" news for an upgrading user).
+        let snap = try XCTUnwrap(AndroidSettingsBuilder.buildSnapshot(
+            storageDir: tempDir.path,
+            appVersion: "0.7.5",
+            buildNumber: "1",
+            use24HourClock: false,
+            phoneUseImperial: false
+        ).data)
+        let snapJSON = String(decoding: try JSONEncoder().encode(snap), as: UTF8.self)
+        for term in ["starling", "butterfl", "Apple Watch", "watch workout", "Dream diary", "sparkle"] {
+            XCTAssertFalse(
+                snapJSON.localizedCaseInsensitiveContains(term),
+                "Settings snapshot (tour + news) must not contain '\(term)'"
+            )
         }
 
         // Unseen / noted tracking: an existing user upgrading from pre-4a (seen == nil) sees

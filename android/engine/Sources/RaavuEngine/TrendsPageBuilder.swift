@@ -294,7 +294,8 @@ public enum TrendsPageBuilder {
         useImperialUnits: Bool,
         localeID: String = "",
         isSampleData: Bool = false,
-        liveController: AndroidSyncController? = nil
+        liveController: AndroidSyncController? = nil,
+        afterHistoryRead: ((Int) -> Void)? = nil
     ) -> EngineEnvelope<TrendsPageSnapshot> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
@@ -380,28 +381,28 @@ public enum TrendsPageBuilder {
         var historyData: TrendsHistoryData?
         do {
             for attempt in 0..<3 {
-                if attempt > 0 {
-                    syncContext = readContext()
-                }
+                let attemptContext = (attempt == 0) ? syncContext : readContext()
                 if useLive, let liveController {
                     let read = try liveController.readTrendsHistorySync(
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince,
+                        batterySince: attemptContext.batterySince,
                         ownSleepNeed: appSettings.ownSleepNeedMinutes
                     )
+                    afterHistoryRead?(attempt)
                     let genAfter = liveController.currentDataGeneration()
+                    syncContext = attemptContext
                     historyData = read
-                    if genAfter == syncContext.dataGeneration {
+                    if genAfter == attemptContext.dataGeneration {
                         break
                     }
-                    syncContext = liveController.trendsSyncContext()
                 } else {
+                    syncContext = attemptContext
                     historyData = try readStandaloneHistory(
                         dbPath: trimmedDB,
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince,
+                        batterySince: attemptContext.batterySince,
                         ownSleepNeed: appSettings.ownSleepNeedMinutes
                     )
                     break
@@ -519,8 +520,13 @@ public enum TrendsPageBuilder {
                 )), nil)
             }
 
+            let indexData = PageData(
+                version: syncContext.dataGeneration,
+                stepsReadAt: historyData.inFlightStepsReadAt ?? syncContext.syncLog.stepsReadAt
+            )
             let (page, settledToRecord) = assemblePageLocked(
                 data: historyData,
+                indexData: indexData,
                 sync: syncContext,
                 rangeDays: clampedRange,
                 now: now,
@@ -729,6 +735,7 @@ public enum TrendsPageBuilder {
 
     private static func assemblePageLocked(
         data: TrendsHistoryData,
+        indexData: PageData,
         sync: SyncContext,
         rangeDays: Int,
         now: Date,
@@ -846,15 +853,12 @@ public enum TrendsPageBuilder {
             ), settledWeekToRecord)
         }
 
-        // Today in-progress status (`TrendsScreen.swift:179-184`, matching Today screen):
-        // use `syncLog.stepsReadAt` alone — never fall back to a general sync timestamp so a
-        // partial sync without steps never marks today's Activity or steps as finished.
-        let stepsAsOfDate: Date? = data.inFlightStepsReadAt ?? sync.syncLog.stepsReadAt
-        let stepsAsOfWall: WallMinute? = stepsAsOfDate.flatMap { WallMinute(instant: $0, timeZone: timeZone) }
+        // Today in-progress status from THIS Trends read's `PageData` (`TrendsScreen.swift:190`
+        // using `dash.indexData.stepsAsOf`), never from a newer sync or a general sync timestamp.
         let todayInProgress = DashboardWording.activityInProgress(
             day: todayISO,
             today: todayISO,
-            stepsReadAt: stepsAsOfWall?.iso
+            stepsReadAt: indexData.stepsAsOf(in: timeZone)
         )
         let activityInProgress = shown.last?.iso == todayISO && shown.last?.activity != nil && todayInProgress
         let stepsInProgress = shown.last?.iso == todayISO && todayInProgress

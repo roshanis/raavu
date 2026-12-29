@@ -1245,8 +1245,14 @@ final class TodayPageTests: XCTestCase {
     }
 
     func testActivityLineNamesTheMinutesOfRaisedHeartRate() throws {
-        // Made-up readings from 08:00, four of them high: 40 minutes when read every 10, none when read every 30.
-        for (gap, minutes) in [(10, "Heart rate raised for 40\u{00A0}m, high for 40\u{00A0}m of it. "), (30, nil)] {
+        // Made-up readings from 08:00 to 09:00, four of them high: 40 minutes when read every 10,
+        // none when read every 30. Today (`soFar: true`) names the time of the last reading
+        // ("by 09:00"); an earlier day (`soFar: false`) omits it.
+        for (gap, todayMinutes, earlierMinutes) in [
+            (10, "Heart rate raised for 40\u{00A0}m by 09:00, high for 40\u{00A0}m of it. ",
+             "Heart rate raised for 40\u{00A0}m, high for 40\u{00A0}m of it. "),
+            (30, nil, nil),
+        ] {
             let dbPath = tempDir.appendingPathComponent("raised-\(gap).db").path
             let history = try RingHistory(path: dbPath)
             let start = try XCTUnwrap(RingDay(iso: "2026-11-16")?.midnight.adding(minutes: 480))
@@ -1258,17 +1264,130 @@ final class TodayPageTests: XCTestCase {
                     SeriesPoint(ts: try XCTUnwrap(start.adding(minutes: $0 * gap)), value: $1)
                 })
             }
-            let now = try unixSeconds(year: 2026, month: 11, day: 16, hour: 12, minute: 0, timeZoneID: "America/Chicago")
-            let page = try XCTUnwrap(TodayPageBuilder.build(
+            let todayNow = try unixSeconds(year: 2026, month: 11, day: 16, hour: 12, minute: 0, timeZoneID: "America/Chicago")
+            let todayPage = try XCTUnwrap(TodayPageBuilder.build(
                 storageDir: tempDir.path, dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago",
-                nowUnixSeconds: now, momentNowUnixSeconds: now,
+                nowUnixSeconds: todayNow, momentNowUnixSeconds: todayNow,
                 use24HourClock: true, useImperialUnits: false, alwaysOpen: false
             ).data)
-            // No night, so no Readiness and no step target: the line says so after the minutes.
-            let line = try XCTUnwrap(page.activity?.targetLine)
-            XCTAssertTrue(line.hasPrefix((minutes ?? "") + DailyTargetWording.noTargetLine), line)
-            XCTAssertEqual(line.contains("Heart rate raised"), minutes != nil, line)
+            // Today: names the last reading's time ("by 09:00") via `DailyTargetWording.line(..., soFar: true)`.
+            let todayLine = try XCTUnwrap(todayPage.activity?.targetLine)
+            XCTAssertTrue(todayLine.hasPrefix((todayMinutes ?? "") + DailyTargetWording.noTargetLine), todayLine)
+            XCTAssertEqual(todayLine.contains("Heart rate raised"), todayMinutes != nil, todayLine)
+            XCTAssertEqual(todayLine.contains("by 09:00"), todayMinutes != nil, todayLine)
+
+            // Earlier day (looking back at 2026-11-16 on 2026-11-17): omits "by 09:00" (`soFar: false`).
+            let nextDayNow = try unixSeconds(year: 2026, month: 11, day: 17, hour: 12, minute: 0, timeZoneID: "America/Chicago")
+            let earlierPage = try XCTUnwrap(TodayPageBuilder.build(
+                storageDir: tempDir.path, dbPath: dbPath, dayISO: "2026-11-16", timeZoneID: "America/Chicago",
+                nowUnixSeconds: nextDayNow, momentNowUnixSeconds: nextDayNow,
+                use24HourClock: true, useImperialUnits: false, alwaysOpen: false
+            ).data)
+            let earlierLine = try XCTUnwrap(earlierPage.activity?.targetLine)
+            XCTAssertTrue(earlierLine.hasPrefix((earlierMinutes ?? "") + DailyTargetWording.noTargetLine), earlierLine)
+            XCTAssertEqual(earlierLine.contains("Heart rate raised"), earlierMinutes != nil, earlierLine)
+            XCTAssertFalse(earlierLine.contains("by 09:00"), "Earlier day must not name 'by 09:00': \(earlierLine)")
         }
+    }
+
+    func testActivityStaysInProgressFromPageReadWhenNewerPost21SyncFinishesMidRead() throws {
+        // Activity stays "In progress" by the read that the page came from (`PageData.stepsAsOf`),
+        // NOT by a newer 21:05 sync that lands after the page's DB read began.
+        let subDir = tempDir.appendingPathComponent("pagedata-today", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let dbPath = subDir.appendingPathComponent("sample-pagedata-today.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
+
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let read1800 = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 16, hour: 18, minute: 0, timeZoneID: "America/Chicago"
+        )))
+        let read2105 = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 16, hour: 21, minute: 5, timeZoneID: "America/Chicago"
+        )))
+        let now2110 = try unixSeconds(year: 2026, month: 11, day: 16, hour: 21, minute: 10, timeZoneID: "America/Chicago")
+
+        // Verify PageData.stepsAsOf(in:) matches PageData.stepsAsOf for current zone and explicit zone.
+        XCTAssertEqual(PageData(version: 1, stepsReadAt: read1800).stepsAsOf(in: tz), "2026-11-16T18:00")
+        XCTAssertEqual(PageData(version: 2, stepsReadAt: read2105).stepsAsOf(in: tz), "2026-11-16T21:05")
+        XCTAssertEqual(
+            PageData(version: 1, stepsReadAt: read1800).stepsAsOf(in: .current),
+            PageData(version: 1, stepsReadAt: read1800).stepsAsOf
+        )
+
+        let controller = try AndroidSyncController(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            timeZone: tz,
+            radio: DummyIdleRadio(),
+            now: { read1800 }
+        )
+        try controller.stateStore.update { s in
+            s.phoneHasData = true
+            s.syncLog = PhoneSyncLog(
+                lastGoodSync: read1800,
+                lastFullSync: read1800,
+                stepsReadAt: read1800,
+                yesterdaysStepsReadAt: read1800
+            )
+        }
+
+        // Simulate a newer 21:05 sync finishing right after the DB read returns on every retry:
+        // attempt 0 reads 18:00 (then sync bumps to 18:01), attempt 1 reads 18:01 (then bumps to 18:02),
+        // attempt 2 reads 18:02 (then the post-21:00 sync at 21:05 commits!). The page built from
+        // attempt 2's 18:02 read MUST stay "In progress" and "As of 18:02", never jumping to 21:05!
+        let read1801 = read1800.addingTimeInterval(60)
+        let read1802 = read1800.addingTimeInterval(120)
+        let pageFromOldRead = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            dayISO: "2026-11-16",
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: now2110,
+            momentNowUnixSeconds: now2110,
+            use24HourClock: true,
+            useImperialUnits: false,
+            alwaysOpen: true,
+            liveController: controller,
+            afterHistoryRead: { attempt in
+                let nextRead: Date = (attempt == 0) ? read1801 : (attempt == 1 ? read1802 : read2105)
+                _ = try? controller.stateStore.update { s in
+                    s.syncLog.stepsReadAt = nextRead
+                }
+                controller.bumpDataGenerationForTests()
+            }
+        ).data)
+
+        let heroActivity = try XCTUnwrap(pageFromOldRead.hero?.scores.first(where: { $0.title == "Activity" }))
+        XCTAssertTrue(heroActivity.inProgress, "Old page read must keep Activity hero in progress even after a 21:05 sync lands")
+        XCTAssertEqual(heroActivity.band, "In progress")
+        let oldActivityCard = try XCTUnwrap(pageFromOldRead.scoreCards["Activity"])
+        XCTAssertTrue(oldActivityCard.inProgress)
+        XCTAssertEqual(oldActivityCard.label, "In progress")
+        XCTAssertEqual(pageFromOldRead.yourDay?.activityInProgress, true)
+        XCTAssertEqual(pageFromOldRead.activity?.asOfLine, "As of 18:02")
+
+        // Once a fresh page read starts AFTER the 21:05 sync, Activity becomes final ("As of 21:05").
+        let pageFromNewRead = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            dayISO: "2026-11-16",
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: now2110,
+            momentNowUnixSeconds: now2110,
+            use24HourClock: true,
+            useImperialUnits: false,
+            alwaysOpen: true,
+            liveController: controller
+        ).data)
+        let finalHeroActivity = try XCTUnwrap(pageFromNewRead.hero?.scores.first(where: { $0.title == "Activity" }))
+        XCTAssertFalse(finalHeroActivity.inProgress)
+        XCTAssertNotEqual(finalHeroActivity.band, "In progress")
+        let finalActivityCard = try XCTUnwrap(pageFromNewRead.scoreCards["Activity"])
+        XCTAssertFalse(finalActivityCard.inProgress)
+        XCTAssertNotEqual(finalActivityCard.label, "In progress")
+        XCTAssertEqual(pageFromNewRead.yourDay?.activityInProgress, false)
+        XCTAssertEqual(pageFromNewRead.activity?.asOfLine, "As of 21:05")
     }
 
     func test12HourClockAndImperialUnitsFormatThroughSwiftOnly() throws {

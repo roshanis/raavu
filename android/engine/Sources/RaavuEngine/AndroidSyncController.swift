@@ -18,7 +18,7 @@ import RingTime
 ///   `AutoSyncPolicy`/`SmartWakeSync` scope + `rereadNight` + `SettingsKnown` logging profile rules,
 ///   progress via `SyncStageKind.progressLabel`, early today display via `showStoredSoFar`, and `finish`)
 /// - `problem(for:)` mapping `SyncResult` to `RingDiaryCore.SyncProblem` and `RingWording` text
-/// - `loggingWords(_:)` formatting confirmed ring settings
+/// - `SyncResult.settingsInWords` / `settingsUnconfirmed` formatting confirmed and unconfirmed ring settings
 public final class AndroidSyncController: @unchecked Sendable {
     public let stateStore: AndroidStateStore
     public let dbPath: String
@@ -885,6 +885,10 @@ public final class AndroidSyncController: @unchecked Sendable {
         lock.withLock { dataGeneration }
     }
 
+    internal func bumpDataGenerationForTests() {
+        lock.withLock { dataGeneration += 1 }
+    }
+
     /// Effective wake-up time used by sync: always read live from `raavu-settings.json` (outside
     /// `lock`, Round 3 Point 4 & Note B), falling back to `stateStore.state.wakeMinute`.
     public var effectiveWakeMinute: Int {
@@ -1680,55 +1684,20 @@ public final class AndroidSyncController: @unchecked Sendable {
                         )
                     }
                     if !result.settings.isEmpty {
-                        let prefsChangedDuringSync = (s.loggingPrefs != requestedLoggingPrefs)
-                        let summaryForResult: () -> String = {
-                            if let writeProfile {
-                                return Self.loggingWords(
-                                    for: writeProfile,
-                                    reported: result.settings,
-                                    drift: result.settingsDrift
-                                )
-                            }
-                            return Self.loggingWords(result.settings)
+                        let loggingSent = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
+                        let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
+                        var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
+                        known.take(result.settings, for: loggingSent, wanted: desired)
+                        let isOn = known.confirmed == true
+                        // Cut short, a read says nothing new about the settings it didn't get to:
+                        // their words stay as well. `SyncResult.settingsInWords` reports any kind in
+                        // `result.settingsUnconfirmed` as "<Name> not confirmed" instead of its old
+                        // pre-write value (mirrors `RingSyncModel.swift:1174-1185`).
+                        if !isOn || loggingSent.unconfirmed(by: result.settings).isEmpty {
+                            s.loggingSummary = result.settingsInWords
                         }
-                        if prefsChangedDuringSync {
-                            // Round 3 Blocker 1: This sync started with `requestedLoggingPrefs`, not
-                            // the newer `s.loggingPrefs`, so it cannot confirm `s.loggingPrefs` (e.g.
-                            // when a lost write read-back falls back to the pre-write value in
-                            // SyncEngine and happens to equal a setting toggled back mid-sync). Keep
-                            // `loggingIsOn = false` so Apply stays offered and the next whole sync
-                            // sends `s.loggingPrefs`.
-                            // Round 4: When this sync was given a `writeProfile`, always build the
-                            // summary per setting of `writeProfile` (confirmed values + "<Setting> not
-                            // confirmed" for drift/missing) instead of keeping an outdated summary.
-                            if writeProfile != nil {
-                                s.loggingSummary = summaryForResult()
-                            } else {
-                                // Leftover #12: On a read-only sync with a simultaneous phone edit,
-                                // still update `s.loggingSummary` when the ring's reply contradicts
-                                // `requestedLoggingPrefs` or confirms all settings, while keeping a
-                                // prior confirmed line only if the read was cut short with no contrary
-                                // evidence.
-                                let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
-                                var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
-                                known.take(result.settings, for: requestedProfile)
-                                if known.confirmed != true || requestedProfile.unconfirmed(by: result.settings).isEmpty {
-                                    s.loggingSummary = Self.loggingWords(result.settings)
-                                }
-                            }
-                            s.loggingIsOn = false
-                            s.loggingUnread = false
-                        } else {
-                            let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
-                            var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
-                            known.take(result.settings, for: desired)
-                            let isOn = known.confirmed == true
-                            if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
-                                s.loggingSummary = summaryForResult()
-                            }
-                            s.loggingIsOn = isOn
-                            s.loggingUnread = known.unread
-                        }
+                        s.loggingIsOn = isOn
+                        s.loggingUnread = known.unread
                     }
                     if hasDataNow {
                         s.phoneHasData = true
@@ -1756,7 +1725,7 @@ public final class AndroidSyncController: @unchecked Sendable {
                 let hasNewerPendingEdit = stateStore.state.loggingPrefs != requestedLoggingPrefs
                 if result.settings.isEmpty {
                     message = RingWording.settingsNotRead(after: problem)
-                } else if requestedProfile.unconfirmed(by: result.settings).isEmpty {
+                } else if requestedProfile.unconfirmed(by: result.settings).isEmpty && result.settingsUnconfirmed.isEmpty {
                     message = hasNewerPendingEdit
                         ? AndroidWording.loggingAppliedWithPendingChangesMessage(for: requestedLoggingPrefs)
                         : AndroidWording.loggingAppliedMessage(for: requestedLoggingPrefs)
@@ -2058,55 +2027,6 @@ public final class AndroidSyncController: @unchecked Sendable {
             case .v2(.temperature): return .temperature
             case .liveStart, .liveStop: return .updating
             }
-        }
-    }
-
-    public static func loggingWords(_ settings: [RingSetting]) -> String {
-        settings.map(Self.loggingWord(for:)).joined(separator: " · ")
-    }
-
-    /// Formats the "Overnight logging" summary for a sync that was given `writeProfile`: each
-    /// setting of `writeProfile` confirmed by `reported` (and absent from `drift`) shows its
-    /// confirmed wording; any setting in `drift`, missing from `reported`, or unconfirmed shows
-    /// "<Feature> not confirmed" so neither a refusal nor a lost read-back hides confirmed edits
-    /// or surfaces stale pre-write values.
-    public static func loggingWords(
-        for writeProfile: SettingsProfile,
-        reported: [RingSetting],
-        drift: [RingSetting]
-    ) -> String {
-        let driftKinds = Set(drift.map(\.kind))
-        var reportedByKind: [SettingKind: RingSetting] = [:]
-        for setting in reported {
-            reportedByKind[setting.kind] = setting
-        }
-        return writeProfile.settings.map { wanted in
-            if !driftKinds.contains(wanted.kind),
-               let actual = reportedByKind[wanted.kind],
-               actual == wanted {
-                return loggingWord(for: actual)
-            }
-            return notConfirmedWord(for: wanted.kind)
-        }.joined(separator: " · ")
-    }
-
-    private static func loggingWord(for setting: RingSetting) -> String {
-        switch setting {
-        case .heartRate(let on, let minutes): return on ? "Heart rate every \(minutes) min" : "Heart rate off"
-        case .spo2(let on): return "SpO2 " + (on ? "on" : "off")
-        case .stress(let on): return "Stress " + (on ? "on" : "off")
-        case .hrv(let on): return "HRV " + (on ? "on" : "off")
-        case .temperature(let on): return "Temperature " + (on ? "on" : "off")
-        }
-    }
-
-    private static func notConfirmedWord(for kind: SettingKind) -> String {
-        switch kind {
-        case .heartRate: return "Heart rate not confirmed"
-        case .spo2: return "SpO2 not confirmed"
-        case .stress: return "Stress not confirmed"
-        case .hrv: return "HRV not confirmed"
-        case .temperature: return "Temperature not confirmed"
         }
     }
 

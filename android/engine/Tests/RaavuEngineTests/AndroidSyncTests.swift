@@ -2742,6 +2742,7 @@ final class AndroidSyncTests: XCTestCase {
         isTargetWrite: @escaping @Sendable ([UInt8]) -> Bool,
         isTargetRead: @escaping @Sendable ([UInt8]) -> Bool,
         isRestoringWrite: @escaping @Sendable ([UInt8]) -> Bool,
+        expectedUnconfirmedSubstring: String,
         expectedSummarySubstring: String
     ) async throws {
         let subDir = tempDir.appendingPathComponent("blocker1-\(name)", isDirectory: true)
@@ -2838,6 +2839,10 @@ final class AndroidSyncTests: XCTestCase {
             afterApply.message,
             "The ring didn't confirm every setting. Keep the ring close to the phone and try again."
         )
+        XCTAssertTrue(
+            afterApply.loggingSummary?.contains(expectedUnconfirmedSubstring) == true,
+            "Lost read-back must show '\(expectedUnconfirmedSubstring)' via SyncResult.settingsInWords (\(name)), got: \(String(describing: afterApply.loggingSummary))"
+        )
 
         // 3. Restore all ring replies and run an ordinary whole sync: because loggingIsOn stayed
         //    false, this sync MUST send the profile and write the reverted setting back to the ring!
@@ -2876,6 +2881,7 @@ final class AndroidSyncTests: XCTestCase {
             isTargetWrite: { $0.count == 16 && $0[0] == 0x2C && $0[1] == 0x02 && $0[2] == 0x00 },
             isTargetRead: { $0.count == 16 && $0[0] == 0x2C && $0[1] == 0x01 },
             isRestoringWrite: { $0.count == 16 && $0[0] == 0x2C && $0[1] == 0x02 && $0[2] == 0x01 },
+            expectedUnconfirmedSubstring: "SpO2 not confirmed",
             expectedSummarySubstring: "SpO2 on"
         )
     }
@@ -2892,6 +2898,7 @@ final class AndroidSyncTests: XCTestCase {
             isTargetWrite: { $0.count == 16 && $0[0] == 0x16 && $0[1] == 0x02 && $0[2] == 0x01 && $0[3] == 5 },
             isTargetRead: { $0.count == 16 && $0[0] == 0x16 && $0[1] == 0x01 },
             isRestoringWrite: { $0.count == 16 && $0[0] == 0x16 && $0[1] == 0x02 && $0[2] == 0x01 && $0[3] == 30 },
+            expectedUnconfirmedSubstring: "Heart rate not confirmed",
             expectedSummarySubstring: "Heart rate every 30 min"
         )
     }
@@ -2911,6 +2918,7 @@ final class AndroidSyncTests: XCTestCase {
         name: String,
         fault: StressFaultMode,
         editIntervalTo15MidSync: Bool,
+        expectedMixedSummary: String,
         expectedNextSyncWritesHR15: Bool,
         expectedNextSyncWritesStressOff: Bool,
         expectedFinalSummary: String
@@ -3052,8 +3060,6 @@ final class AndroidSyncTests: XCTestCase {
             XCTAssertTrue(interceptLock.withLock { editedMidSync }, "Expected mid-sync edit to 15 min (\(name))")
         }
 
-        let expectedMixedSummary =
-            "Heart rate every 5 min · SpO2 off · Stress not confirmed · HRV on · Temperature on"
         let afterApply = controller.statusSnapshot()
         XCTAssertFalse(afterApply.isSyncing)
         XCTAssertEqual(afterApply.loggingSummary, expectedMixedSummary, "Unexpected summary right after Apply (\(name))")
@@ -3125,10 +3131,13 @@ final class AndroidSyncTests: XCTestCase {
     }
 
     func testApplyMixedRefusalWithMidSyncEditShowsConfirmedAndNotConfirmedAndPersistsAcrossReopen() async throws {
+        // When the ring explicitly reads back Stress on after refusing Stress off, `SyncResult.settingsInWords`
+        // reports the observed value ("Stress on") while `loggingIsOn` stays false so Apply remains offered.
         try await verifyMixedApplyOvernightLoggingSummary(
             name: "refusal-mid-edit",
             fault: .refuseStressWrite,
             editIntervalTo15MidSync: true,
+            expectedMixedSummary: "Heart rate every 5 min · SpO2 off · Stress on · HRV on · Temperature on",
             expectedNextSyncWritesHR15: true,
             expectedNextSyncWritesStressOff: true,
             expectedFinalSummary: "Heart rate every 15 min · SpO2 off · Stress off · HRV on · Temperature on"
@@ -3136,10 +3145,13 @@ final class AndroidSyncTests: XCTestCase {
     }
 
     func testApplyLostStressReadBackWithMidSyncEditShowsNotConfirmedAndNextSyncWritesOnlyHR15() async throws {
+        // Lost read-back after Stress write populates `SyncResult.settingsUnconfirmed`, so
+        // `SyncResult.settingsInWords` shows "Stress not confirmed".
         try await verifyMixedApplyOvernightLoggingSummary(
             name: "lost-readback-mid-edit",
             fault: .dropStressReadBack,
             editIntervalTo15MidSync: true,
+            expectedMixedSummary: "Heart rate every 5 min · SpO2 off · Stress not confirmed · HRV on · Temperature on",
             expectedNextSyncWritesHR15: true,
             expectedNextSyncWritesStressOff: false,
             expectedFinalSummary: "Heart rate every 15 min · SpO2 off · Stress off · HRV on · Temperature on"
@@ -3147,10 +3159,13 @@ final class AndroidSyncTests: XCTestCase {
     }
 
     func testApplyMissingInitialStressReadWithMidSyncEditShowsNotConfirmedAndNextSyncWritesHR15AndStressOff() async throws {
+        // When the initial Stress read fails, Stress is neither reported nor written, so
+        // `SyncResult.settingsInWords` lists the four settings actually read while `loggingIsOn` stays false.
         try await verifyMixedApplyOvernightLoggingSummary(
             name: "missing-initial-read-mid-edit",
             fault: .dropInitialStressRead,
             editIntervalTo15MidSync: true,
+            expectedMixedSummary: "Heart rate every 5 min · SpO2 off · HRV on · Temperature on",
             expectedNextSyncWritesHR15: true,
             expectedNextSyncWritesStressOff: true,
             expectedFinalSummary: "Heart rate every 15 min · SpO2 off · Stress off · HRV on · Temperature on"
@@ -3162,9 +3177,107 @@ final class AndroidSyncTests: XCTestCase {
             name: "lost-readback-no-edit",
             fault: .dropStressReadBack,
             editIntervalTo15MidSync: false,
+            expectedMixedSummary: "Heart rate every 5 min · SpO2 off · Stress not confirmed · HRV on · Temperature on",
             expectedNextSyncWritesHR15: false,
             expectedNextSyncWritesStressOff: false,
             expectedFinalSummary: "Heart rate every 5 min · SpO2 off · Stress off · HRV on · Temperature on"
+        )
+    }
+
+    func testMidSyncChoiceDuringConfirmedReadOnlySyncIsNotMarkedConfirmed() async throws {
+        // `SettingsKnown.take(result.settings, for: loggingSent, wanted: desired)`: when the user
+        // picks HR 15 min during an ordinary read-only sync whose started profile (HR 30 min) is
+        // fully confirmed by the ring, the newer 15 min choice MUST NOT be shown as confirmed.
+        let subDir = tempDir.appendingPathComponent("mid-sync-readonly-wanted", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let dbPath = subDir.appendingPathComponent("ring.db").path
+        let day = try XCTUnwrap(RingDay(iso: "2026-11-16"))
+        let address = try XCTUnwrap(RingAddress(bytes: [0x02, 0xFF, 0x00, 0xFF, 0x00, 0xFF]))
+        let peripheralID = UUID()
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let fixedInstant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-16T14:30:00Z"))
+
+        let fake = FakeRing(today: day)
+        let radio = MockAndroidRadio(phoneBindingTag: "phone-wanted")
+        wireFakeRing(fake, radio: radio, peripheralID: peripheralID, address: address)
+
+        let fastTimeouts = SyncTimeouts(
+            connect: .seconds(2),
+            discovery: .seconds(2),
+            firstReply: .milliseconds(250),
+            stall: .milliseconds(200),
+            request: .milliseconds(250),
+            bigDataRequest: .seconds(2),
+            optionalReply: .milliseconds(50),
+            endMarkerGrace: .milliseconds(50),
+            bigDataFrameGap: .milliseconds(50),
+            settle: .milliseconds(20)
+        )
+        let controller = try AndroidSyncController(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            timeZone: zone,
+            radio: radio,
+            timeouts: fastTimeouts,
+            searchDuration: .milliseconds(80),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(40),
+            now: { fixedInstant }
+        )
+        radio.controller = controller
+
+        // 1. Baseline sync confirms 30 min.
+        _ = controller.startSearch(timeZone: zone)
+        await controller.waitForIdle()
+        _ = controller.chooseRing(peripheralID: peripheralID, confirmed: false, timeZone: zone)
+        await controller.waitForIdle()
+        XCTAssertEqual(controller.statusSnapshot().loggingIsOn, true)
+
+        // 2. Start a read-only sync (30 min confirmed -> writeProfile == nil). While settings are
+        //    being read, change HR interval to 15 min. The ring confirms all 5 settings at 30 min.
+        let baseWrite = try XCTUnwrap(radio.onWrite)
+        let editLock = NSLock()
+        var editedMidSync = false
+        radio.onWrite = { [weak controller] call, r in
+            let isHRRead = call.bytes.count == 16 && call.bytes[0] == 0x16 && call.bytes[1] == 0x01
+            if isHRRead {
+                let shouldEdit = editLock.withLock { () -> Bool in
+                    if editedMidSync { return false }
+                    editedMidSync = true
+                    return true
+                }
+                if shouldEdit {
+                    _ = controller?.setLoggingPreferences(hrIntervalMinutes: 15, spo2Enabled: nil, stressEnabled: nil)
+                }
+            }
+            return baseWrite(call, r)
+        }
+
+        _ = controller.startSync(timeZone: zone)
+        await controller.waitForIdle()
+        XCTAssertTrue(editLock.withLock { editedMidSync })
+
+        let afterReadOnly = controller.statusSnapshot()
+        XCTAssertEqual(afterReadOnly.loggingPrefs.hrIntervalMinutes, 15)
+        XCTAssertEqual(
+            afterReadOnly.loggingIsOn,
+            false,
+            "Choice made during a read-only sync must NOT be marked confirmed (`SettingsKnown.take` with `wanted`)"
+        )
+        XCTAssertEqual(
+            afterReadOnly.loggingSummary,
+            "Heart rate every 30 min · SpO2 on · Stress on · HRV on · Temperature on"
+        )
+
+        // 3. Next whole sync writes HR 15 min and confirms it.
+        radio.onWrite = baseWrite
+        _ = controller.startSync(timeZone: zone)
+        await controller.waitForIdle()
+        let afterNext = controller.statusSnapshot()
+        XCTAssertEqual(afterNext.loggingIsOn, true)
+        XCTAssertEqual(
+            afterNext.loggingSummary,
+            "Heart rate every 15 min · SpO2 on · Stress on · HRV on · Temperature on"
         )
     }
 

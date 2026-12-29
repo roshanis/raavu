@@ -328,6 +328,8 @@ class SetupAndSettingsEmulatorTest {
 
             // Left-out features must not appear on the tour.
             assertTrue(composeRule.onAllNodesWithText("Dream diary", substring = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("Starlings", substring = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("Apple Watch", substring = true).fetchSemanticsNodes().isEmpty())
             assertTrue(composeRule.onAllNodesWithText("Ask Raavu", substring = true).fetchSemanticsNodes().isEmpty())
             assertTrue(composeRule.onAllNodesWithText("Health Connect", substring = true).fetchSemanticsNodes().isEmpty())
 

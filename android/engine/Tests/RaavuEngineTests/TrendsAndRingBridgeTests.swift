@@ -1436,6 +1436,80 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         XCTAssertTrue(fallbackBatt.lastSyncedText.contains("14:05"), "Fallback still carries fresh Synced timestamp")
         #endif
     }
+
+    func testTrendsActivityStaysInProgressFromIndexReadWhenNewerPost21SyncFinishesMidRead() throws {
+        #if DEBUG
+        // Trends must judge today's Activity and Steps from THIS read's `PageData.stepsAsOf`,
+        // never from a newer 21:05 sync that lands after the DB read finishes.
+        let subDir = tempDir.appendingPathComponent("pagedata-trends", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let dbPath = subDir.appendingPathComponent("sample-pagedata-trends.db").path
+        XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-16").ok)
+
+        let tz = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let read1800 = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 16, hour: 18, minute: 0, timeZoneID: "America/Chicago"
+        )))
+        let read1801 = read1800.addingTimeInterval(60)
+        let read1802 = read1800.addingTimeInterval(120)
+        let read2105 = Date(timeIntervalSince1970: Double(try unixSeconds(
+            year: 2026, month: 11, day: 16, hour: 21, minute: 5, timeZoneID: "America/Chicago"
+        )))
+        let now2110 = try unixSeconds(year: 2026, month: 11, day: 16, hour: 21, minute: 10, timeZoneID: "America/Chicago")
+
+        let controller = try AndroidSyncController(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            timeZone: tz,
+            radio: DummyIdleRadio(),
+            now: { read1800 }
+        )
+        try controller.stateStore.update { s in
+            s.phoneHasData = true
+            s.syncLog = PhoneSyncLog(
+                lastGoodSync: read1800,
+                lastFullSync: read1800,
+                stepsReadAt: read1800,
+                yesterdaysStepsReadAt: read1800
+            )
+        }
+
+        let fromOldRead = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            rangeDays: 7,
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: now2110,
+            use24HourClock: true,
+            useImperialUnits: false,
+            liveController: controller,
+            afterHistoryRead: { attempt in
+                let nextRead: Date = (attempt == 0) ? read1801 : (attempt == 1 ? read1802 : read2105)
+                _ = try? controller.stateStore.update { s in
+                    s.syncLog.stepsReadAt = nextRead
+                }
+                controller.bumpDataGenerationForTests()
+            }
+        ).data)
+        XCTAssertEqual(fromOldRead.scores?.rows[2].inProgress, true,
+                       "Old Trends read must keep Activity in progress when a 21:05 sync lands mid-read")
+        XCTAssertEqual(fromOldRead.steps?.bars.last?.faded, true,
+                       "Old Trends read must keep today's Steps bar faded when a 21:05 sync lands mid-read")
+
+        let fromNewRead = try XCTUnwrap(TrendsPageBuilder.build(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            rangeDays: 7,
+            timeZoneID: "America/Chicago",
+            nowUnixSeconds: now2110,
+            use24HourClock: true,
+            useImperialUnits: false,
+            liveController: controller
+        ).data)
+        XCTAssertEqual(fromNewRead.scores?.rows[2].inProgress, false)
+        XCTAssertEqual(fromNewRead.steps?.bars.last?.faded, false)
+        #endif
+    }
 }
 
 /// Test radio backed by a real `FakeRing` that briefly delays the first write of the first sync

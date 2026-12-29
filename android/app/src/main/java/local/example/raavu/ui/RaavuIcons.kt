@@ -268,18 +268,6 @@ fun RaavuSymbol(
                 drawCircle(tint, radius = w * 0.12f, center = Offset(cx, cy))
             }
 
-            "sparkles" -> {
-                val p = Path().apply {
-                    moveTo(cx, h * 0.12f)
-                    quadraticTo(cx, cy, w * 0.88f, cy)
-                    quadraticTo(cx, cy, cx, h * 0.88f)
-                    quadraticTo(cx, cy, w * 0.12f, cy)
-                    quadraticTo(cx, cy, cx, h * 0.12f)
-                    close()
-                }
-                drawPath(p, tint)
-            }
-
             "figure.walk" -> {
                 drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.54f, h * 0.20f))
                 val p = Path().apply {

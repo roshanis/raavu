@@ -118,7 +118,8 @@ public enum TodayPageBuilder {
         localeID: String = "",
         isSampleData: Bool = false,
         installedBuild: String = "",
-        liveController: AndroidSyncController? = nil
+        liveController: AndroidSyncController? = nil,
+        afterHistoryRead: ((Int) -> Void)? = nil
     ) -> EngineEnvelope<TodayPageSnapshot> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
@@ -228,34 +229,36 @@ public enum TodayPageBuilder {
             ))
         }
 
-        // Read database history (through live WAL actor when synced DB matches, else standalone).
+        // Read database history paired with the `SyncContext` (and `PageData`) captured BEFORE the
+        // read started. If `dataGeneration` advances mid-read, retry from a fresh pre-read context
+        // (up to 3 attempts), and never overwrite `syncContext` after a read without re-reading the
+        // rows: a newer sync's `stepsReadAt` must never judge an older page read (`PageData.stepsAsOf`).
         do {
             for attempt in 0..<3 {
-                if attempt > 0 {
-                    syncContext = readContext()
-                }
+                let attemptContext = (attempt == 0) ? syncContext : readContext()
                 if useLive, let liveController {
                     let read = try liveController.readTodayHistorySync(
                         requestedDay: requestedDay,
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince,
+                        batterySince: attemptContext.batterySince,
                         ownSleepNeed: effectiveOwnSleepNeed
                     )
+                    afterHistoryRead?(attempt)
                     let genAfter = liveController.currentDataGeneration()
+                    syncContext = attemptContext
                     historyData = read
-                    if genAfter == syncContext.dataGeneration {
+                    if genAfter == attemptContext.dataGeneration {
                         break
                     }
-                    // Generation changed during read; refresh syncContext so read time matches rows.
-                    syncContext = liveController.todaySyncContext()
                 } else {
+                    syncContext = attemptContext
                     historyData = try readStandaloneHistory(
                         dbPath: trimmedDB,
                         requestedDay: requestedDay,
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince,
+                        batterySince: attemptContext.batterySince,
                         ownSleepNeed: effectiveOwnSleepNeed
                     )
                     break
@@ -402,12 +405,18 @@ public enum TodayPageBuilder {
             installedBuild: installedBuild
         )
 
+        let pageData = PageData(
+            version: syncContext.dataGeneration,
+            stepsReadAt: historyData.inFlightStepsReadAt ?? syncContext.syncLog.stepsReadAt
+        )
+
         return .success(formatLock.withLock {
             let previousStyle = ClockText.style
             ClockText.style = use24HourClock ? .hours24 : .hours12
             defer { ClockText.style = previousStyle }
             return assemblePage(
                 data: historyData,
+                pageData: pageData,
                 sync: syncContext,
                 settings: appSettings,
                 now: now,
@@ -665,6 +674,7 @@ public enum TodayPageBuilder {
 
     private static func assemblePage(
         data: TodayHistoryData,
+        pageData: PageData,
         sync: SyncContext,
         settings: AndroidAppSettings,
         now: Date,
@@ -751,9 +761,9 @@ public enum TodayPageBuilder {
         }
         let canJumpToToday = !isToday && dayISOs.contains(todayISO)
 
-        // Steps read-at timestamp (mirrors TodayView.todaysStepsReadAt + RingSyncModel.stepsAsOf).
-        let stepsReadDate: Date? = data.inFlightStepsReadAt ?? sync.syncLog.stepsReadAt
-        let stepsReadWallISO: String? = stepsReadDate.map { WallClock.isoMinute($0, timeZone: timeZone) }
+        // Steps read-at timestamp from THIS page's `PageData` (mirrors TodayView.swift using `dash.pageData.stepsAsOf`).
+        let stepsReadDate: Date? = pageData.stepsReadAt
+        let stepsReadWallISO: String? = pageData.stepsAsOf(in: timeZone)
         let stepsAsOfDate: Date? = {
             guard let readDate = stepsReadDate, let iso = stepsReadWallISO else { return nil }
             let readDay = String(iso.prefix(10))
@@ -2173,7 +2183,7 @@ public enum TodayPageBuilder {
         let readings = intraday.hr.filter { $0.time.ringDay == entry.date }
             .map { RaisedHeartRate.Reading(minuteOfDay: $0.time.minuteOfDay, bpm: $0.value) }
         let raised = RaisedHeartRate.compute(readings, restingHR: entry.baseline.restingHR?.mean ?? m.restingHR ?? 60)
-        let targetLine = DailyTargetWording.line(raised: raised, target: target)
+        let targetLine = DailyTargetWording.line(raised: raised, target: target, soFar: isToday)
 
         // Hourly steps chart.
         let hourlyChart: TodayHourlyStepsPayload? = intraday.stepsHourly.map { hourly in
@@ -2372,5 +2382,17 @@ public enum TodayPageBuilder {
 
     static func threeTicks(_ d: ClosedRange<Double>) -> [Double] {
         [d.lowerBound, (d.lowerBound + d.upperBound) / 2.0, d.upperBound]
+    }
+}
+
+extension PageData {
+    /// `stepsAsOf` in an explicit `TimeZone`: delegates directly to `PageData.stepsAsOf` when
+    /// `timeZone == .current`, and formats in `timeZone` otherwise because Android's Swift
+    /// runtime leaves `TimeZone.current` unset and passes the phone's IANA zone explicitly.
+    func stepsAsOf(in timeZone: TimeZone) -> String? {
+        if timeZone == .current {
+            return stepsAsOf
+        }
+        return stepsReadAt.map { WallClock.isoMinute($0, timeZone: timeZone) }
     }
 }

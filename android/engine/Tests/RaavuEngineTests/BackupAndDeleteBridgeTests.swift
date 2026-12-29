@@ -626,7 +626,11 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             use24HourClock: false, phoneUseImperial: false, localeID: "en-US",
             timeZoneID: "America/Chicago"
         )
-        let forbidden = ["iPhone", "iOS", "iCloud", "Face ID", "Touch ID", "Files app", "Control Center", "Apple Health", "TestFlight", "widget", "tags", "check-ins", "dreams", "experiments"]
+        let forbidden = [
+            "iPhone", "iOS", "iCloud", "Face ID", "Touch ID", "Files app", "Control Center",
+            "Apple Health", "Apple Watch", "TestFlight", "widget", "tags", "check-ins",
+            "dreams", "experiments", "starling", "butterfl", "sparkle",
+        ]
         for word in forbidden {
             XCTAssertFalse(settingsJSON.localizedCaseInsensitiveContains(word), "Settings snapshot leaked '\(word)'")
         }

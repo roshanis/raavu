@@ -2015,10 +2015,7 @@ fun ActivitySectionCard(
                     PercentBarCanvas(percent = pct, color = colors.activity, height = 8.dp)
                 }
                 if (activity.isWellPast && !activity.wellPastLine.isNullOrBlank()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        RaavuSymbol(name = "sparkles", tint = colors.activityInk, size = 14.dp)
-                        Text(text = activity.wellPastLine, style = RaavuType.footnote, color = colors.activityInk)
-                    }
+                    Text(text = activity.wellPastLine, style = RaavuType.footnote, color = colors.activityInk)
                 }
                 if (!activity.detailsLine.isNullOrBlank()) {
                     Text(text = activity.detailsLine, style = RaavuType.footnote, color = colors.inkSecondary)

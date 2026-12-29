@@ -24,6 +24,11 @@ class AndroidStringsAuditTest {
             Regex("""\bTestFlight\b""", RegexOption.IGNORE_CASE),
             Regex("""\bMac folder\b""", RegexOption.IGNORE_CASE),
             Regex("""\bDream diary\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bstarlings?\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bbutterfl(?:y|ies)\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bApple Watch\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bwatch workouts?\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bsparkles?\b""", RegexOption.IGNORE_CASE),
             Regex("""\bHealth Connect\b""", RegexOption.IGNORE_CASE),
             Regex("""\bAsk Raavu\b""", RegexOption.IGNORE_CASE),
             Regex("""\bDoctor report\b""", RegexOption.IGNORE_CASE)
@@ -184,9 +189,14 @@ class AndroidStringsAuditTest {
             val backslash = '\\'
             val msg = "Open settings on your iPhone."
             val raw = ${"\"\"\""}Sync with Apple Health${"\"\"\""}
+            val icon = "sparkles"
+            val missing = "Starlings and Apple Watch workouts"
         """.trimIndent()
         val hits = findForbiddenKotlinLiterals(badAfterCharQuote)
         assertTrue("Expected forbidden 'iPhone' after '\"' to be caught: $hits", hits.any { it.contains("iPhone") })
         assertTrue("Expected forbidden 'Apple Health' in raw string after '\"' to be caught: $hits", hits.any { it.contains("Apple Health") })
+        assertTrue("Expected forbidden 'sparkles' to be caught: $hits", hits.any { it.contains("sparkles") })
+        assertTrue("Expected forbidden 'Starlings' to be caught: $hits", hits.any { it.contains("Starlings") })
+        assertTrue("Expected forbidden 'Apple Watch' to be caught: $hits", hits.any { it.contains("Apple Watch") })
     }
 }
