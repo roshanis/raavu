@@ -2,6 +2,7 @@ package local.example.raavu.ui
 
 import local.example.raavu.engine.EarlyPrivacyModeReader
 import local.example.raavu.engine.EngineResult
+import local.example.raavu.engine.PrivacyCoverReason
 import local.example.raavu.engine.RingBatteryInfo
 import local.example.raavu.engine.SettingsSnapshot
 import local.example.raavu.engine.SyncStatus
@@ -420,16 +421,25 @@ object SettingsPersistence {
     }
 
     /**
+     * Frame-1 synchronous Privacy reason combining any unsettled Privacy-ON activation
+     * (waiting -> `SAVING`, failed -> `SAVE_FAILED`) with what `EarlyPrivacyModeReader` actually
+     * found on disk (`ENABLED`, `FILE_UNREADABLE`, or `NONE`).
+     */
+    fun effectiveInitialPrivacyReason(storageDir: File): PrivacyCoverReason {
+        val (pending, failed) = synchronized(lock) {
+            (pendingPrivacyOnCount > 0) to privacyActivationFailed
+        }
+        if (pending) return PrivacyCoverReason.SAVING
+        if (failed) return PrivacyCoverReason.SAVE_FAILED
+        return EarlyPrivacyModeReader.readPrivacyCoverReasonSync(storageDir)
+    }
+
+    /**
      * Frame-1 synchronous Privacy check combining any unsettled Privacy-ON activation
      * (waiting OR failed) with `EarlyPrivacyModeReader.readPrivacyModeSync(storageDir)`.
      */
-    fun effectiveInitialPrivacyMode(storageDir: File): Boolean {
-        val protectedInMemory = synchronized(lock) {
-            pendingPrivacyOnCount > 0 || privacyActivationFailed
-        }
-        if (protectedInMemory) return true
-        return EarlyPrivacyModeReader.readPrivacyModeSync(storageDir)
-    }
+    fun effectiveInitialPrivacyMode(storageDir: File): Boolean =
+        effectiveInitialPrivacyReason(storageDir).isCovered
 
     fun isPrivacyActivationPending(): Boolean = synchronized(lock) { pendingPrivacyOnCount > 0 }
 

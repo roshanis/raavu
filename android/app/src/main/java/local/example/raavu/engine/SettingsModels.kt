@@ -253,6 +253,26 @@ data class SleepTimeCorrectionResult(
 )
 
 /**
+ * Reason why readings are currently hidden under Privacy mode (Promise P2), determined directly
+ * from `SettingsPersistence` and `EarlyPrivacyModeReader` rather than inferred from a cached or
+ * not-yet-loaded `SettingsSnapshot`.
+ */
+enum class PrivacyCoverReason {
+    /** Readings are uncovered (explicit `"privacyMode": false`, or true first start). */
+    NONE,
+    /** Settings file explicitly says `"privacyMode": true`. */
+    ENABLED,
+    /** A Privacy-ON change is currently being saved to disk. */
+    SAVING,
+    /** Turning Privacy mode ON failed; readings stay covered until retry or Leave it off. */
+    SAVE_FAILED,
+    /** Settings file is unreadable, damaged, or missing while `raavu-privacy-on` is present. */
+    FILE_UNREADABLE;
+
+    val isCovered: Boolean get() = this != NONE
+}
+
+/**
  * Synchronous Frame-1 reader for `privacyMode` from `<filesDir>/raavu-settings.json` plus its
  * companion marker `<filesDir>/raavu-privacy-on`, used in `MainActivity.onCreate` BEFORE
  * `setContent` so `FLAG_SECURE` and `setRecentsScreenshotEnabled` are armed before the first frame
@@ -348,23 +368,34 @@ object EarlyPrivacyModeReader {
         }
     }
 
-    fun readPrivacyModeSync(storageDir: File): Boolean {
+    fun readPrivacyCoverReasonSync(storageDir: File): PrivacyCoverReason {
         val path = File(storageDir, SETTINGS_FILE_NAME).toPath()
         val attrs = try {
             Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
         } catch (_: NoSuchFileException) {
-            return isPrivacyMarkerActive(storageDir)
+            return if (isPrivacyMarkerActive(storageDir)) {
+                PrivacyCoverReason.FILE_UNREADABLE
+            } else {
+                PrivacyCoverReason.NONE
+            }
         } catch (_: Exception) {
-            return true
+            return PrivacyCoverReason.FILE_UNREADABLE
         }
-        if (!attrs.isRegularFile) return true
+        if (!attrs.isRegularFile) return PrivacyCoverReason.FILE_UNREADABLE
 
         return try {
-            parseExplicitPrivacyBoolean(Files.readAllBytes(path)) ?: true
+            when (parseExplicitPrivacyBoolean(Files.readAllBytes(path))) {
+                true -> PrivacyCoverReason.ENABLED
+                false -> PrivacyCoverReason.NONE
+                null -> PrivacyCoverReason.FILE_UNREADABLE
+            }
         } catch (_: Exception) {
-            true
+            PrivacyCoverReason.FILE_UNREADABLE
         }
     }
+
+    fun readPrivacyModeSync(storageDir: File): Boolean =
+        readPrivacyCoverReasonSync(storageDir).isCovered
 
     private fun parseExplicitPrivacyBoolean(bytes: ByteArray): Boolean? {
         val raw = try {

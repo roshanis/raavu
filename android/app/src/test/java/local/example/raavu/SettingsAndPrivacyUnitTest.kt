@@ -3,6 +3,7 @@ package local.example.raavu
 import local.example.raavu.engine.EarlyPrivacyModeReader
 import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.EngineResult
+import local.example.raavu.engine.PrivacyCoverReason
 import local.example.raavu.engine.SettingsJsonParser
 import local.example.raavu.engine.SettingsSnapshot
 import local.example.raavu.engine.SleepTimeChoicesInfo
@@ -115,12 +116,60 @@ class SettingsAndPrivacyUnitTest {
         assertTrue("Escaped duplicate privacyMode MUST fail closed", EarlyPrivacyModeReader.readPrivacyModeSync(dir))
         assertNull(EarlyPrivacyModeReader.readExplicitPrivacyBooleanOrNull(dir))
 
-        // 4c. Round 3 Point 3: hasSettingsEntry is false when only raavu-privacy-on exists, true when raavu-settings.json exists.
+        // 4c. Round 3 Point 3 & Addition: hasSettingsEntry and exact PrivacyCoverReason classification.
         assertTrue(EarlyPrivacyModeReader.hasSettingsEntry(dir))
         val markerOnlyDir = tempFolder.newFolder("marker-only")
         File(markerOnlyDir, EarlyPrivacyModeReader.PRIVACY_MARKER_FILE_NAME).writeText("")
         assertFalse(EarlyPrivacyModeReader.hasSettingsEntry(markerOnlyDir))
         assertTrue(EarlyPrivacyModeReader.readPrivacyModeSync(markerOnlyDir))
+        assertEquals(PrivacyCoverReason.FILE_UNREADABLE, EarlyPrivacyModeReader.readPrivacyCoverReasonSync(markerOnlyDir))
+
+        val reasonDir = tempFolder.newFolder("privacy-reasons")
+        val reasonFile = File(reasonDir, "raavu-settings.json")
+        assertEquals(PrivacyCoverReason.NONE, EarlyPrivacyModeReader.readPrivacyCoverReasonSync(reasonDir))
+        reasonFile.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":true}""")
+        assertEquals(PrivacyCoverReason.ENABLED, EarlyPrivacyModeReader.readPrivacyCoverReasonSync(reasonDir))
+        reasonFile.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false}""")
+        assertEquals(PrivacyCoverReason.NONE, EarlyPrivacyModeReader.readPrivacyCoverReasonSync(reasonDir))
+        reasonFile.writeText("{broken json")
+        assertEquals(PrivacyCoverReason.FILE_UNREADABLE, EarlyPrivacyModeReader.readPrivacyCoverReasonSync(reasonDir))
+
+        // SettingsPersistence.effectiveInitialPrivacyReason distinguishes SAVING, SAVE_FAILED, ENABLED, FILE_UNREADABLE, NONE.
+        SettingsPersistence.resetForTest()
+        reasonFile.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":false}""")
+        val startGate = CountDownLatch(1)
+        val finishGate = CountDownLatch(1)
+        val doneGate = CountDownLatch(1)
+        val reasonListener: (SettingsPersistence.Outcome) -> Unit = { doneGate.countDown() }
+        SettingsPersistence.addListener(reasonListener)
+        try {
+            SettingsPersistence.submitUpdate(
+                activatingPrivacy = true,
+                reloadPages = true,
+                resetHeldMoment = false,
+                changeKind = SettingsPersistence.ChangeKind.PRIVACY_ON
+            ) {
+                startGate.countDown()
+                finishGate.await(5, TimeUnit.SECONDS)
+                EngineResult.Failure(EngineError("settings_save_failed", "Could not save."))
+            }
+            assertTrue(startGate.await(5, TimeUnit.SECONDS))
+            assertEquals(
+                "Pending Privacy-ON save must report SAVING, not FILE_UNREADABLE",
+                PrivacyCoverReason.SAVING,
+                SettingsPersistence.effectiveInitialPrivacyReason(reasonDir)
+            )
+            finishGate.countDown()
+            assertTrue(doneGate.await(5, TimeUnit.SECONDS))
+            assertEquals(
+                "Failed Privacy-ON save must report SAVE_FAILED",
+                PrivacyCoverReason.SAVE_FAILED,
+                SettingsPersistence.effectiveInitialPrivacyReason(reasonDir)
+            )
+        } finally {
+            SettingsPersistence.removeListener(reasonListener)
+            SettingsPersistence.resetForTest()
+        }
 
         // 5. Wrong kind: readable boolean privacyMode is honored; absent privacyMode fails closed (true).
         file.writeText("""{"kind":"something-else","schema":1,"privacyMode":true}""")

@@ -2729,4 +2729,146 @@ class SetupAndSettingsEmulatorTest {
             )
         }
     }
+
+    @Test
+    fun coldStartWithGoodPrivacyOnFileShowsPrivacyOnDuringSlowFirstLoad() {
+        // Comment 8185159961: Cold start with Privacy mode ON and a healthy settings file must
+        // show the usual "Privacy mode is on." cover during the first load (while settingsSnapshot
+        // is still null) and NEVER say "couldn't be read" or flash "Open Settings".
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        val onRes = RaavuSyncHost.engineClient.updateSettings(
+            context.filesDir.absolutePath,
+            """{"privacyMode":true,"appVersion":"0.7.5","buildNumber":"1","use24HourClock":false,"phoneUseImperial":false,"localeId":"en-US"}"""
+        )
+        assertTrue("Expected Privacy ON to save cleanly: $onRes", onRes is EngineResult.Success)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        val startupReached = java.util.concurrent.CountDownLatch(1)
+        val allowFinishStartup = java.util.concurrent.CountDownLatch(1)
+        TodayTestOverrides.onStartupBeforeUiCallback = {
+            startupReached.countDown()
+            allowFinishStartup.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                assertTrue("Startup worker should reach callback", startupReached.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+                }
+                // First load has NOT applied settingsSnapshot yet!
+                scenario.onActivity { act ->
+                    assertNull("Expected first load to still be in flight", act.lastSettingsSnapshot)
+                    val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                    assertTrue("FLAG_SECURE must be armed from Frame 1", hasSecure)
+                }
+                composeRule.onNodeWithText("Privacy mode is on.", substring = true).assertIsDisplayed()
+                assertTrue(
+                    "Healthy Privacy-ON file must NEVER show 'couldn't be read' during first load",
+                    composeRule.onAllNodesWithText("couldn't be read", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+                assertTrue(
+                    "Healthy Privacy-ON file must NOT show 'Open Settings' recovery button during first load",
+                    composeRule.onAllNodesWithTag("privacy_cover_open_settings_button").fetchSemanticsNodes().isEmpty()
+                )
+
+                // Release first load -> settingsSnapshot loads cleanly, still "Privacy mode is on."
+                allowFinishStartup.countDown()
+                composeRule.waitUntil(15_000L) {
+                    var loaded = false
+                    scenario.onActivity { act ->
+                        loaded = act.lastSettingsSnapshot?.privacyMode == true
+                    }
+                    loaded
+                }
+                composeRule.onNodeWithText("Privacy mode is on.", substring = true).assertIsDisplayed()
+                assertTrue(
+                    composeRule.onAllNodesWithText("couldn't be read", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+            }
+        } finally {
+            allowFinishStartup.countDown()
+            TodayTestOverrides.onStartupBeforeUiCallback = null
+        }
+    }
+
+    @Test
+    fun turningPrivacyOnWithSlowWriteShowsPrivacyOnNotBrokenFileOnToday() {
+        // Comment 8185159961: Turning Privacy mode ON with a slow write and returning to Today
+        // while the old settingsSnapshot still says privacyMode=false must show the usual
+        // "Privacy mode is on." cover and NEVER say "couldn't be read" or flash "Open Settings".
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            TodayTestOverrides.settingsWriteDelayMs = 2_000L
+            try {
+                composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().performClick()
+                // Return to Today BEFORE the slow 2s Privacy-ON write completes!
+                composeRule.onNodeWithTag("settings_back_button").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("tab_today").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("tab_today").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+                }
+                assertTrue("Expected Privacy-ON write to still be in flight", SettingsPersistence.isPrivacyActivationPending())
+                scenario.onActivity { act ->
+                    assertEquals(false, act.lastSettingsSnapshot?.privacyMode)
+                    val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                    assertTrue("FLAG_SECURE must stay armed while Privacy-ON is saving", hasSecure)
+                }
+                composeRule.onNodeWithText("Privacy mode is on.", substring = true).assertIsDisplayed()
+                assertTrue(
+                    "Pending Privacy-ON save must NEVER show 'couldn't be read' on Today",
+                    composeRule.onAllNodesWithText("couldn't be read", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+                assertTrue(
+                    "Pending Privacy-ON save must NOT show 'Open Settings' recovery button",
+                    composeRule.onAllNodesWithTag("privacy_cover_open_settings_button").fetchSemanticsNodes().isEmpty()
+                )
+            } finally {
+                TodayTestOverrides.settingsWriteDelayMs = 0L
+            }
+
+            // Once the slow write finishes, Today stays on "Privacy mode is on." with zero error bar!
+            composeRule.waitUntil(15_000L) {
+                var saved = false
+                scenario.onActivity { act ->
+                    saved = act.lastSettingsSnapshot?.privacyMode == true &&
+                        !SettingsPersistence.isPrivacyActivationPending()
+                }
+                saved
+            }
+            composeRule.onNodeWithText("Privacy mode is on.", substring = true).assertIsDisplayed()
+            assertTrue(composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty())
+            assertTrue(composeRule.onAllNodesWithText("couldn't be read", substring = true).fetchSemanticsNodes().isEmpty())
+        }
+    }
 }

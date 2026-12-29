@@ -50,6 +50,7 @@ import androidx.core.view.WindowCompat
 import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.FeatureItem
 import local.example.raavu.engine.PrivacyCoverInfo
+import local.example.raavu.engine.PrivacyCoverReason
 import local.example.raavu.engine.SettingsSnapshot
 import local.example.raavu.engine.SleepTimeChoicesInfo
 import local.example.raavu.engine.SyncStatus
@@ -116,6 +117,7 @@ fun RaavuApp(
     onLeavePrivacyModeOff: () -> Unit = {},
     onResetSettings: (keepSetupCompleted: Boolean) -> Unit = {},
     privacyModeActive: Boolean = false,
+    privacyCoverReason: PrivacyCoverReason = PrivacyCoverReason.NONE,
     showSettingsScreen: Boolean = false,
     showFeatureListScreen: Boolean = false,
     onSetShowFeatureListScreen: (Boolean) -> Unit = {},
@@ -163,34 +165,44 @@ fun RaavuApp(
 ) {
     val showingSetup = settingsSnapshot?.setup?.isShown == true
     val effectivePrivacy = privacyModeActive || settingsSnapshot?.privacyMode == true
-    // Round 3 Points 2 & 10: When readings are hidden because turning Privacy mode ON failed,
-    // explain that exact reason rather than claiming "Privacy mode is on". When hidden because
-    // the file broke mid-session before Swift reloads, explain the settings-file cover immediately.
-    val brokenFileCoverFallback = !settingsSaveErrorPrivacyFailed &&
-        effectivePrivacy &&
-        settingsSnapshot?.privacyMode != true &&
-        settingsSnapshot?.settingsProblemCode == null
-    val overridePrivacyCover: PrivacyCoverInfo? = when {
-        settingsSaveErrorPrivacyFailed -> PrivacyCoverInfo(
-            title = "Readings hidden",
-            detail = "Privacy mode couldn't be saved, so Raavu is keeping your readings hidden. Use Try again or Leave it off above.",
-            symbol = "eye.slash"
-        )
-        brokenFileCoverFallback -> PrivacyCoverInfo(
-            title = "Readings hidden",
-            detail = "Your settings file couldn't be read, so Raavu is keeping your readings hidden to be safe. Open Ring tab > Settings to start with fresh settings.",
-            symbol = "eye.slash"
-        )
-        else -> null
+    // Decide the cover text from what the disk + persistence check actually found (never by
+    // guessing from a null or stale SettingsSnapshot). Only FILE_UNREADABLE gets the "couldn't
+    // be read" wording; ENABLED and SAVING always show the normal "Privacy mode is on" text.
+    val effectivePrivacyReason = if (settingsSaveErrorPrivacyFailed) {
+        PrivacyCoverReason.SAVE_FAILED
+    } else {
+        privacyCoverReason
     }
-    val todayPrivacyCover = overridePrivacyCover
-        ?: todaySnapshot?.privacyCover
-        ?: settingsSnapshot?.privacyCover
-        ?: PrivacyCoverInfo()
-    val trendsPrivacyCover = overridePrivacyCover
-        ?: trendsSnapshot?.privacyCover
-        ?: settingsSnapshot?.privacyCover
-        ?: PrivacyCoverInfo()
+    val saveFailedCover = PrivacyCoverInfo(
+        title = "Readings hidden",
+        detail = "Privacy mode couldn't be saved, so Raavu is keeping your readings hidden. Use Try again or Leave it off above.",
+        symbol = "eye.slash"
+    )
+    val fileUnreadableFallbackCover = PrivacyCoverInfo(
+        title = "Readings hidden",
+        detail = "Your settings file couldn't be read, so Raavu is keeping your readings hidden to be safe. Open Ring tab > Settings to start with fresh settings.",
+        symbol = "eye.slash"
+    )
+    fun resolvePrivacyCover(pageCover: PrivacyCoverInfo?): PrivacyCoverInfo = when (effectivePrivacyReason) {
+        PrivacyCoverReason.SAVE_FAILED -> saveFailedCover
+        PrivacyCoverReason.FILE_UNREADABLE ->
+            if (settingsSnapshot?.settingsProblemCode != null) {
+                pageCover ?: settingsSnapshot.privacyCover
+            } else {
+                fileUnreadableFallbackCover
+            }
+        PrivacyCoverReason.SAVING -> PrivacyCoverInfo()
+        PrivacyCoverReason.ENABLED ->
+            pageCover
+                ?: settingsSnapshot?.takeIf { it.privacyMode }?.privacyCover
+                ?: PrivacyCoverInfo()
+        PrivacyCoverReason.NONE ->
+            pageCover
+                ?: settingsSnapshot?.privacyCover
+                ?: PrivacyCoverInfo()
+    }
+    val todayPrivacyCover = resolvePrivacyCover(todaySnapshot?.privacyCover)
+    val trendsPrivacyCover = resolvePrivacyCover(trendsSnapshot?.privacyCover)
     val showingNightPage = !showingSetup &&
         !showSettingsScreen &&
         !effectivePrivacy &&
@@ -380,7 +392,7 @@ fun RaavuApp(
                             val openPrivacySettingsAction: (() -> Unit)? =
                                 if (settingsSnapshot?.settingsProblemCode != null ||
                                     settingsSaveErrorOffersReset ||
-                                    brokenFileCoverFallback
+                                    effectivePrivacyReason == PrivacyCoverReason.FILE_UNREADABLE
                                 ) {
                                     {
                                         onSelectTab(AppTab.RING)

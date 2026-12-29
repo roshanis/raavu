@@ -26,6 +26,7 @@ import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.FeatureItem
 import local.example.raavu.engine.NativeEngine
 import local.example.raavu.engine.NativeEngineClient
+import local.example.raavu.engine.PrivacyCoverReason
 import local.example.raavu.engine.RingBatteryInfo
 import local.example.raavu.engine.SampleDataSupport
 import local.example.raavu.engine.SettingsSnapshot
@@ -172,6 +173,7 @@ class MainActivity : ComponentActivity() {
     private var settingsSaveErrorPrivacyFailed by mutableStateOf(false)
     private var displayedSettingsFailureSeq: Long? = null
     private var privacyModeActive by mutableStateOf(false)
+    private var privacyCoverReasonState by mutableStateOf(PrivacyCoverReason.NONE)
     private var showSettingsScreen by mutableStateOf(false)
     private var showFeatureListScreen by mutableStateOf(false)
     private var showExampleMorningSheet by mutableStateOf(false)
@@ -522,6 +524,7 @@ class MainActivity : ComponentActivity() {
                 onLeavePrivacyModeOff = { leavePrivacyModeOff() },
                 onResetSettings = { keepSetupCompleted -> resetSettings(keepSetupCompleted) },
                 privacyModeActive = privacyModeActive,
+                privacyCoverReason = privacyCoverReasonState,
                 showSettingsScreen = showSettingsScreen,
                 showFeatureListScreen = showFeatureListScreen,
                 onSetShowFeatureListScreen = { showFeatureListScreen = it },
@@ -605,6 +608,7 @@ class MainActivity : ComponentActivity() {
                 onSetPrivacyMode = { enabled ->
                     if (settingsSnapshotState?.canSaveSettings != false) {
                         if (enabled) {
+                            privacyCoverReasonState = PrivacyCoverReason.SAVING
                             privacyModeActive = true
                             applyPrivacyWindowProtection(true)
                             dismissSensitiveSheetsForPrivacy()
@@ -2126,7 +2130,9 @@ class MainActivity : ComponentActivity() {
      * protection, and sheet dismissal before any cached page can draw (Round 3 Point 2).
      */
     private fun refreshPrivacyProtectionFromDiskAndMemory(): Boolean {
-        val effectivePrivacy = SettingsPersistence.effectiveInitialPrivacyMode(filesDir)
+        val reason = SettingsPersistence.effectiveInitialPrivacyReason(filesDir)
+        privacyCoverReasonState = reason
+        val effectivePrivacy = reason.isCovered
         privacyModeActive = effectivePrivacy
         applyPrivacyWindowProtection(effectivePrivacy)
         if (effectivePrivacy) {
@@ -2135,10 +2141,20 @@ class MainActivity : ComponentActivity() {
         return effectivePrivacy
     }
 
-    private fun resolveEffectivePrivacy(persistedPrivacy: Boolean): Boolean =
-        persistedPrivacy ||
-            SettingsPersistence.isPrivacyActivationPending() ||
-            SettingsPersistence.isPrivacyActivationFailed()
+    private fun resolveEffectivePrivacyReason(persistedPrivacy: Boolean): PrivacyCoverReason = when {
+        SettingsPersistence.isPrivacyActivationPending() -> PrivacyCoverReason.SAVING
+        SettingsPersistence.isPrivacyActivationFailed() -> PrivacyCoverReason.SAVE_FAILED
+        else -> {
+            val diskReason = EarlyPrivacyModeReader.readPrivacyCoverReasonSync(filesDir)
+            if (diskReason.isCovered) {
+                diskReason
+            } else if (persistedPrivacy) {
+                PrivacyCoverReason.ENABLED
+            } else {
+                PrivacyCoverReason.NONE
+            }
+        }
+    }
 
     private fun syncFailureStateFromPersistence(
         state: SettingsPersistence.PersistenceSnapshot = SettingsPersistence.currentState()
@@ -2155,6 +2171,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun retryPrivacyModeOn() {
+        privacyCoverReasonState = PrivacyCoverReason.SAVING
         privacyModeActive = true
         applyPrivacyWindowProtection(true)
         dismissSensitiveSheetsForPrivacy()
@@ -2293,7 +2310,9 @@ class MainActivity : ComponentActivity() {
                 } else if (fromPersistence) {
                     lastSettingsSyncRevision = RaavuSyncHost.latestStatus?.revision ?: lastSettingsSyncRevision
                 }
-                val effectivePrivacy = resolveEffectivePrivacy(snap.privacyMode)
+                val effectiveReason = resolveEffectivePrivacyReason(snap.privacyMode)
+                privacyCoverReasonState = effectiveReason
+                val effectivePrivacy = effectiveReason.isCovered
                 privacyModeActive = effectivePrivacy
                 applyPrivacyWindowProtection(effectivePrivacy)
                 if (effectivePrivacy) {
