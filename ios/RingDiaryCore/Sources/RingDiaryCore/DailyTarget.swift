@@ -18,8 +18,8 @@ public struct DynamicDailyTarget: Equatable, Sendable {
     /// Steps from this share of `stepGoal` up, in percent, are well past it (issue 168).
     public static let wellPastPercent = 120
 
-    /// Whether the Activity card shows its small sparkle: `steps` well past this day's target. Never on a day the
-    /// app says to take it easy: it must not cheer for walking more then (promise S12).
+    /// Whether starlings may rise from the Activity card's step bar: `steps` well past this day's target. Never on a
+    /// day the app says to take it easy: it must not cheer for walking more then (promise S12).
     public func isWellPast(steps: Int?) -> Bool {
         guard let steps, stepGoal > 0, !takeItEasy else { return false }
         return Double(steps) * 100 >= Double(stepGoal) * Double(Self.wellPastPercent)
@@ -107,14 +107,14 @@ public enum DailyTargetWording {
     /// The line for a day with no Readiness score: no target is made up (issue 23).
     public static let noTargetLine = "No step target yet for this day: the target follows the morning's Readiness score."
 
-    /// Beside the sparkle on a day well past its step target (`DynamicDailyTarget.isWellPast`).
+    /// Beside the small bird on a day well past its step target (`DynamicDailyTarget.isWellPast`).
     public static let wellPastLine = "Well past the day's target"
 
     /// "Steady day target: 9,000 steps." With a raised heart rate that day, the minutes come first and how they are
-    /// made comes last.
-    public static func line(raised: RaisedHeartRate?, target: DynamicDailyTarget?) -> String {
+    /// made comes last. `soFar`: today, where the minutes name the time of the last reading.
+    public static func line(raised: RaisedHeartRate?, target: DynamicDailyTarget?, soFar: Bool = false) -> String {
         let goal = target.map { "\($0.title) target: \(Wording.steps($0.stepGoal) ?? "\($0.stepGoal)") steps." } ?? noTargetLine
-        guard let minutes = raised?.line else { return goal }
+        guard let minutes = raised?.line(soFar: soFar) else { return goal }
         return "\(minutes) \(goal) \(RaisedHeartRate.howMade)"
     }
 }

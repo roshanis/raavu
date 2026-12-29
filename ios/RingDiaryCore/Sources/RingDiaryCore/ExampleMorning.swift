@@ -4,7 +4,7 @@ import Foundation
 
 public enum ExampleMorning {
     public static let title = "An example morning"
-    /// Said before the first number.
+    /// Said before the first number, and again on the night's card: in large text the first one has scrolled away by then.
     public static let label = "These numbers are made up."
     public static let open = "See an example morning"
 
@@ -23,6 +23,8 @@ public enum ExampleMorning {
         public let value: String
         public let usual: String
         public var id: String { name }
+        /// The row for VoiceOver, which can land on it without passing the label.
+        public var spoken: String { "Example: \(name), \(value). \(usual)." }
     }
     public static let nightTitle = "Last night"
     public static let night = [

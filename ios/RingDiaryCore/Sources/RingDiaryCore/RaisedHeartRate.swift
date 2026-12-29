@@ -8,6 +8,8 @@ public struct RaisedHeartRate: Equatable, Sendable {
     public let minutes: Int
     /// Minutes at `highFrom` and up.
     public let highMinutes: Int
+    /// The minute of the day of the last reading: the minutes know nothing after it.
+    public var lastMinute: Int? = nil
 
     /// Where moderate and vigorous effort usually begin, as shares of the heart rate reserve (docs/SCORES.md names the source).
     public static let raisedFrom = 0.40, highFrom = 0.60
@@ -51,14 +53,19 @@ public struct RaisedHeartRate: Equatable, Sendable {
             if share >= raisedFrom { raised += minutes }
             if share >= highFrom { high += minutes }
         }
-        return RaisedHeartRate(minutes: raised, highMinutes: high)
+        return RaisedHeartRate(minutes: raised, highMinutes: high, lastMinute: day.last?.key)
     }
 
     /// "Heart rate raised for 40 m, high for 20 m of it." Nil without a raised minute: nothing to point out.
-    public var line: String? {
+    public var line: String? { line(soFar: false) }
+
+    /// `soFar`: the day goes on, so the time of the last reading is named, as in "raised for 40 m by 09:55". A sync that
+    /// reads only the steps makes the card's own "As of" newer than the heart rate.
+    public func line(soFar: Bool) -> String? {
         guard minutes > 0 else { return nil }
+        let until = (soFar ? lastMinute : nil).map { " by \(ClockText.minute($0))" } ?? ""
         let high = highMinutes > 0 ? ", high for \(DashboardWording.shortDuration(highMinutes)) of it" : ""
-        return "Heart rate raised for \(DashboardWording.shortDuration(minutes))\(high)."
+        return "Heart rate raised for \(DashboardWording.shortDuration(minutes))\(until)\(high)."
     }
 
     /// How the minutes are made, said where they are shown (App Store 1.4.1).

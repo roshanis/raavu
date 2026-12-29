@@ -3,12 +3,16 @@ import SwiftUI
 
 /// The Settings page's "Apple Health" card, styled like Mornings: the switch "Send to Apple Health", the status
 /// lines, "About steps in Health", and "Remove what Raavu sent to Health" with its confirmation. Where
-/// Apple Health is not available it holds only that line, with no switch. What it shows is worked out by
+/// Apple Health is not available it holds only that line, with no switch. Under it comes the switch for an Apple
+/// Watch's workouts. What the card shows is worked out by
 /// `HealthCard` (RingDiaryCore); every action goes to HealthExportModel.
 struct HealthSection: View {
     @EnvironmentObject var health: HealthExportModel
     @State var confirmingRemove = false
     @State var showSteps = false
+    @AppStorage(WatchWorkout.settingKey) private var showsWorkouts = false
+    /// Apple's sheet about the workouts is open: the switch looks on, and the setting isn't yet.
+    @State private var asksForWorkouts = false
 
     var body: some View {
         let card = health.card()
@@ -73,6 +77,41 @@ struct HealthSection: View {
         }
         .listRowBackground(Surface.card)
         .onAppear { health.refreshStatuses() }
+        if card.showsSwitch { workouts }
+    }
+
+    private var workouts: some View {
+        Section {
+            Toggle(HealthWording.workoutsToggle,
+                   isOn: Binding(get: { showsWorkouts || asksForWorkouts }, set: { setWorkouts($0) }))
+                .tint(Status.good)
+            if showsWorkouts {
+                Text(HealthWording.workoutsMissing)
+                    .font(.footnote)
+                    .foregroundStyle(Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } footer: {
+            Text(HealthWording.workoutsNote).foregroundStyle(Ink.secondary)
+        }
+        .listRowBackground(Surface.card)
+    }
+
+    /// On asks Health first: only once Apple's sheet is answered is the setting on, so that nothing is read before. It
+    /// stays off when asking fails. A refusal can't be seen (`HealthWording.workoutsMissing`).
+    private func setWorkouts(_ on: Bool) {
+        guard on, !RingSyncModel.pretendsRings else {
+            asksForWorkouts = false
+            showsWorkouts = on
+            return
+        }
+        asksForWorkouts = true
+        Task {
+            let isAnswered = (try? await HealthKitWorkouts.shared.requestPermission()) != nil
+            // Switched off again meanwhile, or answered during a deletion: saves nothing.
+            if isAnswered, asksForWorkouts, !DeleteAllRun.shared.blocksWork { showsWorkouts = true }
+            asksForWorkouts = false
+        }
     }
 }
 

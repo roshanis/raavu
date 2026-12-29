@@ -171,6 +171,28 @@ final class FirstSetupTests: XCTestCase {
         }
     }
 
+    /// The birds make the ring only when the title says the same in words, and never fly for a sync that has stopped.
+    func testTheBirdsSayNoMoreThanTheWords() {
+        let nothing = sync(whole: false, logging: nil, time: false)
+        for phase in FirstSetup.RingPhase.allCases where phase != .saved {
+            let waits = phase == .looking || phase == .connecting
+            XCTAssertEqual(FirstSetup.birds(phase, sync: nothing), waits ? .flying : nil, "\(phase)")
+        }
+        for running in [true, false] {
+            for whole in [true, false] {
+                for logging in [true, false, nil] {
+                    for time in [true, false] {
+                        let now = sync(running: running, whole: whole, logging: logging, time: time)
+                        let birds = FirstSetup.birds(.saved, sync: now)
+                        XCTAssertEqual(birds == .ring, now.isDone)
+                        XCTAssertEqual(birds == nil, now.offersSync)
+                        if birds == .ring { XCTAssertEqual(FirstSetup.savedTitle(now), FirstSetup.RingPhase.saved.title) }
+                    }
+                }
+            }
+        }
+    }
+
     func testTheResultSaysOnlyWhatIsKnown() {
         XCTAssertEqual(sync(whole: true, logging: true, time: true).result,
                        ["The ring confirmed its settings. It records overnight.", "Raavu sent the time to your ring."])

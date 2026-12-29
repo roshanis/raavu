@@ -517,26 +517,19 @@ public actor SyncEngine {
         let drift = profile.settings.filter { wanted in
             read.contains { $0.kind == wanted.kind } && !read.contains(wanted)
         }
-        guard !drift.isEmpty else { return }
-        guard effectiveMode >= .owner, settingsWrites else {
-            state.settingsDrift = drift
-            return
-        }
+        state.settingsDrift = drift
+        guard !drift.isEmpty, effectiveMode >= .owner, settingsWrites else { return }
         state.planned += drift.count * 2
-        var readBack: [RingSetting] = []
-        defer {
-            // Publish whatever read-backs arrived even if the link drops mid-verification so
-            // already-confirmed changes aren't lost and unverified writes are reported in drift.
-            state.settings = state.settings.map { old in readBack.first { $0.kind == old.kind } ?? old }
-            state.settingsDrift = drift.filter { !readBack.contains($0) }
-        }
+        // The connection can drop at any of these requests, so each one leaves the state true for what is known then.
         for setting in drift {
+            state.settingsUnconfirmed.append(setting.kind)
             _ = try await exchange(.settingsWrite(setting), state: state, session: session)
         }
         for setting in drift {
-            if let value = try await readSetting(setting.kind, state: state, session: session) {
-                readBack.append(value)
-            }
+            guard let value = try await readSetting(setting.kind, state: state, session: session) else { continue }
+            state.settings = state.settings.map { $0.kind == value.kind ? value : $0 }
+            state.settingsUnconfirmed.removeAll { $0 == value.kind }
+            state.settingsDrift.removeAll { $0 == value }
         }
     }
 
@@ -1151,7 +1144,8 @@ public actor SyncEngine {
         return SyncResult(outcome: outcome, failure: failure, startedAt: startedAt, mode: state.mode,
                           rows: state.session?.rows ?? [:], battery: state.battery,
                           duration: clock.elapsed - started, steps: state.steps, settings: state.settings,
-                          settingsDrift: state.settingsDrift, clockSetTo: state.clockSetTo, clockWrite: state.clockWrite,
+                          settingsDrift: state.settingsDrift, settingsUnconfirmed: state.settingsUnconfirmed,
+                          clockSetTo: state.clockSetTo, clockWrite: state.clockWrite,
                           systemHold: state.systemHold, unsolicitedPackets: state.unsolicitedPackets,
                           badPackets: state.badPackets)
     }
@@ -1170,6 +1164,7 @@ final class RunState: @unchecked Sendable {
     var battery: BatteryStatus?
     var settings: [RingSetting] = []
     var settingsDrift: [RingSetting] = []
+    var settingsUnconfirmed: [SettingKind] = []
     var clockSetTo: WallSecond?
     /// The phone's clock read for the clock set, before it is written.
     var clockPending: PhoneTime?

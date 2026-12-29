@@ -144,6 +144,11 @@ def test_the_example_touches_nothing_real():
     # It says that the numbers are made up before the first of them.
     assert view.index("ExampleMorning.label") < view.index("scores\n")
     assert 'accessibilityLabel("Example: ' in view
+    # And again on the night's card, for large text, where the first label has scrolled away; VoiceOver hears "Example" everywhere.
+    night = view[view.index("ExampleMorning.nightTitle"):]
+    assert night.index("ExampleMorning.label") < night.index("ForEach(ExampleMorning.night)") < night.index(".accessibilityLabel(row.spoken)")
+    for line in ("comparedWithYou", "note"):
+        assert f'accessibilityLabel("Example: \\(ExampleMorning.{line})")' in view, line
 
 
 def test_today_without_a_ring_offers_both_ways():
@@ -162,13 +167,49 @@ def test_another_ring_is_searched_for_only_after_the_note_about_the_readings():
     assert "Button(FirstSetup.chooseAnother) { ring.findRing() }" in button
     # A later settings read that is cut short takes no confirmation back, but the next whole sync gets the profile
     # again (RingKit: SettingsKnown), also after a relaunch.
-    assert "known.take(result.settings, for: desiredLoggingProfile)" in MODEL
+    # A sync is judged by the choice it began with, and a choice made while it ran is not confirmed by it.
+    assert MODEL.index("let logging = loggingPrefs") < MODEL.index("syncTask = Task {", MODEL.index("let logging = loggingPrefs"))
+    assert "rereadNight: rereadNight, logging: logging," in MODEL
+    assert "let loggingSent = PhoneRingStore.loggingProfile(for: logging)" in MODEL
+    assert "known.take(result.settings, for: loggingSent, wanted: desiredLoggingProfile)" in MODEL
+    assert "message = logging.appliedMessage" in MODEL
     assert "(profile ?? loggingKnown.toPass(desiredLoggingProfile))" in MODEL
     assert "SettingsKnown(confirmed: loggingIsOn, unread: defaults.bool(forKey: Key.loggingUnread))" in MODEL
     assert "defaults.set(known.unread, forKey: Key.loggingUnread)" in MODEL
     assert "defaults.removeObject(forKey: Key.loggingUnread)" in MODEL
     assert "sync.readInWhole ? FirstSetup.laterSyncRunning : FirstSetup.canContinue" in SETUP
     assert "clockPolicy().lastSetDay != nil" in MODEL and "defaults.object(forKey: Key.loggingIsOn)" in MODEL
+
+
+def test_the_starlings_follow_the_rule_and_never_take_the_words_room():
+    # Where they fly and when they make the ring: FirstSetupTests and FlockTests (Swift).
+    ring = _view("SetupRing")
+    birds = ring.index("if let birds = FirstSetup.birds(phase, sync: ring.firstSync) {")
+    assert ring.index("SetupTitle(") < ring.index("SetupProblem(") < birds < ring.index("switch phase {")
+    assert SETUP.count("SetupBirds(") == 1 and "gathers: birds == .ring" in _view("SetupBirds")
+    # One view from the tap on the ring to the end of its first sync, so the same birds go on.
+    assert "let dark = phase == .connecting || phase == .saved" in ring and ".preferredColorScheme(dark ? .dark : nil)" in ring
+    # At accessibility text sizes the drawn mark on the first screen, and no birds on the ring's.
+    mark = _view("SetupMark")
+    assert mark.index("if typeSize.isAccessibilitySize {") < mark.index("BrandMark(size: 96)") < mark.index("FlockView(shape: .mark")
+    assert "if !typeSize.isAccessibilitySize {" in _view("SetupBirds")
+    assert "SetupMark()" in _view("SetupQuestion")
+
+
+def test_the_flock_stops_when_nobody_sees_it_and_is_hidden_from_voiceover():
+    view = (APP / "FlockView.swift").read_text(encoding="utf-8")
+    assert "Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow," in view
+    assert "seen: inSight && scenePhase == .active && !appCovered, done: done)" in view
+    # A shape that stands already when the screen opens is drawn once.
+    assert "let stands = gathers && (fresh ? fliesFirst <= 0 : goes && done)" in view
+    assert view.index("done = stands") < view.index("if stands { return goes = true }") < view.index("Task.sleep(")
+    # Also when App lock's cover hid the whole flight, so that no bird was drawn yet.
+    drawn = view[view.index("private final class Drawn"):]
+    assert "if flock == nil, stands { now.settle(gathered: true) }" in drawn
+    assert drawn.index("func finish() {") < drawn.index("stands = true") < drawn.index("flock?.settle(gathered: true)")
+    assert "paused: motion != .flying)" in view and "minimumInterval: 1.0 / 30" in view
+    assert ".onSight(ofShare: 0.05) { inSight = $0 }" in view and ".NSProcessInfoPowerStateDidChange" in view
+    assert ".accessibilityHidden(true)" in view and ".allowsHitTesting(false)" in view
 
 
 def test_every_setup_screen_has_a_picture():

@@ -289,11 +289,14 @@ public struct SyncResult: Sendable, Equatable {
     public var duration: Duration
     /// Every request in the order sent (or refused).
     public var steps: [SyncStepReport]
-    /// The settings the ring reported (§5), after any owner-mode writes.
+    /// The settings the ring reported (§5), after any owner-mode writes. A kind in `settingsUnconfirmed` still has the
+    /// value from before its write here.
     public var settings: [RingSetting]
     /// Profile settings the ring does not match: drift found in read-only mode, or writes the
-    /// read-back did not confirm in owner mode.
+    /// read-back did not confirm in owner mode, also when the sync ended before the read-back.
     public var settingsDrift: [RingSetting]
+    /// The settings whose write went out and that weren't read since: the ring may hold the old value or the new one.
+    public var settingsUnconfirmed: [SettingKind] = []
     /// The time written to the ring's clock, when owner mode set it.
     public var clockSetTo: WallSecond?
     /// The clock set once it was written, confirmed or not (the ring may have taken a write whose reply
@@ -326,6 +329,23 @@ public struct SyncResult: Sendable, Equatable {
     /// request was at least tried (a step is recorded for every request the sync gets to, also one the
     /// guard refuses or whose write fails). False when finding or connecting to the ring failed.
     public var reachedRing: Bool { !steps.isEmpty }
+
+    /// The ring's logging settings in words, for the Ring tab: "Heart rate every 30 min · SpO2 on · Stress on · HRV on ·
+    /// Temperature on". One that was sent and not read since is "Heart rate not confirmed", never its value from before.
+    public var settingsInWords: String {
+        settings.map { setting -> String in
+            let (name, isOn, detail): (String, Bool, String)
+            switch setting {
+            case .heartRate(let on, let minutes): (name, isOn, detail) = ("Heart rate", on, "every \(minutes) min")
+            case .spo2(let on): (name, isOn, detail) = ("SpO2", on, "on")
+            case .stress(let on): (name, isOn, detail) = ("Stress", on, "on")
+            case .hrv(let on): (name, isOn, detail) = ("HRV", on, "on")
+            case .temperature(let on): (name, isOn, detail) = ("Temperature", on, "on")
+            }
+            if settingsUnconfirmed.contains(setting.kind) { return name + " not confirmed" }
+            return "\(name) \(isOn ? detail : "off")"
+        }.joined(separator: " · ")
+    }
 
     /// How many nights the ring's sleep reply held (V2 sleep; the ring sends its recent nights each
     /// time): the sleep sessions stored from a reply that came in whole. A full pull asks for it, and

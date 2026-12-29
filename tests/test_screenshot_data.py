@@ -52,7 +52,8 @@ def test_the_phone_sample_fills_every_card(tmp_path):
     rest = yesterday["baseline"]["resting_hr"]["m"]
     walk = [(t, v) for t, v in own if time(17, 30) < t.time() < time(20)]
     assert [t for t, _ in walk] == [datetime.combine(DAY - timedelta(days=1), time(17, 50)) + timedelta(minutes=10 * k) for k in range(12)]
-    share = [(v - rest) / (185 - rest) for _, v in walk]
+    # The first one follows a long break, so it earns no minutes (RaisedHeartRate) and may not count here.
+    share = [(v - rest) / (185 - rest) for _, v in walk[1:]]
     assert (sum(s >= 0.4 for s in share), sum(s >= 0.6 for s in share)) == (9, 3)
     for k in ("stress", "hrv", "temp", "spo2"):
         assert [p for p in yesterday["intraday"][k] if p[0].startswith(str(yesterday["date"]))], k

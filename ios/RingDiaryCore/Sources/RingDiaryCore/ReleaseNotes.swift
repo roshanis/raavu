@@ -11,14 +11,15 @@ public struct ReleaseNotes: Equatable, Sendable {
     public let changes: [String]
 
     public static let current = ReleaseNotes(
-        version: "0.7.2",
-        day: "2026-12-27",
+        version: "0.7.3",
+        day: "2026-12-29",
         changes: [
-            "Setup is simpler. It asks if you have a ring, then goes one step at a time, up to pairing it.",
-            "No ring yet? You can look at an example morning with made-up numbers and open Raavu without one.",
-            "What Raavu can do is a list under About. After an update, Raavu shows what's new once.",
-            "Sparkles fall over the Activity card on a day well past its step target.",
-            "\"Compared with you\" for Sleep uses only nights that were scored alike, as it does for Readiness.",
+            "The Activity card says about how long your heart rate was raised, with it read every 5 or 10 minutes.",
+            "That takes the place of the cardio load from 0 to 21, which was hard to read.",
+            "Workouts from your Apple Watch can show there too. Turn it on in Ring tab > Settings > Apple Health.",
+            "Starlings gather on the setup screens and, in the morning, into your Readiness.",
+            "In the afternoon butterflies settle in your steps, in the evening water fills them. Fireflies come at night.",
+            "On a day well past its step target, starlings rise from the step bar in place of the sparkles.",
         ])
 
     public static let versionLabel = "Version"

@@ -171,13 +171,14 @@ public struct SettingsKnown: Equatable, Sendable {
         self.unread = unread
     }
 
-    /// Takes what a sync read. A sync that read no setting says nothing.
-    public mutating func take(_ readings: [RingSetting], for profile: SettingsProfile) {
+    /// Takes what a sync read. A sync that read no setting says nothing. `profile` is what was wanted when the sync
+    /// began, since that is what it sent. A choice made since then (`wanted`) isn't confirmed, whatever was read.
+    public mutating func take(_ readings: [RingSetting], for profile: SettingsProfile, wanted: SettingsProfile? = nil) {
         guard !readings.isEmpty else { return }
         let open = profile.unconfirmed(by: readings)
         let missing = open.filter { setting in !readings.contains { $0.kind == setting.kind } }
         unread = !missing.isEmpty
-        confirmed = open.isEmpty || confirmed == true && missing.count == open.count
+        confirmed = (open.isEmpty || confirmed == true && missing.count == open.count) && (wanted ?? profile) == profile
     }
 
     /// The profile the next whole sync gets: until the ring confirmed it, and also after a reading cut short, so a

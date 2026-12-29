@@ -42,7 +42,7 @@ struct MainTabs: View {
             TodayView(dash: dash, showExperiments: $showExperiments, inFront: tab == .today && !showingNews)
                 .tabItem { Label("Today", systemImage: "sun.max") }
                 .tag(AppTab.today)
-            TrendsScreen(dash: dash)
+            TrendsScreen(dash: dash, inFront: tab == .trends && !showingNews)
                 .tabItem { Label("Trends", systemImage: "chart.line.uptrend.xyaxis") }
                 .tag(AppTab.trends)
             RingScreen(dash: dash)
@@ -50,7 +50,7 @@ struct MainTabs: View {
                 .tag(AppTab.ring)
         }
         .task(id: ring.phoneDataVersion) {
-            dash.reload(store: ring.dashboardStore, version: ring.phoneDataVersion)
+            dash.reload(store: ring.dashboardStore, data: PageData(version: ring.phoneDataVersion, stepsReadAt: ring.stepsReadAt))
         }
         .task {
             // "New in Raavu", once after an update that brought something; new people have had the tour. A page that is
@@ -141,6 +141,10 @@ struct TodayView: View {
     @ObservedObject private var dreams = DreamDiaryModel.shared
     /// The dream being written: its editor belongs to Today as a whole, never to the question's card (`dreamEditor`).
     @State private var newDream: NewDream?
+    /// A card's own sheet is in front of the page.
+    @State private var sheetOpen = false
+    /// The day whose scores stood here before the dashboard was read: nothing flies into a score that was there already.
+    @State private var summaryDay = ""
     /// The day `checkInAnswer` was reported for: it counts for that day only.
     @State private var checkInAnswerDay: String? = nil
     /// "Same order all day" (TodayMoment): on keeps one order; off lets the moment of the day choose.
@@ -159,6 +163,8 @@ struct TodayView: View {
     /// The sleep need was changed in Settings since the moment was last read (`holdMoment`).
     @State var needChosen = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.appCovered) private var appCovered
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AmbientLook.key) private var lookRaw = AmbientLook.defaultLook.rawValue
     @Environment(\.colorScheme) private var colorScheme
     /// Increase Contrast: no colour behind the header, as for the wash behind the cards.
@@ -256,6 +262,7 @@ struct TodayView: View {
                     }
                     .padding(.top, Space.xs)
                     .padding(.bottom, Space.xxl)
+                    .onPreferenceChange(SheetOpenKey.self) { sheetOpen = $0 }
                 }
                 .background(alignment: .top) {
                     if shown.nightPage {
@@ -369,6 +376,7 @@ struct TodayView: View {
             if let page = dash.shownPage {
                 dayCards(page, today: index.today, proxy: proxy)
                     .privacyCover(privacyMode)
+                    .environment(\.pageInFront, nothingInFront)
                     .contentShape(Rectangle())
                     .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
                         // A drag that moved a chart's crosshair is not a swipe.
@@ -393,8 +401,15 @@ struct TodayView: View {
             } else {
                 LoadingCards(text: "Reading your ring data…")
             }
+        } else if ring.phoneSummary != nil, ring.dashboardStore != nil, !dash.busy, !dash.failed {
+            // The dashboard is being read, a moment only. The scores come with it, so that none is there first and waits for
+            // the starlings then.
+            PageHeader(title: "Today", subtitle: "Reading your ring data…", updating: true)
+            banners
+            dreamQuestion
+            LoadingCards(text: "Reading your ring data…")
         } else if let s = ring.phoneSummary {
-            // No dashboard yet (still being read, or a sync runs on a phone without WAL): the scores as before.
+            // No dashboard yet (a sync runs on a phone without WAL, or it couldn't be read): the scores as before.
             PageHeader(title: "Today", subtitle: ring.lastSync.map { RingWording.fromRing(syncedAt: $0.at) },
                        updating: ring.isSyncing)
             banners
@@ -403,6 +418,8 @@ struct TodayView: View {
             // first. It is today's page by its title; Privacy mode covers it as well.
             let day = String(WallClock.isoMinute(DashboardDates.fixedNow ?? Date()).prefix(10))
             let waiting = checkInWaits(day: day, isToday: true)
+            // Today's own Readiness is among them: yesterday's, or a dash, takes nothing from today's first score.
+            let scored = s.latest.map { $0.date == day && $0.readiness != nil } ?? false
             if waiting {
                 MorningCheckInCard(day: day, trends: [], saves: !ring.isDemo, readsFile: !ring.isDemo, waiting: true,
                                    onAnswer: { noteCheckIn($0, day: day) }, onSkip: { checkInSkippedDay = day })
@@ -411,6 +428,7 @@ struct TodayView: View {
                 if waiting { CoveredCards() } else { summaryCards(s, proxy: proxy) }
             }
             .privacyCover(privacyMode)
+            .onChange(of: scored && !waiting && !privacyMode, initial: true) { _, shows in if shows { summaryDay = day } }
         } else if dash.failed || ring.syncProblem == .cannotOpenData {
             PageHeader(title: "Today", subtitle: nil)
             banners
@@ -530,11 +548,37 @@ struct TodayView: View {
         momentNeed = dash.shownPage?.balance?.needMinutes
     }
 
-    /// Whether today's shower of sparkles may start: this page is in front, and it was read after the last sync's end.
-    /// The card asks for the rest (`SparkleShower.Moment`). In sample mode it would use up the real day's shower.
-    private var showerMayStart: Bool {
-        inFront && !ring.isDemo && !showExperiments && !asking && shownRevision == nil && newDream == nil
-            && ring.phoneDataIsWhole && dash.pageVersion == ring.phoneDataVersion
+    /// Nothing is in front of this page: no other tab, page or sheet.
+    private var nothingInFront: Bool {
+        inFront && !showExperiments && !asking && shownRevision == nil && newDream == nil && !sheetOpen
+    }
+
+    /// Whether today's starlings may rise from the step bar: this page is in front, and it was read after the last sync's
+    /// end. The card asks for the rest (`StepBirds.Moment`). In sample mode they would use up the real day's flight.
+    private var birdsMayStart: Bool {
+        nothingInFront && !ring.isDemo && dash.pageData.isLast(ring.phoneDataVersion, whole: ring.phoneDataIsWhole)
+    }
+
+    /// Whether a score for last night may still come: the starlings are in the air until the page with it is there, not only
+    /// until the sync is over.
+    private var nightMayCome: Bool {
+        dash.pageData.waits(for: ring.phoneDataVersion, whole: ring.phoneDataIsWhole, syncing: ring.isSyncing, failed: dash.failed)
+    }
+
+    /// What flies into the first thing on today's page at this time of day (`Arrival`). `known`: its number is there. Nil
+    /// without a moment, so on a past day, in Privacy mode and while the check-in waits (`todayMoment`), and in sample mode.
+    /// Its day comes from the clock that the moment comes from, not from the one that goes on every minute.
+    private func arrival(_ moment: TodayMoment.Moment?, at part: TodayMoment.Moment, known: Bool, reading: Bool = false,
+                         page: DayPage) -> Arrival.Moment? {
+        guard let moment, moment == part, !ring.isDemo || ArrivalSample.isOn else { return nil }
+        guard part != .morning || summaryDay != page.iso else { return nil }   // the score is on the screen already
+        let held = DashboardDates.fixedNow ?? momentClock
+        guard let clockDay = DashboardDates.wallDay(held),
+              let day = Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held),
+                                    wakeMinute: ring.wakeMinute) else { return nil }
+        return Arrival.Moment(day: day, part: moment, known: known, reading: reading,
+                              moves: !reduceMotion && !PowerMode.shared.isLow,
+                              inSight: nothingInFront && scenePhase == .active && !appCovered)
     }
 
     /// The day's cards in the order of today's moment (TodayMoment.order).
@@ -544,12 +588,13 @@ struct TodayView: View {
                                live: Bool = true) -> some View {
         let isToday = page.iso == today
         // Today's Activity is "In progress" until its steps were read at or after 21:00 (the time of the
-        // read, not the clock now: a 19:35 snapshot seen at 22:30 is not the whole day). Trends uses the
-        // same rule.
+        // read, not the clock now: a 19:35 snapshot seen at 22:30 is not the whole day). The page's own read:
+        // a sync's newer one says nothing about the score that is still here. Trends uses the same rule.
         let activityLabel = DashboardWording.scoreBand(
             page.activity.score,
-            inProgress: DashboardWording.activityInProgress(day: page.iso, today: today, stepsReadAt: ring.stepsAsOf))
-        // When today's steps were read, for today's Activity ("As of 07:42"); nil on a past day.
+            inProgress: DashboardWording.activityInProgress(day: page.iso, today: today, stepsReadAt: dash.pageData.stepsAsOf))
+        // When today's steps were read, for today's Activity ("As of 07:42"); nil on a past day. From then on the cards
+        // show a number, also a 0, and something can fly into it.
         let stepsAsOf = todaysStepsReadAt(page, today: today)
         // With "Check in before the score" on, today's page asks first and keeps its numbers covered until
         // an answer or Skip (CheckInFirst). The sample screen "checkin-first" shows that state.
@@ -575,6 +620,7 @@ struct TodayView: View {
             } else if nightPage {
                 NightPageCard(wakeMinute: ring.wakeMinute,
                               batteryLine: tonightBattery(minute: minute, now: now),
+                              arrival: arrival(moment, at: .night, known: true, page: page),
                               onShow: { nightNumbersDay = page.iso })
             } else {
             if moment == .night {
@@ -611,8 +657,11 @@ struct TodayView: View {
                           todayISO: today,
                           leadBlock: page.readiness,
                           demoExplainer: live ? demoExplainer : nil,
+                          demoPoints: live && ring.isDemo && model.demoScreen == "why-readiness",
                           minuteOfDay: isToday ? DashboardDates.nowMinute(DashboardDates.fixedNow ?? context.date) : nil,
-                          daySteps: page.steps)
+                          daySteps: page.steps,
+                          arrival: arrival(moment, at: .morning, known: page.readiness.score != nil, reading: nightMayCome,
+                                           page: page))
                 if TodayMoment.heroFolds(moment) {
                     MorningFoldButton(open: $morningOpen)
                 }
@@ -689,8 +738,8 @@ struct TodayView: View {
             case .activity:
                 FoldCard(key: "activity", summary: CardFolding.stepsSummary(page.steps), alwaysOpen: open) {
                     ActivityCard(page: page, isToday: isToday, stepsReadAt: stepsAsOf,
-                                 showerMayStart: live && showerMayStart,
-                                 showerHeldAt: ring.isDemo && model.demoScreen == "activity-shower" ? 1.1 : nil)
+                                 birdsMayStart: live && birdsMayStart,
+                                 birdsHeldAt: ring.isDemo && model.demoScreen == "activity-birds" ? 3 : nil)
                 }
                 .id("activity")
             case .day:
@@ -719,9 +768,11 @@ struct TodayView: View {
                 }
                 .id("tags")
             case .stepsNow:
-                StepsNowCard(page: page, stepsReadAt: stepsAsOf, minuteOfDay: minute)
+                StepsNowCard(page: page, stepsReadAt: stepsAsOf, minuteOfDay: minute,
+                             arrival: arrival(moment, at: .day, known: stepsAsOf != nil, page: page))
             case .yourDay:
-                YourDayCard(page: page, stepsReadAt: stepsAsOf, activityInProgress: activityLabel.muted)
+                YourDayCard(page: page, stepsReadAt: stepsAsOf, activityInProgress: activityLabel.muted,
+                            arrival: arrival(moment, at: .evening, known: stepsAsOf != nil, page: page))
             case .lightsOut:
                 if let line = page.tonightBedtime(wakeMinute: ring.wakeMinute) {
                     TonightCard(line: line, wakeMinute: ring.wakeMinute,
@@ -756,9 +807,10 @@ struct TodayView: View {
     }
 
     /// When today's steps were last read from the ring, for today's page only, and only when that read
-    /// was today (the Activity card's "As of" and its "not synced yet" shading).
+    /// was today (the Activity card's "As of" and its "not synced yet" shading). It is the read that the page's own steps
+    /// come from: the ring's newest one can be there a moment before its steps are.
     func todaysStepsReadAt(_ page: DayPage, today: String) -> Date? {
-        guard let read = ring.stepsReadAt,
+        guard let read = dash.pageData.stepsReadAt,
               DashboardWording.stepsAsOfShown(readDay: DashboardDates.wallDay(read), day: page.iso, today: today)
         else { return nil }
         return read
@@ -874,14 +926,14 @@ struct TodayView: View {
             showExperiments = true
         }
         guard model.isDemo, let screen = model.demoScreen,
-              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-shower", "day", "end", "evening-tags",
+              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-birds", "workouts", "day", "end", "evening-tags",
                "chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]
                   .contains(screen)
         else { return }
         for _ in 0..<30 where dash.page == nil {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        if ["activity", "activity-shower", "day", "chart-steps"].contains(screen) {
+        if ["activity", "activity-birds", "workouts", "day", "chart-steps"].contains(screen) {
             // A whole day: yesterday. This morning's today has only begun (the sample sync is at 07:42),
             // as it would on a real phone at that hour.
             let today = dash.page?.iso
@@ -899,9 +951,14 @@ struct TodayView: View {
         case "note": proxy.scrollTo("Sleep", anchor: .top)
         // Today so far: the steps "As of 07:42" (the sample sync) and 07:42 to 10:15 (this screen's sample
         // "now") shaded as not synced yet.
-        case "activity-today", "activity-shower": proxy.scrollTo("activity", anchor: .top)
+        case "activity-today", "activity-birds": proxy.scrollTo("activity", anchor: .top)
         // Sleep debt, Regularity and the last 14 nights, inside the Last night card.
         case "sleep-need": proxy.scrollTo("sleep-need", anchor: .center)
+        // They come once their card is there, so the card is brought in first.
+        case "workouts":
+            proxy.scrollTo("activity", anchor: .bottom)
+            try? await Task.sleep(for: .seconds(1))
+            proxy.scrollTo("workouts", anchor: .center)
         default: proxy.scrollTo(screen, anchor: .top)
         }
         // The large-text shots (08f): each chart from its title down. The cards above are laid out lazily and

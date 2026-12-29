@@ -10,6 +10,8 @@ struct TrendsScreen: View {
     @EnvironmentObject var model: SummaryModel
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var dash: DashboardModel
+    /// This tab is the one in front, with no sheet over it.
+    var inFront = true
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(DisplayPreferences.privacyModeKey) private var privacyMode = false
     @AppStorage(DisplayPreferences.hideStressKey) private var hideStress = false
@@ -18,6 +20,8 @@ struct TrendsScreen: View {
     @State var scrolled = false
     @State private var showDreams = false
     @State private var showExperiments = false
+    /// A card's own sheet is in front of the page.
+    @State private var sheetOpen = false
     private var showsSampleDreams: Bool { model.isDemo && model.demoScreen == "dream-diary" }
 
     /// What last week's read depends on: new data, a new day, and whether the app is in front (a read
@@ -69,6 +73,7 @@ struct TrendsScreen: View {
                             .pickerStyle(.segmented)
                             content(index)
                                 .privacyCover(privacyMode)
+                                .environment(\.pageInFront, inFront && !showDreams && !showExperiments && !sheetOpen)
                         } else if ring.syncProblem == .dataFromNewerVersion {
                             // The banner above already says why and what to do; nothing loads, so no card.
                             EmptyView()
@@ -91,6 +96,7 @@ struct TrendsScreen: View {
                     }
                     .padding(.top, Space.xs)
                     .padding(.bottom, Space.xxl + Space.xl)
+                    .onPreferenceChange(SheetOpenKey.self) { sheetOpen = $0 }
                 }
                 .dashPage()
                 .onAppear { if !showsSampleDreams { DreamDiaryModel.shared.load(sample: model.isDemo) } }
@@ -179,9 +185,9 @@ struct TrendsScreen: View {
     @ViewBuilder func content(_ index: DashboardIndex) -> some View {
         let shown = sampleLowActivity(Array(index.trends.suffix(range)))
         // Today is still in progress until its steps were read at or after 21:00 (the same rule as the
-        // score's band on Today): judged by the time of the read, not the clock now.
+        // score's band on Today): judged by the time of the read that these days come from, not the clock now.
         let todayInProgress = DashboardWording.activityInProgress(day: index.today, today: index.today,
-                                                                  stepsReadAt: ring.stepsAsOf)
+                                                                  stepsReadAt: dash.indexData.stepsAsOf)
         let activityInProgress = shown.last?.iso == index.today && shown.last?.activity != nil && todayInProgress
         // Today's steps are "so far" by the same rule (steps can come without a score).
         let stepsInProgress = shown.last?.iso == index.today && todayInProgress

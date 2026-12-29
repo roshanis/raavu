@@ -135,7 +135,9 @@ def test_info_plist_has_the_bluetooth_and_background_keys():
                          "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription",
                          "NSFaceIDUsageDescription", "NSMicrophoneUsageDescription"}
     # Both Health usage texts are set (HealthKit stops an app that asks without them), word for word.
-    assert info["NSHealthShareUsageDescription"] == "Raavu doesn't read anything from Health."
+    assert info["NSHealthShareUsageDescription"] == (
+        "After you turn this on in Raavu's settings, Raavu reads a day's workouts and their heart rate from Health "
+        "when you open that day's Activity card, and shows the ones recorded on your Apple Watch. It keeps no copy.")
     assert info["NSHealthUpdateUsageDescription"] == (
         "Raavu writes your ring's sleep and steps to the Health app on this iPhone, "
         "only after you turn this on in Raavu's settings.")
@@ -251,7 +253,7 @@ def test_widget_target_is_an_embedded_app_extension():
                                                                 ("7A000000000000000000002A", "RingWidget")]
     # The versions match the app's, or Xcode warns that they differ.
     for config in [*_configurations(text, "RingDiary").values(), *_configurations(text, "RingWidget").values()]:
-        assert "CURRENT_PROJECT_VERSION = 1;" in config and "MARKETING_VERSION = 0.7.2;" in config
+        assert "CURRENT_PROJECT_VERSION = 1;" in config and "MARKETING_VERSION = 0.7.3;" in config
     for config in _configurations(text, "RingWidget").values():
         assert "APPLICATION_EXTENSION_API_ONLY = YES;" in config and "SKIP_INSTALL = YES;" in config
         assert 'INFOPLIST_FILE = "Config/RingWidget-Info.plist";' in config
@@ -628,6 +630,7 @@ def test_a_widget_tap_opens_today_on_its_day():
     assert ("let day = request.reread(selected: selected, shownToday: index?.today, freshToday: fresh.today,\n"
             "                                         in: fresh.days)\n"
             "                index = fresh\n"
+            "                indexData = asked\n"
             "                show(day, store: store, force: true)\n") in dash
     assert "show(request.tapped(day, today: index?.today, in: days), store: store)" in dash
     assert ("    func choose(_ day: String?, store: PhoneRingStore?) {\n"

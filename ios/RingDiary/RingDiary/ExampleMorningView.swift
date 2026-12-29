@@ -20,12 +20,17 @@ struct ExampleMorningView: View {
         VStack(alignment: .leading, spacing: Space.l) {
             scores
             text(ExampleMorning.comparedWithYou).foregroundStyle(Ink.primary)
+                .accessibilityLabel("Example: \(ExampleMorning.comparedWithYou)")
             text(ExampleMorning.note).foregroundStyle(Ink.secondary)
+                .accessibilityLabel("Example: \(ExampleMorning.note)")
         }
         .dashCard()
         VStack(alignment: .leading, spacing: Space.l) {
-            Text(ExampleMorning.nightTitle).font(DashFont.cardTitle).foregroundStyle(Ink.primary)
-                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ExampleMorning.nightTitle).font(DashFont.cardTitle).foregroundStyle(Ink.primary)
+                    .accessibilityAddTraits(.isHeader)
+                text(ExampleMorning.label).foregroundStyle(Ink.secondary)
+            }
             ForEach(ExampleMorning.night) { row in
                 EndsRow {
                     VStack(alignment: .leading, spacing: 2) {
@@ -35,7 +40,8 @@ struct ExampleMorningView: View {
                 } trailing: {
                     Text(row.value).font(DashFont.rowNumber).foregroundStyle(Ink.primary)
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(row.spoken)
             }
             text(ExampleMorning.usual).foregroundStyle(Ink.secondary)
         }

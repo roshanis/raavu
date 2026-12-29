@@ -75,5 +75,6 @@ final class FeatureTourTests: XCTestCase {
         }
         XCTAssertEqual(ExampleMorning.night.count, Set(ExampleMorning.night.map(\.id)).count)
         for row in ExampleMorning.night { XCTAssertTrue(row.usual.hasPrefix("Usually "), row.usual) }
+        XCTAssertEqual(ExampleMorning.night[1].spoken, "Example: Resting heart rate, 56 bpm. Usually 57 bpm.")
     }
 }

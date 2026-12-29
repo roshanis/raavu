@@ -57,7 +57,7 @@ public struct RingLoggingPreferences: Codable, Equatable, Sendable {
         }
     }
 
-    /// Plain-language summary matching `RingSyncModel.loggingWords`.
+    /// Plain-language summary matching `SyncResult.settingsInWords`.
     public var summaryLine: String {
         let spo2 = spo2Enabled ? "on" : "off"
         let stress = stressEnabled ? "on" : "off"
@@ -91,7 +91,7 @@ public struct RingLoggingPreferences: Codable, Equatable, Sendable {
         extras.append("HRV")
         extras.append("temperature")
         let sensorList = Self.joinList(extras)
-        return "Overnight logging is on: heart rate every \(hrIntervalMinutes) minutes, plus \(sensorList). Tonight's readings will show tomorrow morning."
+        return "Overnight logging is on: heart rate every \(hrIntervalMinutes) minutes, plus \(sensorList). Tonight's readings will show after the first sync tomorrow morning."
     }
 
     private static func joinList(_ items: [String]) -> String {

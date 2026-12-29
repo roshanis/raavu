@@ -15,6 +15,7 @@ struct NightPreviewButton: View {
             .multilineTextAlignment(.leading)
             .frame(minHeight: 44, alignment: .leading)
             .sheet(isPresented: $isOpen) { NightPreviewSheet(evening: evening, bedMinute: bedMinute) }
+            .opensSheet(isOpen)
     }
 }
 

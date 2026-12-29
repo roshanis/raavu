@@ -2,7 +2,7 @@ import Foundation
 import HealthKit
 import RingHealth
 
-/// The only code in the app that talks to HealthKit. It asks to write two kinds, steps and sleep, and
+/// The only code in the app that writes to HealthKit (`HealthKitWorkouts` reads). It asks to write two kinds, steps and sleep, and
 /// reads nothing: no query of any sort, and no background delivery. It saves RingHealth's samples, each
 /// with its sync identifier and version (so Health replaces an older copy instead of adding a second one)
 /// and the fixed device "Ring" by "Colmi", model "R09"; and it deletes only what this app saved.

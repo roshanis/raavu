@@ -53,6 +53,22 @@ public enum FirstSetup {
         }
     }
 
+    /// What the flock of starlings (`Flock`) does on the ring's screen.
+    public enum Birds: Equatable, Sendable {
+        /// Loose, for as long as Raavu looks for the ring, connects to it or reads it for the first time.
+        case flying
+        /// In a ring: only when the screen says that the ring is ready. A later sync doesn't undo it.
+        case ring
+    }
+    /// Nil where they would say something that isn't so (a sync that stopped early) or stand beside a list or steps to follow.
+    public static func birds(_ phase: RingPhase, sync: FirstSync) -> Birds? {
+        switch phase {
+        case .looking, .connecting: return .flying
+        case .saved: return sync.isDone ? .ring : sync.isRunning ? .flying : nil
+        case .ready, .nothingFound, .found: return nil
+        }
+    }
+
     /// `searched`: a search has ended and its list is still open, also when a ring is saved ("Choose another ring").
     public static func phase(ringSaved: Bool, finding: Bool, connecting: Bool, searched: Bool, found: Int) -> RingPhase {
         if connecting { return .connecting }

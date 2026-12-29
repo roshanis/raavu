@@ -266,6 +266,28 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(known.toPass(profile), profile)
     }
 
+    /// The person changes the logging choice while a sync is setting the ring to the one before.
+    func testAChoiceMadeWhileASyncRanIsNotConfirmedByIt() throws {
+        let ten = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 10), .spo2(enabled: true)])
+        let thirty = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 30), .spo2(enabled: true)])
+        // Ten was sent and confirmed, then thirty was picked: the next sync sends it.
+        var known = SettingsKnown(confirmed: false)
+        known.take(ten.settings, for: ten, wanted: thirty)
+        XCTAssertEqual(known.toPass(thirty), thirty)
+        // Ten was sent, its read-back was lost and thirty was picked again: the thirty read before the write confirms nothing.
+        known = SettingsKnown(confirmed: false)
+        known.take(thirty.settings, for: ten, wanted: thirty)
+        XCTAssertEqual(known.toPass(thirty), thirty)
+        // The ring had ten for sure, a later read was cut short, and thirty was picked meanwhile: only ten was known.
+        known = SettingsKnown(confirmed: true)
+        known.take([.heartRate(enabled: true, intervalMinutes: 10)], for: ten, wanted: thirty)
+        XCTAssertEqual(known.toPass(thirty), thirty)
+        // Changed and changed back: the ring has it.
+        known = SettingsKnown(confirmed: false)
+        known.take(ten.settings, for: ten, wanted: ten)
+        XCTAssertNil(known.toPass(ten))
+    }
+
     /// The connection drops, or the ring answers with an error, right after the time was sent: the ring may have
     /// it, and the result doesn't say that it was set.
     func testATimeThatWentOutWithoutAGoodEndIsNotReportedAsSet() async throws {
@@ -1184,6 +1206,64 @@ final class SyncEngineTests: XCTestCase {
         let result = await h.run(SyncOptions(settingsProfile: profile))
         XCTAssertNil(result.failure)
         XCTAssertEqual(profile.unconfirmed(by: result.settings), [wanted])
+    }
+
+    /// The ring takes "every 10 min" and then the read-back is lost or the connection drops, before or after the
+    /// write's own answer: the old interval, read before the write, is never given as what the ring does.
+    func testASettingSentButNotReadBackIsNotConfirmed() async throws {
+        let ten = RingSetting.heartRate(enabled: true, intervalMinutes: 10)
+        let spo2 = RingSetting.spo2(enabled: true)
+        for step in ["read-back lost", "dropped at the read-back", "dropped at the write", "dropped at the second read-back"] {
+            let h = try SyncHarness(build: .owner, marker: .owner)
+            h.fake.settings = [.heartRate(enabled: true, intervalMinutes: 30), .spo2(enabled: false), .stress(enabled: true),
+                               .hrv(enabled: true), .temperature(enabled: false)]
+            let profile = try SettingsProfile([ten, spo2, .stress(enabled: true)])
+            // The first read of each kind, before any write, is answered from the ring's own settings.
+            func after(_ kind: SettingKind, _ replies: [FakeRing.Reply]) {
+                let before = h.fake.settings.first { $0.kind == kind }!
+                h.fake.script(.settingsRead(kind), [.uart(SyntheticRing.settingsRead(before))])
+                h.fake.script(.settingsRead(kind), replies)
+            }
+            switch step {
+            case "read-back lost": after(.heartRate, [])
+            case "dropped at the read-back": after(.heartRate, [.disconnect("gone")])
+            case "dropped at the write": h.fake.script(.settingsWrite(ten), [.disconnect("gone")])
+            default: after(.spo2, [.disconnect("gone")])
+            }
+            let result = await h.run(SyncOptions(settingsProfile: profile))
+            XCTAssertNotNil(result.failure, step)
+            XCTAssertTrue(h.fake.commands.contains(.settingsWrite(ten)), step)
+            switch step {
+            case "read-back lost":
+                XCTAssertEqual(result.settingsUnconfirmed, [.heartRate], step)
+                XCTAssertEqual(result.settingsDrift, [ten], step)
+                XCTAssertEqual(result.settingsInWords,
+                               "Heart rate not confirmed · SpO2 on · Stress on · HRV on · Temperature off", step)
+            case "dropped at the read-back":
+                XCTAssertEqual(result.settingsUnconfirmed, [.heartRate, .spo2], step)
+                XCTAssertEqual(result.settingsDrift, [ten, spo2], step)
+                XCTAssertEqual(result.settingsInWords,
+                               "Heart rate not confirmed · SpO2 not confirmed · Stress on · HRV on · Temperature off", step)
+            case "dropped at the write":
+                // SpO2 was never sent: what was read of it still holds.
+                XCTAssertEqual(result.settingsUnconfirmed, [.heartRate], step)
+                XCTAssertEqual(result.settingsDrift, [ten, spo2], step)
+                XCTAssertEqual(result.settingsInWords,
+                               "Heart rate not confirmed · SpO2 off · Stress on · HRV on · Temperature off", step)
+            default:
+                XCTAssertEqual(result.settingsUnconfirmed, [.spo2], step)
+                XCTAssertEqual(result.settingsDrift, [spo2], step)
+                XCTAssertEqual(result.settingsInWords,
+                               "Heart rate every 10 min · SpO2 not confirmed · Stress on · HRV on · Temperature off", step)
+            }
+            var known = SettingsKnown(confirmed: true)
+            known.take(result.settings, for: profile)
+            XCTAssertEqual(known.confirmed, false, step)
+            XCTAssertEqual(known.toPass(profile), profile, "the next whole sync puts it right: \(step)")
+            let next = await h.run(SyncOptions(settingsProfile: profile))
+            XCTAssertEqual(next.settingsUnconfirmed, [], step)
+            XCTAssertEqual(next.settingsInWords, "Heart rate every 10 min · SpO2 on · Stress on · HRV on · Temperature off", step)
+        }
     }
 
     func testTheTimeIsNotSentWhenAPartOfTheHistoryIsMissing() async throws {
