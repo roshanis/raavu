@@ -162,7 +162,12 @@ def test_another_ring_is_searched_for_only_after_the_note_about_the_readings():
     assert "Button(FirstSetup.chooseAnother) { ring.findRing() }" in button
     # A later settings read that is cut short takes no confirmation back, but the next whole sync gets the profile
     # again (RingKit: SettingsKnown), also after a relaunch.
-    assert "known.take(result.settings, for: desiredLoggingProfile)" in MODEL
+    # A sync is judged by the choice it began with, and a choice made while it ran is not confirmed by it.
+    assert MODEL.index("let logging = loggingPrefs") < MODEL.index("syncTask = Task {", MODEL.index("let logging = loggingPrefs"))
+    assert "rereadNight: rereadNight, logging: logging," in MODEL
+    assert "let loggingSent = PhoneRingStore.loggingProfile(for: logging)" in MODEL
+    assert "known.take(result.settings, for: loggingSent, wanted: desiredLoggingProfile)" in MODEL
+    assert "message = logging.appliedMessage" in MODEL
     assert "(profile ?? loggingKnown.toPass(desiredLoggingProfile))" in MODEL
     assert "SettingsKnown(confirmed: loggingIsOn, unread: defaults.bool(forKey: Key.loggingUnread))" in MODEL
     assert "defaults.set(known.unread, forKey: Key.loggingUnread)" in MODEL

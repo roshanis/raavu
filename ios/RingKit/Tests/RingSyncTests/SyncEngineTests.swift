@@ -266,6 +266,24 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(known.toPass(profile), profile)
     }
 
+    /// The person changes the logging choice while a sync is setting the ring to the one before.
+    func testAChoiceMadeWhileASyncRanIsNotConfirmedByIt() throws {
+        let ten = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 10), .spo2(enabled: true)])
+        let thirty = try SettingsProfile([.heartRate(enabled: true, intervalMinutes: 30), .spo2(enabled: true)])
+        // Ten was sent and confirmed, then thirty was picked: the next sync sends it.
+        var known = SettingsKnown(confirmed: false)
+        known.take(ten.settings, for: ten, wanted: thirty)
+        XCTAssertEqual(known.toPass(thirty), thirty)
+        // Ten was sent, its read-back was lost and thirty was picked again: the thirty read before the write confirms nothing.
+        known = SettingsKnown(confirmed: false)
+        known.take(thirty.settings, for: ten, wanted: thirty)
+        XCTAssertEqual(known.toPass(thirty), thirty)
+        // Changed and changed back: the ring has it.
+        known = SettingsKnown(confirmed: false)
+        known.take(ten.settings, for: ten, wanted: ten)
+        XCTAssertNil(known.toPass(ten))
+    }
+
     /// The connection drops, or the ring answers with an error, right after the time was sent: the ring may have
     /// it, and the result doesn't say that it was set.
     func testATimeThatWentOutWithoutAGoodEndIsNotReportedAsSet() async throws {

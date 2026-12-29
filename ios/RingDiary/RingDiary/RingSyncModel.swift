@@ -1021,6 +1021,7 @@ final class RingSyncModel: ObservableObject {
         // ones that differ, then reads each back (`SyncEngine.applyProfile`). Steps-only syncs never write.
         let writeProfile: SettingsProfile? = stepsOnly ? nil
             : (profile ?? loggingKnown.toPass(desiredLoggingProfile))
+        let logging = loggingPrefs   // the choice can change while the sync runs
         syncIsStepsOnly = stepsOnly
         phoneDataIsWhole = false
         syncFraction = 0
@@ -1053,7 +1054,8 @@ final class RingSyncModel: ObservableObject {
                 Task { @MainActor in RingSyncModel.shared.show(progress) }
             }
             self.finish(result, scope: scope, stepsOnly: stepsOnly, openedEarly: openedEarly, startedAt: startedAt,
-                        nightBefore: nightBefore, rereadNight: rereadNight, loggingAsked: profile != nil && !stepsOnly)
+                        nightBefore: nightBefore, rereadNight: rereadNight, logging: logging,
+                        loggingAsked: profile != nil && !stepsOnly)
         }
         // A sync started in the background gets the extra time iOS allows; when it runs out, the sync
         // stops, keeps what it stored, and the ring is let go.
@@ -1134,9 +1136,10 @@ final class RingSyncModel: ObservableObject {
 
     /// `nightBefore` is what the phone held of last night when the sync started, and `rereadNight`
     /// whether the sync set out to read the night again (`runSync`). `openedEarly`: an early read on
-    /// opening the app (`PhoneSyncLog.recording`).
+    /// opening the app (`PhoneSyncLog.recording`). `logging`: the logging choice when the sync started.
     private func finish(_ result: SyncResult?, scope: PullScope, stepsOnly: Bool, openedEarly: Bool,
-                        startedAt: Date, nightBefore: NightOnPhone, rereadNight: Bool, loggingAsked: Bool = false) {
+                        startedAt: Date, nightBefore: NightOnPhone, rereadNight: Bool,
+                        logging: RingLoggingPreferences, loggingAsked: Bool) {
         // Background time of its own for the summary read below and the widget's entry it writes, begun while
         // the sync's own time is still held (the defer ends that one). It ends once the Task below is done.
         let grace = BackgroundGrace.begin("Ring summary")
@@ -1180,12 +1183,13 @@ final class RingSyncModel: ObservableObject {
         }
         syncProblem = problem
         // The logging settings the ring reported (after any writes the sync made).
+        let loggingSent = PhoneRingStore.loggingProfile(for: logging)
         if !result.settings.isEmpty {
             var known = loggingKnown
-            known.take(result.settings, for: desiredLoggingProfile)
+            known.take(result.settings, for: loggingSent, wanted: desiredLoggingProfile)
             let isOn = known.confirmed == true
             // Cut short, a read says nothing new about the settings it didn't get to: their words stay as well.
-            if !isOn || desiredLoggingProfile.unconfirmed(by: result.settings).isEmpty {
+            if !isOn || loggingSent.unconfirmed(by: result.settings).isEmpty {
                 loggingSummary = Self.loggingWords(result.settings)
                 defaults.set(loggingSummary, forKey: Key.loggingSummary)
             }
@@ -1196,8 +1200,8 @@ final class RingSyncModel: ObservableObject {
         if loggingAsked {
             if result.settings.isEmpty {
                 message = RingWording.settingsNotRead(after: problem)
-            } else if desiredLoggingProfile.unconfirmed(by: result.settings).isEmpty {
-                message = loggingPrefs.appliedMessage
+            } else if loggingSent.unconfirmed(by: result.settings).isEmpty {
+                message = logging.appliedMessage
             } else {
                 message = "The ring didn't confirm every setting. Keep the ring close to the phone and try again."
             }
