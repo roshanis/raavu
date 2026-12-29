@@ -822,19 +822,40 @@ class TodayPageCoordinatorTest {
             lastSyncedText = "Synced 08:15"
         )
 
-        val resolvedFromTrends = TodayStateLogic.resolveRingBattery(
-            todayBattery = emptyFromBusyToday,
-            trendsBattery = goodBattery,
-            lastGoodBattery = null
-        )
-        assertTrue(resolvedFromTrends?.hasReadings == true)
-        assertEquals("78", resolvedFromTrends?.levelValue)
-        assertEquals("Synced 08:15", resolvedFromTrends?.lastSyncedText)
+        val olderToday52 = goodBattery.copy(levelValue = "52", lastSyncedText = "Synced 07:30")
+        val newerTrends19 = goodBattery.copy(levelValue = "19", lastSyncedText = "Synced 09:00")
 
-        val resolvedFromLastGood = TodayStateLogic.resolveRingBattery(
+        // Round 3 Small #2: Newer Trends (19%) in lastGoodBattery beats older Today (52%).
+        val resolvedNewerTrends = TodayStateLogic.resolveRingBattery(
+            lastGoodBattery = newerTrends19,
+            latestBattery = newerTrends19,
+            todayBattery = olderToday52,
+            trendsBattery = newerTrends19
+        )
+        assertTrue(resolvedNewerTrends?.hasReadings == true)
+        assertEquals("19", resolvedNewerTrends?.levelValue)
+        assertEquals("Synced 09:00", resolvedNewerTrends?.lastSyncedText)
+
+        // Round 3 Small #2: Genuine empty Today after switching/forgetting clears lastGoodBattery
+        // and must NOT let an older Trends page resurrect stale 52% readings!
+        val cleared = TodayStateLogic.updateLastGoodRingBattery(olderToday52, "no_data_yet", emptyFromBusyToday)
+        assertNull(cleared)
+        val resolvedEmptyAfterClear = TodayStateLogic.resolveRingBattery(
+            lastGoodBattery = cleared,
+            latestBattery = emptyFromBusyToday,
             todayBattery = emptyFromBusyToday,
-            trendsBattery = emptyFromBusyToday,
-            lastGoodBattery = goodBattery
+            trendsBattery = olderToday52
+        )
+        assertFalse(resolvedEmptyAfterClear?.hasReadings == true)
+        assertEquals("Synced 08:15", resolvedEmptyAfterClear?.lastSyncedText)
+
+        // Busy Today keeps lastGoodBattery (78%) while taking Today's fresher lastSyncedText.
+        val keptOnBusy = TodayStateLogic.updateLastGoodRingBattery(goodBattery, "first_sync_running", emptyFromBusyToday)
+        val resolvedFromLastGood = TodayStateLogic.resolveRingBattery(
+            lastGoodBattery = keptOnBusy,
+            latestBattery = emptyFromBusyToday,
+            todayBattery = emptyFromBusyToday,
+            trendsBattery = goodBattery
         )
         assertTrue(resolvedFromLastGood?.hasReadings == true)
         assertEquals("78", resolvedFromLastGood?.levelValue)
@@ -867,8 +888,8 @@ class TodayPageCoordinatorTest {
 
     @Test
     fun storeErrorBusyRetainsReadableTrendsPageWithoutReplacingIt() {
-        // Round 2 Small #3: `StoreError.busy` (`emptyState == "first_sync_running"`) must keep an
-        // existing readable Trends page on screen, just like `cannot_open_data`.
+        // Round 2 Small #3 & Round 3 Small #3: `StoreError.busy` (`emptyState == "first_sync_running"`)
+        // keeps an existing readable Trends page ONLY when its range and calendar day match the request.
         val readable = TrendsPageSnapshot(
             snapshotGeneration = 10L,
             emptyState = null,
@@ -895,23 +916,58 @@ class TodayPageCoordinatorTest {
             explainers = emptyMap(),
             footerLines = emptyList()
         )
-        val busy = readable.copy(
+        val busySameRangeAndDay = readable.copy(
             snapshotGeneration = 11L,
             emptyState = "first_sync_running",
             hasData = false,
             emptyMessage = "Your ring is syncing…",
             emptySpinning = true
         )
+        val busyDifferentRange = busySameRangeAndDay.copy(snapshotGeneration = 12L, rangeDays = 30)
+        val busyDifferentDay = busySameRangeAndDay.copy(snapshotGeneration = 13L, todayIso = "2026-11-17")
+        val busyDifferentRangeAndDay = busySameRangeAndDay.copy(
+            snapshotGeneration = 14L,
+            rangeDays = 30,
+            todayIso = "2026-11-17"
+        )
         val noData = readable.copy(
-            snapshotGeneration = 12L,
+            snapshotGeneration = 15L,
             emptyState = "no_data_yet",
             hasData = false
         )
 
-        assertTrue(TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busy))
-        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(null, busy))
-        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(noData, busy))
+        assertTrue(TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busySameRangeAndDay))
+        assertFalse(
+            "Busy 30-day read must not retain stale 7-day Trends page",
+            TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busyDifferentRange)
+        )
+        assertFalse(
+            "Busy read after midnight must not retain yesterday's Trends page",
+            TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busyDifferentDay)
+        )
+        assertFalse(
+            "Busy 30-day read after midnight must not retain yesterday's 7-day page",
+            TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, busyDifferentRangeAndDay)
+        )
+        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(null, busySameRangeAndDay))
+        assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(noData, busySameRangeAndDay))
         assertFalse(TodayStateLogic.shouldRetainReadableTrendsOnBusy(readable, noData))
+    }
+
+    @Test
+    fun wallDayIsoUsesGregorianCalendarEvenUnderThaiLocale() {
+        // Round 3 Small #4: `wallDayIso` must always return a Gregorian ISO year (2026), never
+        // a Buddhist Era year (2569) when the phone locale uses a non-Gregorian calendar.
+        val saved = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("th-TH"))
+            // 2026-11-16T14:30:00Z == 2026-11-16 08:30 America/Chicago
+            assertEquals("2026-11-16", MainActivity.wallDayIso("America/Chicago", 1_794_839_400L))
+            Locale.setDefault(Locale.forLanguageTag("ja-JP-u-ca-japanese"))
+            assertEquals("2026-11-16", MainActivity.wallDayIso("America/Chicago", 1_794_839_400L))
+        } finally {
+            Locale.setDefault(saved)
+        }
     }
 
     @Test

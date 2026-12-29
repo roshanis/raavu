@@ -35,6 +35,7 @@ import local.example.raavu.ui.TodayPageCoordinator
 import local.example.raavu.ui.TodayStateLogic
 import local.example.raavu.ui.TrendsPageCoordinator
 import java.util.Calendar
+import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
@@ -143,6 +144,7 @@ class MainActivity : ComponentActivity() {
     private var syncStatusState by mutableStateOf<SyncStatus?>(null)
     private var syncInitErrorState by mutableStateOf<EngineError?>(null)
     private var lastGoodRingBattery by mutableStateOf<RingBatteryInfo?>(null)
+    private var latestRingBattery by mutableStateOf<RingBatteryInfo?>(null)
 
     internal val currentNightNumbersDay: String? get() = nightNumbersDay
     internal val isMorningOpen: Boolean get() = morningOpen
@@ -330,9 +332,10 @@ class MainActivity : ComponentActivity() {
                 syncStatus = syncStatusState,
                 syncInitError = syncInitErrorState,
                 ringBattery = TodayStateLogic.resolveRingBattery(
+                    lastGoodBattery = lastGoodRingBattery,
+                    latestBattery = latestRingBattery,
                     todayBattery = todaySnapshotState?.ringBattery,
-                    trendsBattery = trendsSnapshotState?.ringBattery,
-                    lastGoodBattery = lastGoodRingBattery
+                    trendsBattery = trendsSnapshotState?.ringBattery
                 ),
                 isRefreshingRing = isRefreshingRing,
                 onRefreshRing = { onPullToRefreshRing() },
@@ -562,6 +565,7 @@ class MainActivity : ComponentActivity() {
                 sampleClockUnixSeconds = null
                 requestedDayIso = null
                 lastGoodRingBattery = null
+                latestRingBattery = null
             }
             lastLoadedDataGeneration = latest.dataGeneration
             lastTodaySyncFingerprint = syncUiFingerprint(latest)
@@ -820,7 +824,7 @@ class MainActivity : ComponentActivity() {
             ).joinToString("|")
 
         fun wallDayIso(timeZoneId: String, unixSeconds: Long): String {
-            val cal = Calendar.getInstance(TimeZone.getTimeZone(timeZoneId))
+            val cal = GregorianCalendar(TimeZone.getTimeZone(timeZoneId), Locale.US)
             cal.timeInMillis = unixSeconds * 1000L
             return String.format(
                 Locale.US,
@@ -909,6 +913,7 @@ class MainActivity : ComponentActivity() {
                     sampleClockUnixSeconds = null
                     requestedDayIso = null
                     lastGoodRingBattery = null
+                    latestRingBattery = null
                 }
                 lastLoadedDataGeneration = status.dataGeneration
                 lastTodaySyncFingerprint = fingerprint
@@ -938,6 +943,7 @@ class MainActivity : ComponentActivity() {
                     activeDbPath = syncDbPath
                     sampleClockUnixSeconds = null
                     lastGoodRingBattery = null
+                    latestRingBattery = null
                 }
                 lastTrendsLoadedDataGeneration = status.dataGeneration
                 lastTrendsSyncFingerprint = fingerprint
@@ -1083,6 +1089,7 @@ class MainActivity : ComponentActivity() {
                     incomingEmptyState = snap.emptyState,
                     incomingBattery = snap.ringBattery
                 )
+                snap.ringBattery?.let { latestRingBattery = it }
                 lastError = null
                 if (snap.emptyState == null) {
                     lastScores = snap.toDayScores()
@@ -1359,6 +1366,7 @@ class MainActivity : ComponentActivity() {
                     incomingEmptyState = snap.emptyState,
                     incomingBattery = snap.ringBattery
                 )
+                snap.ringBattery?.let { latestRingBattery = it }
             }
             is EngineResult.Failure -> {
                 if (!trendsCoordinator.shouldApplyError(requestId)) return

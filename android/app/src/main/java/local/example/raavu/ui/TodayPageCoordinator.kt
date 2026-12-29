@@ -443,8 +443,8 @@ object TodayStateLogic {
 
     /**
      * Keeps a readable Trends page on screen when a concurrent sync causes `StoreError.busy`
-     * (`emptyState == "first_sync_running"`) instead of replacing it with an empty spinner card
-     * (Round 2 Small #3).
+     * (`emptyState == "first_sync_running"`) ONLY when its range and calendar day match the
+     * request (Round 2 Small #3, tightened in Round 3 Small #3).
      */
     fun shouldRetainReadableTrendsOnBusy(
         existing: TrendsPageSnapshot?,
@@ -453,30 +453,38 @@ object TodayStateLogic {
         existing != null &&
             existing.emptyState == null &&
             existing.hasData &&
-            incoming.emptyState == "first_sync_running"
+            incoming.emptyState == "first_sync_running" &&
+            existing.rangeDays == incoming.rangeDays &&
+            existing.todayIso == incoming.todayIso
 
     /**
-     * Picks the battery header for Ring while keeping the last good battery readings across a
-     * busy or failed Today/Trends read instead of letting an empty fallback overwrite good data,
-     * while preserving the freshest `lastSyncedText` (Round 2 Small #2).
+     * Picks the battery header for Ring from the newest Today/Trends result: uses
+     * `lastGoodBattery` first (so newer Trends beats older Today and transient busy/failed reads
+     * never hide good battery readings), merges the freshest `lastSyncedText`, and when
+     * `lastGoodBattery` is cleared by a genuine empty answer (`latestBattery` with
+     * `hasReadings == false`), returns that empty answer so an older page cannot resurrect stale
+     * battery readings (Round 2 Small #2, tightened in Round 3 Small #2).
      */
     fun resolveRingBattery(
+        lastGoodBattery: RingBatteryInfo?,
+        latestBattery: RingBatteryInfo?,
         todayBattery: RingBatteryInfo?,
-        trendsBattery: RingBatteryInfo?,
-        lastGoodBattery: RingBatteryInfo?
+        trendsBattery: RingBatteryInfo?
     ): RingBatteryInfo? {
-        val good = todayBattery?.takeIf { it.hasReadings }
-            ?: trendsBattery?.takeIf { it.hasReadings }
-            ?: lastGoodBattery?.takeIf { it.hasReadings }
-        val freshestLastSynced = todayBattery?.lastSyncedText ?: trendsBattery?.lastSyncedText
-        if (good != null) {
-            return if (freshestLastSynced != null && freshestLastSynced != good.lastSyncedText) {
-                good.copy(lastSyncedText = freshestLastSynced)
+        val freshestLastSynced = latestBattery?.lastSyncedText
+            ?: todayBattery?.lastSyncedText
+            ?: trendsBattery?.lastSyncedText
+        if (lastGoodBattery != null && lastGoodBattery.hasReadings) {
+            return if (freshestLastSynced != null && freshestLastSynced != lastGoodBattery.lastSyncedText) {
+                lastGoodBattery.copy(lastSyncedText = freshestLastSynced)
             } else {
-                good
+                lastGoodBattery
             }
         }
-        return todayBattery ?: trendsBattery ?: lastGoodBattery
+        if (latestBattery != null) {
+            return latestBattery
+        }
+        return todayBattery ?: trendsBattery
     }
 
     /**

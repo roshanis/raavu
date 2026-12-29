@@ -643,8 +643,15 @@ final class TrendsAndRingBridgeTests: XCTestCase {
             rhrAllText.contains("interval set in Ring's sensor logging settings"),
             "Resting HR explainer must not imply ring always matches currently chosen UI interval: \(rhrAllText)"
         )
-        XCTAssertTrue(rhrAllText.contains("With only two readings it is their average, and with one it is that reading."))
-        XCTAssertTrue(rhrAllText.contains("The ring reads your heart rate every 5 to 30 minutes, depending on its logging settings, so it can miss your true lowest point."))
+        XCTAssertTrue(
+            rhrAllText.contains("Your resting heart rate while you slept, in beats per minute: the middle one of your 3 lowest readings of the night, so one odd low reading does not set it. With only two readings it is their average, and with one it is that reading."),
+            "Resting HR explainer must state the exact three-lowest / two-average / single-reading rule: \(rhrAllText)"
+        )
+        XCTAssertTrue(
+            rhrAllText.contains("The ring reads your heart rate at intervals, not all the time, so it can miss your true lowest point."),
+            "Resting HR explainer must use the interval-agnostic howSure sentence: \(rhrAllText)"
+        )
+        XCTAssertFalse(rhrAllText.contains("every 5 to 30 minutes"))
 
         XCTAssertTrue(AndroidWording.ringFooter.contains("the ring you chose"))
         XCTAssertFalse(AndroidWording.ringFooter.contains("paired to this phone"))
@@ -1133,6 +1140,31 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         XCTAssertFalse(finalSnap.message?.contains("didn't confirm") == true)
         XCTAssertTrue(finalSnap.message?.contains("5 minutes") == true)
         XCTAssertTrue(finalSnap.message?.contains("still need to be applied") == true)
+
+        // Round 3 Small #1: Returning saved settings back to the confirmed ones (5 min) drops
+        // "Your newer logging changes still need to be applied.".
+        let reverted = controller.setLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: nil, stressEnabled: nil)
+        XCTAssertEqual(reverted.message, AndroidWording.loggingAppliedMessage(for: requestedPrefs))
+        XCTAssertFalse(reverted.message?.contains("still need to be applied") == true)
+
+        // Also check any later change after a pending-changes banner drops the pending suffix.
+        _ = controller.setLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: false, stressEnabled: true)
+        let secondReq = RingLoggingPreferences(hrIntervalMinutes: 10, spo2Enabled: false, stressEnabled: true)
+        _ = controller.turnOnLogging(timeZone: tz)
+        let startDeadline2 = Date().addingTimeInterval(10)
+        while Date() < startDeadline2 && !controller.statusSnapshot().isSyncing {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        XCTAssertTrue(controller.statusSnapshot().isSyncing)
+        _ = controller.setLoggingPreferences(hrIntervalMinutes: 15, spo2Enabled: nil, stressEnabled: nil)
+        await controller.waitForIdle()
+        XCTAssertEqual(
+            controller.statusSnapshot().message,
+            AndroidWording.loggingAppliedWithPendingChangesMessage(for: secondReq)
+        )
+        let changedAgain = controller.setLoggingPreferences(hrIntervalMinutes: 30, spo2Enabled: nil, stressEnabled: nil)
+        XCTAssertEqual(changedAgain.message, AndroidWording.loggingAppliedMessage(for: secondReq))
+        XCTAssertFalse(changedAgain.message?.contains("still need to be applied") == true)
         #endif
     }
 

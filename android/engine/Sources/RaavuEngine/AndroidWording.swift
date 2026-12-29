@@ -56,10 +56,13 @@ public enum AndroidWording {
         return "Overnight logging is on: heart rate every \(prefs.hrIntervalMinutes) minutes, plus \(sensorList). Tonight's readings will show after your next sync."
     }
 
+    public static let pendingLoggingChangesSuffix =
+        " Your newer logging changes still need to be applied."
+
     /// Confirmation shown when Apply succeeded for `prefs`, while newer edits were made mid-sync
     /// and still need to be applied to the ring.
     public static func loggingAppliedWithPendingChangesMessage(for prefs: RingLoggingPreferences) -> String {
-        loggingAppliedMessage(for: prefs) + " Your newer logging changes still need to be applied."
+        loggingAppliedMessage(for: prefs) + pendingLoggingChangesSuffix
     }
 
     /// Normalizes a BCP-47 locale tag to English with the phone's region only (`en-US`, `en-DE`,

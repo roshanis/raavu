@@ -478,6 +478,9 @@ public final class AndroidSyncController: @unchecked Sendable {
                     }
                     if message == Self.couldNotSaveLoggingSettingsMessage {
                         message = nil
+                    } else if let currentMessage = message,
+                              currentMessage.hasSuffix(AndroidWording.pendingLoggingChangesSuffix) {
+                        message = String(currentMessage.dropLast(AndroidWording.pendingLoggingChangesSuffix.count))
                     }
                 } catch {
                     message = Self.couldNotSaveLoggingSettingsMessage
@@ -1293,15 +1296,31 @@ public final class AndroidSyncController: @unchecked Sendable {
                     )
                 }
                 if !result.settings.isEmpty {
-                    let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
-                    var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
-                    known.take(result.settings, for: desired)
-                    let isOn = known.confirmed == true
-                    if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
-                        s.loggingSummary = Self.loggingWords(result.settings)
+                    let prefsChangedDuringSync = (s.loggingPrefs != requestedLoggingPrefs)
+                    if prefsChangedDuringSync {
+                        // Round 3 Blocker 1: This sync started with `requestedLoggingPrefs`, not
+                        // the newer `s.loggingPrefs`, so it cannot confirm `s.loggingPrefs` (e.g.
+                        // when a lost write read-back falls back to the pre-write value in
+                        // SyncEngine and happens to equal a setting toggled back mid-sync). Keep
+                        // `loggingIsOn = false` so Apply stays offered and the next whole sync
+                        // sends `s.loggingPrefs`.
+                        let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
+                        if requestedProfile.unconfirmed(by: result.settings).isEmpty {
+                            s.loggingSummary = Self.loggingWords(result.settings)
+                        }
+                        s.loggingIsOn = false
+                        s.loggingUnread = false
+                    } else {
+                        let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
+                        var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
+                        known.take(result.settings, for: desired)
+                        let isOn = known.confirmed == true
+                        if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
+                            s.loggingSummary = Self.loggingWords(result.settings)
+                        }
+                        s.loggingIsOn = isOn
+                        s.loggingUnread = known.unread
                     }
-                    s.loggingIsOn = isOn
-                    s.loggingUnread = known.unread
                 }
                 if hasDataNow {
                     s.phoneHasData = true

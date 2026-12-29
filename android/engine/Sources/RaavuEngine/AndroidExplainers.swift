@@ -224,7 +224,7 @@ public enum AndroidExplainers {
                     .text("It feeds Readiness (25 out of 100) through its 7-night average."),
                 ],
                 howSure: [
-                    .text("The ring reads your heart rate every 5 to 30 minutes, depending on its logging settings, so it can miss your true lowest point."),
+                    .text("The ring reads your heart rate at intervals, not all the time, so it can miss your true lowest point."),
                     .text("Your 14-day average appears once there are readings on 3 of the 14 nights before. Your usual range needs readings on 21 of the 28 nights before the last week."),
                 ]
             )

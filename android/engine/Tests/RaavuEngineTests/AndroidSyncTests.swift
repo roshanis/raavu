@@ -2730,5 +2730,170 @@ final class AndroidSyncTests: XCTestCase {
         _ = controller.cancelSync()
         await controller.waitForIdle()
     }
+
+    /// Helper for Round 3 Blocker 1: runs an Apply where the user toggles a setting back to its
+    /// pre-write value mid-sync while ONLY the post-write verification read-back is lost. Verifies
+    /// `loggingIsOn` stays `false` (Apply remains offered) and the next ordinary whole sync writes
+    /// the user's restored setting back to the ring and confirms it.
+    private func verifyApplyToggledBackWithLostReadBack(
+        name: String,
+        applyEdit: (AndroidSyncController) -> Void,
+        midSyncRevert: @escaping @Sendable (AndroidSyncController) -> Void,
+        isTargetWrite: @escaping @Sendable ([UInt8]) -> Bool,
+        isTargetRead: @escaping @Sendable ([UInt8]) -> Bool,
+        isRestoringWrite: @escaping @Sendable ([UInt8]) -> Bool,
+        expectedSummarySubstring: String
+    ) async throws {
+        let subDir = tempDir.appendingPathComponent("blocker1-\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let dbPath = subDir.appendingPathComponent("ring.db").path
+        let day = try XCTUnwrap(RingDay(iso: "2026-11-16"))
+        let address = try XCTUnwrap(RingAddress(bytes: [0x02, 0x00, 0xFF, 0x00, 0xFF, 0x00]))
+        let peripheralID = UUID()
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let fixedInstant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-16T14:30:00Z"))
+
+        let fake = FakeRing(today: day)
+        let radio = MockAndroidRadio(phoneBindingTag: "phone-a-tag")
+        wireFakeRing(fake, radio: radio, peripheralID: peripheralID, address: address)
+
+        let fastTimeouts = SyncTimeouts(
+            connect: .seconds(2),
+            discovery: .seconds(2),
+            firstReply: .milliseconds(250),
+            stall: .milliseconds(200),
+            request: .milliseconds(250),
+            bigDataRequest: .seconds(2),
+            optionalReply: .milliseconds(50),
+            endMarkerGrace: .milliseconds(50),
+            bigDataFrameGap: .milliseconds(50),
+            settle: .milliseconds(20)
+        )
+        let controller = try AndroidSyncController(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            timeZone: zone,
+            radio: radio,
+            timeouts: fastTimeouts,
+            searchDuration: .milliseconds(80),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(40),
+            now: { fixedInstant }
+        )
+        radio.controller = controller
+
+        // 1. Pair and complete initial full sync so standard profile (HR 30 min, SpO2 on) is confirmed.
+        _ = controller.startSearch(timeZone: zone)
+        await controller.waitForIdle()
+        _ = controller.chooseRing(peripheralID: peripheralID, confirmed: false, timeZone: zone)
+        await controller.waitForIdle()
+        XCTAssertEqual(controller.statusSnapshot().loggingIsOn, true)
+
+        // 2. Apply the changed setting; when the write hits the ring, toggle the setting back
+        //    mid-sync and drop ONLY the subsequent verification read-back reply.
+        applyEdit(controller)
+        XCTAssertEqual(controller.statusSnapshot().loggingIsOn, false)
+
+        let baseOnWrite = try XCTUnwrap(radio.onWrite)
+        let interceptLock = NSLock()
+        var sawWrite = false
+        var sawDroppedReadBack = false
+        radio.onWrite = { call, r in
+            if isTargetWrite(call.bytes) {
+                interceptLock.withLock { sawWrite = true }
+                // Toggle setting back during sync while the fake ring accepts the write.
+                midSyncRevert(controller)
+                return baseOnWrite(call, r)
+            }
+            let shouldDrop = interceptLock.withLock { () -> Bool in
+                if sawWrite && !sawDroppedReadBack && isTargetRead(call.bytes) {
+                    sawDroppedReadBack = true
+                    return true
+                }
+                return false
+            }
+            if shouldDrop {
+                DispatchQueue.global().async {
+                    r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                }
+                return nil
+            }
+            return baseOnWrite(call, r)
+        }
+
+        _ = controller.turnOnLogging(timeZone: zone)
+        await controller.waitForIdle()
+
+        XCTAssertTrue(interceptLock.withLock { sawWrite }, "Expected Apply write to reach the fake ring (\(name))")
+        XCTAssertTrue(interceptLock.withLock { sawDroppedReadBack }, "Expected post-write read-back to be dropped (\(name))")
+
+        let afterApply = controller.statusSnapshot()
+        XCTAssertFalse(afterApply.isSyncing)
+        XCTAssertEqual(
+            afterApply.loggingIsOn,
+            false,
+            "Round 3 Blocker 1: lost read-back after mid-sync revert must NOT mark loggingIsOn=true (\(name))"
+        )
+        XCTAssertEqual(
+            afterApply.message,
+            "The ring didn't confirm every setting. Keep the ring close to the phone and try again."
+        )
+
+        // 3. Restore all ring replies and run an ordinary whole sync: because loggingIsOn stayed
+        //    false, this sync MUST send the profile and write the reverted setting back to the ring!
+        let nextSyncWritesLock = NSLock()
+        var nextSyncWrites: [[UInt8]] = []
+        radio.onWrite = { call, r in
+            nextSyncWritesLock.withLock { nextSyncWrites.append(call.bytes) }
+            return baseOnWrite(call, r)
+        }
+
+        _ = controller.startSync(timeZone: zone)
+        await controller.waitForIdle()
+
+        let recordedWrites = nextSyncWritesLock.withLock { nextSyncWrites }
+        XCTAssertTrue(
+            recordedWrites.contains(where: isRestoringWrite),
+            "Next ordinary whole sync must write the reverted setting back to the ring (\(name))"
+        )
+        let afterNext = controller.statusSnapshot()
+        XCTAssertEqual(afterNext.loggingIsOn, true)
+        XCTAssertTrue(
+            afterNext.loggingSummary?.contains(expectedSummarySubstring) == true,
+            "Expected confirmed summary containing '\(expectedSummarySubstring)', got: \(String(describing: afterNext.loggingSummary))"
+        )
+    }
+
+    func testApplySpO2OffToggledBackOnMidSyncWithLostReadBackKeepsApplyAndNextSyncWritesSpO2On() async throws {
+        try await verifyApplyToggledBackWithLostReadBack(
+            name: "spo2",
+            applyEdit: { ctrl in
+                _ = ctrl.setLoggingPreferences(hrIntervalMinutes: nil, spo2Enabled: false, stressEnabled: nil)
+            },
+            midSyncRevert: { ctrl in
+                _ = ctrl.setLoggingPreferences(hrIntervalMinutes: nil, spo2Enabled: true, stressEnabled: nil)
+            },
+            isTargetWrite: { $0.count == 16 && $0[0] == 0x2C && $0[1] == 0x02 && $0[2] == 0x00 },
+            isTargetRead: { $0.count == 16 && $0[0] == 0x2C && $0[1] == 0x01 },
+            isRestoringWrite: { $0.count == 16 && $0[0] == 0x2C && $0[1] == 0x02 && $0[2] == 0x01 },
+            expectedSummarySubstring: "SpO2 on"
+        )
+    }
+
+    func testApplyHeartRate5ToggledBackTo30MidSyncWithLostReadBackKeepsApplyAndNextSyncWritesHR30() async throws {
+        try await verifyApplyToggledBackWithLostReadBack(
+            name: "hr30",
+            applyEdit: { ctrl in
+                _ = ctrl.setLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: nil, stressEnabled: nil)
+            },
+            midSyncRevert: { ctrl in
+                _ = ctrl.setLoggingPreferences(hrIntervalMinutes: 30, spo2Enabled: nil, stressEnabled: nil)
+            },
+            isTargetWrite: { $0.count == 16 && $0[0] == 0x16 && $0[1] == 0x02 && $0[2] == 0x01 && $0[3] == 5 },
+            isTargetRead: { $0.count == 16 && $0[0] == 0x16 && $0[1] == 0x01 },
+            isRestoringWrite: { $0.count == 16 && $0[0] == 0x16 && $0[1] == 0x02 && $0[2] == 0x01 && $0[3] == 30 },
+            expectedSummarySubstring: "Heart rate every 30 min"
+        )
+    }
     #endif
 }

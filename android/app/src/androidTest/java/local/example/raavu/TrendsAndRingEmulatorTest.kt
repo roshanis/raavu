@@ -52,6 +52,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.Calendar
+import java.util.GregorianCalendar
+import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -1147,16 +1149,15 @@ class TrendsAndRingEmulatorTest {
 
     @Test
     fun trendsReloadsAfterSyncAndRingKeepsBatteryEvenWhenFirstTodayReadFailed() {
-        // Round 2 Small #2 & #4: When Today's first read fails (`initialPageLoaded == false`),
-        // switching to Trends and completing a sync still reloads Trends with the new data AND
-        // Ring still displays the battery readings from Trends/lastGoodRingBattery.
+        // Round 2 Small #2 & #4 + Round 3 Small #5: When Today's first read fails
+        // (`initialPageLoaded == false`), switching to Trends and completing a sync still reloads
+        // Trends AFTER the sync has ended with a changed value (42% -> 76%), AND Ring displays
+        // the updated 76% battery from Trends/lastGoodRingBattery.
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val seedDb = seedTempSampleDb(context, SAMPLE_DAY)
         val syncDb = SampleDataSupport.syncDatabaseFile(context)
-        seedDb.copyTo(syncDb, overwrite = true)
 
         val reinit = RaavuSyncHost.resetAndReconfigure(context)
-        assertTrue("Expected reconfigure on seeded ring-debug.db: $reinit", reinit is EngineResult.Success)
+        assertTrue("Expected reconfigure: $reinit", reinit is EngineResult.Success)
         val pretendOn = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
         assertTrue("Expected pretend mode on: $pretendOn", pretendOn is EngineResult.Success)
         RaavuSyncHost.engineClient.resetPretendRing()
@@ -1176,9 +1177,44 @@ class TrendsAndRingEmulatorTest {
             Thread.sleep(30L)
         }
 
+        // Replace battery_log with a single older 42% reading (1 hour ago in device timezone) and
+        // reopen the store so Trends initially loads 42% while the next sync writes the pretend
+        // ring's 76% reading.
+        val oneHourAgoMs = System.currentTimeMillis() - 3_600_000L
+        val oneHourAgoSec = (oneHourAgoMs / 1000L).toDouble()
+        val oneHourAgoCal = GregorianCalendar(TimeZone.getDefault(), Locale.US).apply {
+            timeInMillis = oneHourAgoMs
+        }
+        val oneHourAgoTs = String.format(
+            Locale.US,
+            "%04d-%02d-%02dT%02d:%02d",
+            oneHourAgoCal.get(Calendar.YEAR),
+            oneHourAgoCal.get(Calendar.MONTH) + 1,
+            oneHourAgoCal.get(Calendar.DAY_OF_MONTH),
+            oneHourAgoCal.get(Calendar.HOUR_OF_DAY),
+            oneHourAgoCal.get(Calendar.MINUTE)
+        )
+        SQLiteDatabase.openDatabase(syncDb.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("DELETE FROM battery_log")
+            db.execSQL("INSERT INTO battery_log (ts, percent, charging, source) VALUES ('$oneHourAgoTs', 42, 0, 'test')")
+        }
+        val stateFile = File(context.filesDir, "raavu-sync-state.json")
+        if (stateFile.exists()) {
+            val stateObj = JSONObject(stateFile.readText())
+            stateObj.remove("batterySinceISO")
+            stateObj.optJSONObject("lastSync")?.apply {
+                put("atUnixSeconds", oneHourAgoSec)
+                put("battery", 42)
+                put("batteryAtUnixSeconds", oneHourAgoSec)
+            }
+            stateFile.writeText(stateObj.toString())
+        }
+        val reopen = RaavuSyncHost.resetAndReconfigure(context)
+        assertTrue("Expected reopen after seeding 42% battery: $reopen", reopen is EngineResult.Success)
+        val pretendOnAgain = RaavuSyncHost.engineClient.setPretendRingMode(enabled = true, fastPace = true)
+        assertTrue("Expected pretend mode re-enabled: $pretendOnAgain", pretendOnAgain is EngineResult.Success)
+
         TodayTestOverrides.autoSampleEnabled = false
-        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
-        TodayTestOverrides.clockUnixSecondsProvider = { unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO) }
         TodayTestOverrides.failTodayPageOnce = true
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -1191,42 +1227,41 @@ class TrendsAndRingEmulatorTest {
                 assertTrue("Sync host succeeded, so isSyncInitialized must be true", activity.isSyncInitialized)
             }
 
-            // Open Trends -> loads cleanly even though Today failed.
+            // Open Trends -> loads cleanly with initial 42% battery even though Today failed.
             composeRule.onNodeWithTag("tab_trends").performClick()
             composeRule.waitUntil(15_000L) {
-                var loaded = false
-                scenario.onActivity { loaded = it.lastTrendsSnapshot?.hasData == true }
-                loaded
+                var snap: local.example.raavu.engine.TrendsPageSnapshot? = null
+                scenario.onActivity { snap = it.lastTrendsSnapshot }
+                snap != null && snap!!.hasData && snap!!.ringBattery?.levelValue == "42" && !snap!!.showUpdating
             }
-            val genBefore = run {
-                var g = -1L
-                scenario.onActivity { g = it.lastTrendsSnapshot?.snapshotGeneration ?: -1L }
-                g
-            }
-            assertTrue("Expected positive Trends snapshotGeneration before sync", genBefore > 0L)
 
             // Run a pretend sync while Today is still failed (`initialPageLoaded == false`):
-            // Trends MUST still reload when the sync ends, and Today must stay un-bypassed!
+            // Wait until the sync has actually ENDED, then verify Trends reloads AFTER completion
+            // with the changed 76% battery value (cannot pass on a sync-start reload of 42%).
             val lastSyncBefore = RaavuSyncHost.latestStatus!!.lastSync!!.atUnixSeconds
             RaavuSyncHost.startSync()
             composeRule.waitUntil(20_000L) {
                 val st = RaavuSyncHost.latestStatus
-                var g = -1L
-                scenario.onActivity { g = it.lastTrendsSnapshot?.snapshotGeneration ?: -1L }
                 st != null && !st.isSyncing &&
-                    (st.lastSync?.atUnixSeconds ?: 0.0) > lastSyncBefore &&
-                    g > genBefore
+                    (st.lastSync?.atUnixSeconds ?: 0.0) > lastSyncBefore
+            }
+            composeRule.waitUntil(15_000L) {
+                var snap: local.example.raavu.engine.TrendsPageSnapshot? = null
+                scenario.onActivity { snap = it.lastTrendsSnapshot }
+                snap != null &&
+                    !snap!!.showUpdating &&
+                    snap!!.ringBattery?.levelValue == "76"
             }
             scenario.onActivity { activity ->
                 assertFalse("Sync reload of Trends must not bypass Today's failed-start state", activity.isInitialPageLoaded)
             }
 
-            // Open Ring -> Ring keeps the good battery readings from Trends/lastGoodRingBattery!
+            // Open Ring -> Ring displays the updated 76% battery from Trends/lastGoodRingBattery!
             composeRule.onNodeWithTag("tab_ring").performClick()
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithTag("ring_battery_stats").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithTag("ring_battery_level").performScrollTo().assertTextContains("%", substring = true)
+            composeRule.onNodeWithTag("ring_battery_level").performScrollTo().assertTextContains("76", substring = true)
             assertTrue(
                 "Ring must not show empty battery text when Trends/lastGoodRingBattery has readings",
                 composeRule.onAllNodesWithTag("ring_battery_empty").fetchSemanticsNodes().isEmpty()
