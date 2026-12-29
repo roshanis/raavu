@@ -1717,7 +1717,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             LoggingIntervalOption(
                 minutes: $0,
                 label: RingLoggingPreferences.intervalShortLabel($0),
-                description: AndroidWording.intervalDescription($0)
+                description: RingLoggingPreferences.intervalDescription($0)
             )
         }
         #if DEBUG
@@ -1766,7 +1766,7 @@ public final class AndroidSyncController: @unchecked Sendable {
             loggingConfirmTitle: AndroidWording.loggingConfirmTitle,
             loggingConfirmMessage: prefs.confirmationMessage,
             loggingIntervalLabel: RingLoggingPreferences.intervalShortLabel(prefs.hrIntervalMinutes),
-            loggingIntervalDescription: AndroidWording.intervalDescription(prefs.hrIntervalMinutes),
+            loggingIntervalDescription: RingLoggingPreferences.intervalDescription(prefs.hrIntervalMinutes),
             loggingIntervalChoices: choices,
             loggingSettingsNote: AndroidWording.loggingSettingsNote,
             footerText: AndroidWording.ringFooter

@@ -627,7 +627,12 @@ final class TrendsAndRingBridgeTests: XCTestCase {
         XCTAssertEqual(updated.loggingIsOn, false)
         XCTAssertEqual(updated.loggingButtonLabel, "Apply logging settings to ring")
         XCTAssertEqual(updated.loggingIntervalLabel, RingLoggingPreferences.intervalShortLabel(10))
+        XCTAssertEqual(updated.loggingIntervalDescription, RingLoggingPreferences.intervalDescription(10))
         XCTAssertEqual(updated.loggingIntervalChoices.map(\.minutes), [5, 10, 15, 30])
+        XCTAssertEqual(
+            updated.loggingIntervalChoices.map(\.description),
+            RingLoggingPreferences.hrIntervalChoices.map(RingLoggingPreferences.intervalDescription)
+        )
 
         // Apply logging settings to the pretend ring and verify read-back confirmation.
         _ = controller.turnOnLogging(timeZone: tz)
@@ -688,15 +693,20 @@ final class TrendsAndRingBridgeTests: XCTestCase {
     }
 
     func testAndroidWordingAndExplainerInaccuraciesFixed() {
-        // Blocking 4: Check all 4 Android wording/explainer fixes.
-        let desc5 = AndroidWording.intervalDescription(5)
-        let desc10 = AndroidWording.intervalDescription(10)
+        // Point 19: Android now uses shared `RingLoggingPreferences.intervalDescription` directly
+        // after #273 replaced Cardio load with raised heart rate minutes on Android's Activity card.
+        let desc5 = RingLoggingPreferences.intervalDescription(5)
+        let desc10 = RingLoggingPreferences.intervalDescription(10)
+        let desc15 = RingLoggingPreferences.intervalDescription(15)
+        let desc30 = RingLoggingPreferences.intervalDescription(30)
         XCTAssertFalse(desc5.localizedCaseInsensitiveContains("cardio"), "5 min description must not promise Cardio load: \(desc5)")
         XCTAssertFalse(desc10.localizedCaseInsensitiveContains("cardio"), "10 min description must not promise Cardio load: \(desc10)")
+        XCTAssertTrue(desc5.contains("minutes with a raised heart rate"), "5 min description should name raised heart rate minutes: \(desc5)")
+        XCTAssertTrue(desc10.contains("minutes with a raised heart rate"), "10 min description should name raised heart rate minutes: \(desc10)")
         XCTAssertTrue(desc5.localizedCaseInsensitiveContains("battery"))
         XCTAssertTrue(desc10.localizedCaseInsensitiveContains("battery"))
-        XCTAssertEqual(AndroidWording.intervalDescription(15), RingLoggingPreferences.intervalDescription(15))
-        XCTAssertEqual(AndroidWording.intervalDescription(30), RingLoggingPreferences.intervalDescription(30))
+        XCTAssertFalse(desc15.contains("raised heart rate"), "15 min description must not promise raised heart rate minutes: \(desc15)")
+        XCTAssertFalse(desc30.contains("raised heart rate"), "30 min description must not promise raised heart rate minutes: \(desc30)")
 
         let rhr = AndroidExplainers.payload(for: .restingHeartRate)
         let rhrAllText = rhr.sections.flatMap(\.lines).map(\.text).joined(separator: " ")

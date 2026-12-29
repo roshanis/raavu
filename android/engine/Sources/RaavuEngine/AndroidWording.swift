@@ -29,16 +29,6 @@ public enum AndroidWording {
     public static let loggingSettingsNote =
         "HRV and skin temperature stay on for overnight Readiness. Changes are written to the ring and verified by read-back when you tap Apply or at the next sync that isn't steps-only."
 
-    /// Android-accurate interval descriptions (no 0–21 Cardio load claim on 5 min, nothing waiting for #273).
-    public static func intervalDescription(_ minutes: Int) -> String {
-        switch minutes {
-        case 5: return "Every 5 min gives finer overnight heart rate curves, with noticeably shorter battery life."
-        case 10: return "Every 10 min gives sharper overnight heart rate curves, with moderate extra battery use."
-        case 15: return "Every 15 min balances detail and battery life."
-        default: return "Every 30 min is the standard profile with the longest battery life."
-        }
-    }
-
     /// Confirmation message shown after Apply succeeds (mentions the required next sync).
     public static func loggingAppliedMessage(for prefs: RingLoggingPreferences) -> String {
         var extras: [String] = []
