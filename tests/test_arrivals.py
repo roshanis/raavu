@@ -15,12 +15,18 @@ def test_each_card_gets_its_own_at_its_own_time_of_day():
     cards = _body(TODAY, "func dayCards(")
     for where, given in [
         ("NightPageCard(", "arrival: arrival(moment, at: .night, known: true, page: page)"),
-        ("ScoreHero(", "arrival: arrival(moment, at: .morning, known: page.readiness.score != nil, reading: ring.isSyncing,"),
-        ("StepsNowCard(", "arrival: arrival(moment, at: .day, known: stepsKnown, page: page)"),
-        ("YourDayCard(", "arrival: arrival(moment, at: .evening, known: stepsKnown, page: page)"),
+        ("ScoreHero(", "arrival: arrival(moment, at: .morning, known: page.readiness.score != nil, reading: nightMayCome,"),
+        ("StepsNowCard(", "arrival: arrival(moment, at: .day, known: stepsAsOf != nil, page: page)"),
+        ("YourDayCard(", "arrival: arrival(moment, at: .evening, known: stepsAsOf != nil, page: page)"),
     ]:
         assert cards.index(where) < cards.index(given), given
-    assert "let stepsKnown = stepsAsOf != nil && page.steps != nil" in cards
+    # The count and what flies into it go by one read, the page's own (testACountIsThereOnlyWithItsOwnRead).
+    assert "let stepsAsOf = todaysStepsReadAt(page, today: today)" in cards
+    assert "StepsNowCard(page: page, stepsReadAt: stepsAsOf," in cards and "YourDayCard(page: page, stepsReadAt: stepsAsOf," in cards
+    assert "guard let read = dash.pageData.stepsReadAt," in _body(TODAY, "func todaysStepsReadAt(")
+    # And last night may come until the page with it is there, not only until the sync is over.
+    assert ("dash.pageData.waits(for: ring.phoneDataVersion, whole: ring.phoneDataIsWhole, syncing: ring.isSyncing, failed: dash.failed)"
+            in _body(TODAY, "private var nightMayCome"))
     # The day comes from the clock the moment comes from: after midnight an evening and a night belong to the day before, and
     # a night page that stays open past the wake-up time keeps its day (`Arrival.day`).
     given = _body(TODAY, "private func arrival(")
@@ -72,7 +78,7 @@ def test_the_view_does_what_the_rules_say():
     assert ".onSight(ofShare: Arriving.sliver) { arriving.numberSeen = $0 }" in play
     assert ".onSight(ofShare: Arriving.sliver) { arriving.wordsSeen = $0 }" in VIEW
     assert "now?.inSight = arriving.numberSeen == true && moment?.inSight == true" in play
-    assert "let settles = now.wordsOnly ? Arrival.wordsWait : Arrival.settles" in play
+    assert "let settles = arriving.landing.settles(now.moment, wordsOnly: now.wordsOnly, now: .now)" in play
     # A page that is still moving settles first: the same step can take the number out of sight, and then there is a new one.
     ended, settled = play.index("ready: false)"), play.index("Task.sleep(for: .seconds(settles))")
     assert ended < settled < play.index("ready: true)") < play.index("flight.aim(at: places,")

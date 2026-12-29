@@ -442,7 +442,7 @@ private struct ArrivesModifier: ViewModifier {
         // What is over is over at once. What begins waits until the page has settled: this same step may have moved the number
         // out of sight, and then there is a new one.
         _ = arriving.sees(now.moment, number: now.number, wordsOnly: now.wordsOnly, ready: false)
-        let settles = now.wordsOnly ? Arrival.wordsWait : Arrival.settles
+        let settles = arriving.landing.settles(now.moment, wordsOnly: now.wordsOnly, now: .now)
         guard now.ready, (try? await Task.sleep(for: .seconds(settles))) != nil else { return }
         let orders = arriving.sees(now.moment, number: now.number, wordsOnly: now.wordsOnly, ready: true)
         guard let moment = now.moment, let flight = arriving.flight else { return }

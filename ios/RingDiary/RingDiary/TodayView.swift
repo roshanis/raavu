@@ -50,7 +50,7 @@ struct MainTabs: View {
                 .tag(AppTab.ring)
         }
         .task(id: ring.phoneDataVersion) {
-            dash.reload(store: ring.dashboardStore, version: ring.phoneDataVersion)
+            dash.reload(store: ring.dashboardStore, data: PageData(version: ring.phoneDataVersion, stepsReadAt: ring.stepsReadAt))
         }
         .task {
             // "New in Raavu", once after an update that brought something; new people have had the tour. A page that is
@@ -556,7 +556,13 @@ struct TodayView: View {
     /// Whether today's starlings may rise from the step bar: this page is in front, and it was read after the last sync's
     /// end. The card asks for the rest (`StepBirds.Moment`). In sample mode they would use up the real day's flight.
     private var birdsMayStart: Bool {
-        nothingInFront && !ring.isDemo && ring.phoneDataIsWhole && dash.pageVersion == ring.phoneDataVersion
+        nothingInFront && !ring.isDemo && dash.pageData.isLast(ring.phoneDataVersion, whole: ring.phoneDataIsWhole)
+    }
+
+    /// Whether a score for last night may still come: the starlings are in the air until the page with it is there, not only
+    /// until the sync is over.
+    private var nightMayCome: Bool {
+        dash.pageData.waits(for: ring.phoneDataVersion, whole: ring.phoneDataIsWhole, syncing: ring.isSyncing, failed: dash.failed)
     }
 
     /// What flies into the first thing on today's page at this time of day (`Arrival`). `known`: its number is there. Nil
@@ -587,9 +593,9 @@ struct TodayView: View {
         let activityLabel = DashboardWording.scoreBand(
             page.activity.score,
             inProgress: DashboardWording.activityInProgress(day: page.iso, today: today, stepsReadAt: ring.stepsAsOf))
-        // When today's steps were read, for today's Activity ("As of 07:42"); nil on a past day.
+        // When today's steps were read, for today's Activity ("As of 07:42"); nil on a past day. From then on the cards
+        // show a number, also a 0, and something can fly into it.
         let stepsAsOf = todaysStepsReadAt(page, today: today)
-        let stepsKnown = stepsAsOf != nil && page.steps != nil
         // With "Check in before the score" on, today's page asks first and keeps its numbers covered until
         // an answer or Skip (CheckInFirst). The sample screen "checkin-first" shows that state.
         let demoCheckIn = ring.isDemo && model.demoScreen == "checkin-first"
@@ -654,7 +660,7 @@ struct TodayView: View {
                           demoPoints: live && ring.isDemo && model.demoScreen == "why-readiness",
                           minuteOfDay: isToday ? DashboardDates.nowMinute(DashboardDates.fixedNow ?? context.date) : nil,
                           daySteps: page.steps,
-                          arrival: arrival(moment, at: .morning, known: page.readiness.score != nil, reading: ring.isSyncing,
+                          arrival: arrival(moment, at: .morning, known: page.readiness.score != nil, reading: nightMayCome,
                                            page: page))
                 if TodayMoment.heroFolds(moment) {
                     MorningFoldButton(open: $morningOpen)
@@ -763,10 +769,10 @@ struct TodayView: View {
                 .id("tags")
             case .stepsNow:
                 StepsNowCard(page: page, stepsReadAt: stepsAsOf, minuteOfDay: minute,
-                             arrival: arrival(moment, at: .day, known: stepsKnown, page: page))
+                             arrival: arrival(moment, at: .day, known: stepsAsOf != nil, page: page))
             case .yourDay:
                 YourDayCard(page: page, stepsReadAt: stepsAsOf, activityInProgress: activityLabel.muted,
-                            arrival: arrival(moment, at: .evening, known: stepsKnown, page: page))
+                            arrival: arrival(moment, at: .evening, known: stepsAsOf != nil, page: page))
             case .lightsOut:
                 if let line = page.tonightBedtime(wakeMinute: ring.wakeMinute) {
                     TonightCard(line: line, wakeMinute: ring.wakeMinute,
@@ -801,9 +807,10 @@ struct TodayView: View {
     }
 
     /// When today's steps were last read from the ring, for today's page only, and only when that read
-    /// was today (the Activity card's "As of" and its "not synced yet" shading).
+    /// was today (the Activity card's "As of" and its "not synced yet" shading). It is the read that the page's own steps
+    /// come from: the ring's newest one can be there a moment before its steps are.
     func todaysStepsReadAt(_ page: DayPage, today: String) -> Date? {
-        guard let read = ring.stepsReadAt,
+        guard let read = dash.pageData.stepsReadAt,
               DashboardWording.stepsAsOfShown(readDay: DashboardDates.wallDay(read), day: page.iso, today: today)
         else { return nil }
         return read

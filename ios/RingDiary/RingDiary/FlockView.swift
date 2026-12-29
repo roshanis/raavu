@@ -96,9 +96,11 @@ struct FlockView: View {
     private final class Drawn {
         private var flock: Flock?
         private var last: Date?
+        private var stands = false
 
         func flock(at date: Date, motion: Flock.Motion, gathering: Bool, new: () -> Flock) -> Flock {
             var now = flock ?? new()
+            if flock == nil, stands { now.settle(gathered: true) }
             flock = nil   // the only copy, so that no bird is copied
             switch motion {
             case .flying: now.fly(last.map { date.timeIntervalSince($0) } ?? 0, gathering: gathering)
@@ -110,8 +112,11 @@ struct FlockView: View {
             return now
         }
 
-        /// The shape as it stands from now on, also after the app was away on the way there.
-        func finish() { flock?.settle(gathered: true) }
+        /// The shape as it stands from now on, also after the app was away on the way there, or App lock's cover hid all of it.
+        func finish() {
+            stands = true
+            flock?.settle(gathered: true)
+        }
     }
 }
 

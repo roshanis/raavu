@@ -28,6 +28,8 @@ public struct Landing: Equatable, Sendable {
     /// Low Power Mode, or because only its words were in sight. It doesn't go away when that changes. Kept while the page is
     /// open, and in no setting.
     private var stood: String?
+    /// Since when words alone have been in sight, under a number that is known.
+    private var wordsSince: Date?
 
     public init() {}
 
@@ -53,7 +55,9 @@ public struct Landing: Equatable, Sendable {
             orders.end = true
         }
         guard let moment else { return orders }
-        if !flies, moment.known, wordsOnly ? ready : moment.inSight && !hides(moment, played: played) { stood = moment.stamp }
+        if !flies, moment.known, wordsOnly || moment.inSight, (wordsOnly && ready) || !hides(moment, played: played) {
+            stood = moment.stamp
+        }
         guard ready else { return orders }
         if !flies {
             guard moment.stamp != stood, moment.starts(played: played) else { return orders }
@@ -65,6 +69,15 @@ public struct Landing: Equatable, Sendable {
         self.number = number
         orders.aim = true
         return orders
+    }
+
+    /// How long the page takes to settle, in seconds: with every change the view waits this long until it is `ready`. Words
+    /// alone don't wait longer because something else changed meanwhile, such as the end of a sync.
+    public mutating func settles(_ moment: Arrival.Moment?, wordsOnly: Bool, now: Date) -> Double {
+        wordsSince = wordsOnly && moment?.known == true ? wordsSince ?? now : nil
+        guard wordsOnly else { return Arrival.settles }
+        let waited = wordsSince.map(now.timeIntervalSince) ?? 0
+        return min(max(Arrival.wordsWait - waited, 0), Arrival.wordsWait)
     }
 
     public mutating func land() { landed = flies }

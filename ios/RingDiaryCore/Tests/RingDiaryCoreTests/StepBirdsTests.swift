@@ -107,7 +107,6 @@ final class StepBirdsTests: XCTestCase {
     /// They rise from the bar, fly, land on it again and are gone: about eight seconds, once a day.
     func testTheyRiseFromTheBarAndLandOnItAgain() {
         let flight = StepBirds.flight
-        XCTAssertTrue(flight.rises)
         XCTAssert((6...9).contains(flight.seconds), "\(flight.seconds)")
         var flock = Flock(count: 300, shape: .bar(long: 3.6, thick: 0.1), wide: 2)
         flock.settle(gathered: true)

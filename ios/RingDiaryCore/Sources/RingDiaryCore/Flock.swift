@@ -262,17 +262,15 @@ public struct Flock: Sendable {
 
     /// The birds come, gather, and become what stands there: a number, the step bar, the dots of a chart.
     public struct Flight: Equatable, Sendable {
-        /// They rise from the shape first. Otherwise they come as a loose flock.
-        public let rises: Bool
         /// They stay loose for this long, in seconds.
         public let loose: Double
 
         /// The morning's Readiness.
-        public static let number = Flight(rises: false, loose: 1.2)
+        public static let number = Flight(loose: 1.2)
         /// The step bar, once a day past the day's target.
-        public static let steps = Flight(rises: true, loose: 3)
+        public static let steps = Flight(loose: 3)
         /// The nights on Trends.
-        public static let nights = Flight(rises: false, loose: 0.6)
+        public static let nights = Flight(loose: 0.6)
 
         static let fade = 0.9
         /// When what they gathered into shows, and when nothing is drawn any more.

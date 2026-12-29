@@ -2339,6 +2339,7 @@ struct ScoreTrendRow: View {
         let finished = trendPoints(zip(days, row.finished).map { (label: $0.label, value: $1.map(Double.init)) })
         VStack(alignment: .leading, spacing: Space.s) {
             ChartTitle(title: title, value: row.title(chosen: scrub), color: ink, info: info)
+                .zIndex(1)   // in front of the birds
             if finished.isEmpty && row.today == nil {
                 Text("No scores in these days.").font(.footnote).foregroundStyle(Ink.secondary)
                     .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)

@@ -51,7 +51,9 @@ enum Swarm {
     /// The longest gap between two pictures that is moved through. After a longer one (the app was away) all go on from
     /// where they were.
     static let longestGap = 0.25
-    static let shortestStep = 1.0 / 60
+    static let step = 1.0 / 60
+    /// To make up for a picture that came late: a spring still follows such steps, and they take a third of the time.
+    static let longStep = 1.0 / 20
 
     /// What a longer gap than that adds to a swarm's clock alone. What is due by then is due, and the others move on to it.
     static func missed(_ seconds: Double) -> Double { seconds.isFinite ? max(0, seconds - longestGap) : 0 }
@@ -59,9 +61,10 @@ enum Swarm {
     /// Cuts the time since the last picture into steps that a spring can follow.
     static func steps(_ seconds: Double, _ step: (Double) -> Void) {
         guard seconds.isFinite, seconds > 0 else { return }
+        let long = seconds < longestGap ? Self.step : longStep
         var left = min(seconds, longestGap)
         while left > 1e-9 {
-            let next = min(left, shortestStep)
+            let next = min(left, long)
             left -= next
             step(next)
         }

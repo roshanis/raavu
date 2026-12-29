@@ -75,12 +75,13 @@ final class ArrivalTests: XCTestCase {
         private(set) var hidden = false
 
         /// `seen`: whether the number is in sight, nil until it has its place on the page. `words`: whether one of the words is
-        /// that wait with it.
-        mutating func shows(_ moment: Arrival.Moment?, _ number: String?, seen: Bool? = true, words: Bool = false) {
+        /// that wait with it. `settled`: nothing has changed for a moment.
+        mutating func shows(_ moment: Arrival.Moment?, _ number: String?, seen: Bool? = true, words: Bool = false,
+                            settled: Bool = true) {
             var now = moment
             now?.inSight = seen == true && moment?.inSight == true
             let orders = landing.sees(now, number: number, wordsOnly: seen == false && words && moment?.inSight == true,
-                                      ready: seen != nil, played: played)
+                                      ready: seen != nil && settled, played: played)
             if orders.aim, let moment {
                 into.append(number)
                 played = moment.stamp
@@ -252,6 +253,80 @@ final class ArrivalTests: XCTestCase {
         XCTAssertFalse(page.hidden || page.landing.flies)
     }
 
+    /// Reduce Motion or Low Power Mode shows the words at once, so turning it off right after that doesn't hide them again. And
+    /// a sync that ends while they wait doesn't make them wait longer.
+    func testWordsThatWereThereStayAndNoneWaitsTwice() {
+        var page = Page()
+        page.shows(moment(moves: false), "84", seen: false, words: true, settled: false)
+        XCTAssertFalse(page.hidden)
+        page.shows(moment(), "84", seen: false, words: true, settled: false)
+        XCTAssertFalse(page.hidden)
+        page.shows(moment(), "84")
+        XCTAssertFalse(page.hidden || page.landing.flies, "and so does the number above them")
+
+        var landing = Landing()
+        let start = Date(timeIntervalSince1970: 1_798_500_000)
+        let reading = moment("2026-12-29", .morning, reading: true), read = moment("2026-12-29", .morning)
+        func settles(_ moment: Arrival.Moment, words: Bool = true, after seconds: Double) -> Double {
+            landing.settles(moment, wordsOnly: words, now: start + seconds)
+        }
+        XCTAssertEqual(settles(moment(known: false), after: -2), Arrival.wordsWait)
+        XCTAssertEqual(settles(reading, after: 0), Arrival.wordsWait, "from when the number is known")
+        XCTAssertEqual(settles(read, after: 0.375), Arrival.wordsWait - 0.375, accuracy: 1e-6)
+        XCTAssertEqual(settles(read, after: 3), 0)
+        XCTAssertEqual(settles(read, after: -60), Arrival.wordsWait, "the phone's clock was set back")
+        XCTAssertEqual(settles(read, words: false, after: 4), Arrival.settles)
+        XCTAssertEqual(settles(read, after: 5), Arrival.wordsWait, "scrolled away and back")
+    }
+
+    /// A sync says that the steps are read a moment before they are on the page, or the page has them first. Either way no count
+    /// shows that then goes away for the butterflies or the water.
+    func testACountIsThereOnlyWithItsOwnRead() {
+        let read = Date(timeIntervalSince1970: 1_798_570_000)
+        let before = PageData(version: 1), after = PageData(version: 2, stepsReadAt: read)
+        func show(_ page: inout Page, _ steps: Int?, _ data: PageData, _ part: TodayMoment.Moment) -> String {
+            let count = TodayMoment.stepsValue(steps: steps, read: data.stepsReadAt != nil)
+            page.shows(moment("2026-12-29", part, known: data.stepsReadAt != nil), count)
+            return page.hidden ? "" : count
+        }
+        for part in [TodayMoment.Moment.day, .evening] {
+            for (early, steps) in [(nil, 1_240), (1_240, 1_240), (nil, nil), (nil, 0), (0, 0)] as [(Int?, Int?)] {
+                var page = Page()
+                XCTAssertEqual(show(&page, early, before, part), "–", "whatever the ring has told the app meanwhile")
+                XCTAssertEqual(show(&page, steps, after, part), "")
+                XCTAssertTrue(page.landing.flies)
+                XCTAssertEqual(page.into, [steps == 1_240 ? "1,240" : "0"], "a measured zero is a number, too")
+                page.lands(moment("2026-12-29", part))
+                page.landing.end()
+                XCTAssertEqual(show(&page, 5_072, PageData(version: 3, stepsReadAt: read + 60), part), "5,072")
+            }
+        }
+    }
+
+    /// The sync is over a moment before the page has its score. The starlings stay in the air for it, and leave when the page has
+    /// none or can't be read.
+    func testTheStarlingsStayUntilThePageWithTheScoreIsThere() {
+        func reading(_ page: Int, _ newest: Int, whole: Bool, syncing: Bool = false, failed: Bool = false) -> Bool {
+            PageData(version: page).waits(for: newest, whole: whole, syncing: syncing, failed: failed)
+        }
+        for ending in [84, nil] as [Int?] {
+            var page = Page()
+            let steps = [reading(1, 1, whole: false, syncing: true), reading(1, 1, whole: false), reading(1, 2, whole: true)]
+            for on in steps {
+                page.shows(moment("2026-12-29", .morning, known: false, reading: on), "–")
+                XCTAssertTrue(page.hidden && page.landing.flies)
+            }
+            let over = reading(2, 2, whole: true)
+            XCTAssertFalse(over)
+            page.shows(moment("2026-12-29", .morning, known: ending != nil, reading: over), ending.map(String.init) ?? "–")
+            XCTAssertEqual(page.landing.flies, ending != nil)
+            XCTAssertEqual(page.into, ending == nil ? [] : ["84"])
+        }
+        XCTAssertFalse(reading(1, 2, whole: true, failed: true))
+        XCTAssertTrue(reading(1, 2, whole: false, syncing: true, failed: true), "the next sync may bring it")
+        XCTAssertFalse(PageData(version: 2).isLast(2, whole: false))
+    }
+
     /// What is on the screen and waits always has something on its way, whatever comes in whatever order.
     func testNothingInSightWaitsForNothing() {
         var random = Seeded(state: 274)
@@ -264,10 +339,11 @@ final class ArrivalTests: XCTestCase {
                                      moves: random.next() < 0.9, inSight: random.next() < 0.8)
             if random.next() < 0.05 { (page, stood) = (Page(), "") }
             if random.next() < 0.3, page.landing.flies { page.landing.land() }
-            page.shows(now, numbers[Int(random.next() * 3) % 3], seen: seen, words: words)
+            let settled = random.next() < 0.7
+            page.shows(now, numbers[Int(random.next() * 3) % 3], seen: seen, words: words, settled: settled)
             if page.landing.flies { flights += 1 }
-            if page.hidden, seen, now.inSight { XCTAssertTrue(page.landing.flies, "\(i)") }
-            if page.hidden, !seen, words, now.inSight { XCTAssertFalse(known, "\(i): words without a flight in sight") }
+            if page.hidden, settled, seen, now.inSight { XCTAssertTrue(page.landing.flies, "\(i)") }
+            if page.hidden, settled, !seen, words, now.inSight { XCTAssertFalse(known, "\(i): words without a flight in sight") }
             if page.hidden, now.stamp == stood { XCTFail("\(i): it stood there and went away") }
             stood = known && now.inSight && (seen || words) && !page.hidden ? now.stamp : ""
             still += stood.isEmpty || now.moves ? 0 : 1
@@ -316,6 +392,7 @@ final class ArrivalTests: XCTestCase {
         XCTAssertEqual(Arrival.pieces(of: 1.5), [Double](repeating: 0.25, count: 6))
         XCTAssertEqual(Arrival.pieces(of: 0.6).reduce(0, +), 0.6, accuracy: 1e-9)
         for gap in [0, -3, Double.nan, .infinity, -.infinity] { XCTAssertTrue(Arrival.pieces(of: gap).isEmpty, "\(gap)") }
+        XCTAssertEqual(Arrival.pieces(of: .greatestFiniteMagnitude), Arrival.pieces(of: 86_400), "no phone was away that long")
         // However late it is, the clock is right, and only the last seconds are flown.
         for gap in [6.1, 12, 86_400] {
             let pieces = Arrival.pieces(of: gap)
@@ -328,6 +405,27 @@ final class ArrivalTests: XCTestCase {
         }
         XCTAssertTrue(water.strokes.allSatisfy { $0.strength == 0 }, "gone when the number shows")
         XCTAssertGreaterThan(swarm.all.filter { distance($0.x, $0.y) < 2 }.count, 1_180)
+    }
+
+    /// Longer steps make up for a late picture, and end where the short ones do.
+    func testMakingUpForALatePictureTakesAThirdOfTheWork() {
+        func steps(_ seconds: Double) -> [Double] {
+            var all: [Double] = []
+            Swarm.steps(seconds) { all.append($0) }
+            return all
+        }
+        XCTAssertEqual(steps(1.0 / 30).count, 2)
+        XCTAssertEqual(steps(0.2).count, 12)
+        XCTAssertEqual(steps(0.25).count, 5)
+        XCTAssertEqual(steps(0.25).reduce(0, +), 0.25, accuracy: 1e-9)
+        // A sheet over the step bar for four seconds, in the middle of the flight.
+        var late = Flock(count: 300, shape: .bar(long: 3.6, thick: 0.1), wide: 2), steady = late
+        for gap in [1.0, 4, 1] {
+            Arrival.pieces(of: gap).forEach { late.fly($0, gathering: true) }
+            for _ in 0..<Int(gap * 30) { steady.fly(1.0 / 30, gathering: true) }
+        }
+        let apart = zip(late.birds, steady.birds).map { hypot($0.x - $1.x, $0.y - $1.y) }.max() ?? .infinity
+        XCTAssertLessThan(apart, 0.01)
     }
 
     /// The moon has gone out by the clock, also when one picture was very late: nothing is left to vanish at once.

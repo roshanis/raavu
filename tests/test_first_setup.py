@@ -193,6 +193,10 @@ def test_the_flock_stops_when_nobody_sees_it_and_is_hidden_from_voiceover():
     # A shape that stands already when the screen opens is drawn once.
     assert "let stands = gathers && (fresh ? fliesFirst <= 0 : goes && done)" in view
     assert view.index("done = stands") < view.index("if stands { return goes = true }") < view.index("Task.sleep(")
+    # Also when App lock's cover hid the whole flight, so that no bird was drawn yet.
+    drawn = view[view.index("private final class Drawn"):]
+    assert "if flock == nil, stands { now.settle(gathered: true) }" in drawn
+    assert drawn.index("func finish() {") < drawn.index("stands = true") < drawn.index("flock?.settle(gathered: true)")
     assert "paused: motion != .flying)" in view and "minimumInterval: 1.0 / 30" in view
     assert ".onSight(ofShare: 0.05) { inSight = $0 }" in view and ".NSProcessInfoPowerStateDidChange" in view
     assert ".accessibilityHidden(true)" in view and ".allowsHitTesting(false)" in view

@@ -55,9 +55,10 @@ public enum Arrival: String, CaseIterable, Sendable {
     /// The time since the last picture, cut so that every swarm flies all of it (`Swarm.longestGap`): the number shows by the
     /// clock, so after a picture that came late they have to be where the clock says. Of a very long time they fly the last six
     /// seconds: enough to get from anywhere to their places. The rest is the first piece, and only their clock goes on in it
-    /// (`Swarm.missed`).
+    /// (`Swarm.missed`), for a day at the most.
     public static func pieces(of gap: Double) -> [Double] {
         guard gap.isFinite, gap > 0 else { return [] }
+        let gap = min(gap, 86_400)
         let flown = min(gap, 6), whole = Int(flown / Swarm.longestGap)
         let rest = flown - Double(whole) * Swarm.longestGap
         return (gap > flown ? [gap - flown] : []) + [Double](repeating: Swarm.longestGap, count: whole) + (rest > 1e-9 ? [rest] : [])

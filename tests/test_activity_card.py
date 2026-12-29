@@ -70,18 +70,18 @@ def test_the_starlings_wait_for_the_whole_sync_and_for_someone_to_see_them():
     today = (app / "TodayView.swift").read_text(encoding="utf-8")
     assert "birdsMayStart: live && birdsMayStart," in today
     assert "nothingInFront && !ring.isDemo && " in today[today.index("private var birdsMayStart: Bool"):]
-    may = today[today.index("private var nothingInFront: Bool"):today.index("/// What flies into the first thing on today's page")]
+    may = today[today.index("private var nothingInFront: Bool"):today.index("/// Whether a score for last night may still come")]
     for part in ("inFront", "!ring.isDemo", "!showExperiments", "!asking", "shownRevision == nil",
-                 "newDream == nil", "ring.phoneDataIsWhole", "dash.pageVersion == ring.phoneDataVersion"):
+                 "newDream == nil", "dash.pageData.isLast(ring.phoneDataVersion, whole: ring.phoneDataIsWhole)"):
         assert part in may, part
     assert "||" not in may
     assert "inFront: tab == .today" in today
-    # The page's version is that of the data it was read from, not of the data when the read ends.
-    assert "dash.reload(store: ring.dashboardStore, version: ring.phoneDataVersion)" in today
+    # The page's version is that of the data it was read from, not of the data when the read ends. The same for the time of its steps.
+    assert "dash.reload(store: ring.dashboardStore, data: PageData(version: ring.phoneDataVersion, stepsReadAt: ring.stepsReadAt))" in today
     dash = (app / "DashboardModel.swift").read_text(encoding="utf-8")
-    assert "if let version { dataVersion = version }\n        guard let store else { return }" in dash
+    assert "if let newest { data = newest }\n        guard let store else { return }" in dash
     show = dash[dash.index("private func show(_ day: String?"):dash.index("var shownPage: DayPage?")]
-    assert show.index("let version = dataVersion") < show.index("await store.dayPage(day)") < show.index("pageVersion = version")
+    assert show.index("let data = data") < show.index("await store.dayPage(day)") < show.index("pageData = data")
     # False from a sync's start until the read after its end, so also for the early look at today (S12: without the
     # older days the advice to take it easy can be missing).
     ring = (app / "RingSyncModel.swift").read_text(encoding="utf-8")
