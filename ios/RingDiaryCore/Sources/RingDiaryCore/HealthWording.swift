@@ -121,7 +121,7 @@ public enum HealthWording {
 
     public static let workoutsToggle = "Show Apple Watch workouts"
     public static let workoutsNote =
-        "Shows the workouts your Apple Watch saved in Health on the Activity card of the day they began. Raavu reads them each time you open that card and keeps no copy. They change no score."
+        "Shows the workouts recorded on your Apple Watch on the Activity card of the day they began. Each time you open that card, Raavu reads that day's workouts from Health, leaves out those from other devices and keeps no copy. They change no score."
     /// While the switch is on: Health doesn't tell Raavu whether it may read.
     public static let workoutsMissing =
         "If a workout is missing, check in the Health app that Raavu may read workouts and heart rate: tap your picture, then Apps, then Raavu."
@@ -133,8 +133,8 @@ public enum HealthWording {
         "Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in Raavu's settings."
     /// NSHealthShareUsageDescription.
     public static let shareUsage =
-        "Raavu shows the workouts your Apple Watch saved in Health, with their heart rate, on the day they began. It reads them only after you turn this on in Raavu's settings, and keeps no copy."
+        "After you turn this on in Raavu's settings, Raavu reads a day's workouts and their heart rate from Health when you open that day's Activity card, and shows the ones recorded on your Apple Watch. It keeps no copy."
     /// The About card's sentence after the one about the internet (`PhoneBackupWording.aboutInternet`).
     public static let aboutSentence =
-        "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone."
+        "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone. If you turn on Apple Watch workouts, it reads workouts and their heart rate from there."
 }

@@ -30,6 +30,17 @@ final class RaisedHeartRateTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(RaisedHeartRate.compute(day([72, 72], gap: 10), restingHR: 60)).line(soFar: true))
     }
 
+    /// Right after midnight, right before it, and after readings that can't be a heart rate.
+    func testTheTimeNamedIsThatOfTheLastRealReading() throws {
+        func lastMinute(_ readings: [RaisedHeartRate.Reading]) throws -> Int? {
+            try XCTUnwrap(RaisedHeartRate.compute(readings, restingHR: 60)).lastMinute
+        }
+        XCTAssertEqual(try lastMinute(day([120, 120, 72], gap: 5, from: 0)), 10)
+        XCTAssertEqual(try lastMinute(day([72, 120, 120], gap: 5, from: 1425)), 1435)
+        XCTAssertEqual(try lastMinute(day([72, 120, 120, 0, 255], gap: 5, from: 600)), 610)
+        XCTAssertEqual(try lastMinute(day([72, 120, 120, 120], gap: 5, from: 1430)), 1435, "1440 is the next day's")
+    }
+
     func testWhereRaisedAndHighBegin() throws {
         for (bpm, minutes, high) in [(109, 0, 0), (110, 10, 0), (134, 10, 0), (135, 10, 10)] {
             let raised = try XCTUnwrap(RaisedHeartRate.compute(day([72, Double(bpm), Double(bpm)], gap: 5), restingHR: 60))

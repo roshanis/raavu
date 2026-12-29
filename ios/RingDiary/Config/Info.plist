@@ -11,7 +11,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Raavu asks for Face ID before it deletes, shares or restores your data, and before it opens if you turn on App lock.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Raavu shows the workouts your Apple Watch saved in Health, with their heart rate, on the day they began. It reads them only after you turn this on in Raavu's settings, and keeps no copy.</string>
+	<string>After you turn this on in Raavu's settings, Raavu reads a day's workouts and their heart rate from Health when you open that day's Activity card, and shows the ones recorded on your Apple Watch. It keeps no copy.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after you turn this on in Raavu's settings.</string>
 	<key>NSMicrophoneUsageDescription</key>

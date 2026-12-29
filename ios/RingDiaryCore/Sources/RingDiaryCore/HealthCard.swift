@@ -62,7 +62,7 @@ public struct HealthRemoval: Equatable, Sendable {
     /// Health doesn't let Raavu remove them, so what it sent of them is still there.
     public var refusedSleep: Bool
     public var refusedSteps: Bool
-    /// Health found none of Raavu's own to remove. Raavu can't read Health, so it can't check that.
+    /// Health found none of Raavu's own to remove. Raavu can't read sleep or steps in Health, so it can't check that.
     public var foundNoSleep: Bool
     public var foundNoSteps: Bool
     /// Only the entries Raavu has a record of could be removed.

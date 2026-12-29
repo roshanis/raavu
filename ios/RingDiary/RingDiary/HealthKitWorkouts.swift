@@ -2,9 +2,9 @@ import Foundation
 import HealthKit
 import RingDiaryCore
 
-/// Reads the workouts an Apple Watch saved in Health, for the Activity card (issue 222). It reads workouts and their
-/// heart rate and nothing else, writes nothing, keeps nothing and gets nothing in the background. Health doesn't tell an
-/// app that reading was refused: there are then just no workouts.
+/// Reads a day's workouts from Health, for the Activity card, which shows those recorded on an Apple Watch (issue 222).
+/// It reads workouts and their heart rate and nothing else, writes nothing, keeps nothing and gets nothing in the
+/// background. Health doesn't tell an app that reading was refused: there are then just no workouts.
 final class HealthKitWorkouts: @unchecked Sendable {
     static let shared = HealthKitWorkouts()
 
@@ -37,9 +37,10 @@ final class HealthKitWorkouts: @unchecked Sendable {
     private func read(_ day: DateInterval) async throws -> [WatchWorkout] {
         let started = HKQuery.predicateForSamples(withStart: day.start, end: day.end, options: .strictStartDate)
         let query = HKSampleQueryDescriptor(predicates: [.workout(started)], sortDescriptors: [SortDescriptor(\.startDate)])
+        // Health can't be asked for one kind of device only: a query has no filter on the product type, and the device a
+        // workout can name is optional. So the day's other workouts are read too, and left out here.
         let found = try await query.result(for: store)
-            .filter { $0.sourceRevision.productType?.hasPrefix("Watch") == true }
-        return WatchWorkout.began(in: day, found.map(workout))
+        return WatchWorkout.shown(on: day, of: found.map { ($0.sourceRevision.productType, workout($0)) })
     }
 
     private func workout(_ w: HKWorkout) -> WatchWorkout {

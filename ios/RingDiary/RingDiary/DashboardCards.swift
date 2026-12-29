@@ -1593,17 +1593,11 @@ struct ActivityCard: View {
     @Environment(\.redactionReasons) private var redactionReasons
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 120
     @AppStorage(WatchWorkout.settingKey) private var showsWorkouts = false
-    /// What the Apple Watch saved, and the day it was read for, so another day never shows it.
-    @State private var workouts: (day: String, list: [WatchWorkout]) = ("", [])
+    @State private var workouts = WatchWorkoutsOnCard()
 
-    /// What a new read of the workouts depends on: the day, the switch, and coming back to the app.
-    private struct WorkoutsRead: Equatable {
-        let day: String
-        let isWanted: Bool
-    }
-
-    private var workoutsRead: WorkoutsRead {
-        WorkoutsRead(day: page.iso, isWanted: showsWorkouts && scenePhase == .active && !redactionReasons.contains(.placeholder))
+    private var workoutsLook: WatchWorkoutsOnCard.Look {
+        .init(day: page.iso, isOn: showsWorkouts,
+              inSight: scenePhase == .active && !appCovered && !redactionReasons.contains(.placeholder))
     }
 
     /// `stepsReadAt`, on today's card only.
@@ -1670,17 +1664,16 @@ struct ActivityCard: View {
                 // like "not synced".
                 if let asOf { asOfLine(asOf) }
             }
-            if showsWorkouts, workouts.day == page.iso, !workouts.list.isEmpty {
+            if showsWorkouts, !workouts.workouts(on: page.iso).isEmpty {
                 Module(title: WatchWorkoutWording.title, caption: WatchWorkoutWording.source) {
-                    ForEach(workouts.list) { WatchWorkoutRow(workout: $0) }
+                    ForEach(workouts.workouts(on: page.iso)) { WatchWorkoutRow(workout: $0) }
                 }
                 .id("workouts")   // the sample screen "workouts" scrolls here
             }
         }
-        .task(id: workoutsRead) {
-            let read = workoutsRead
-            guard read.isWanted, let list = await HealthKitWorkouts.load(day: read.day), !Task.isCancelled else { return }
-            workouts = (day: read.day, list: list)
+        .task(id: workoutsLook) {
+            let next = await workouts.after(workoutsLook) { await HealthKitWorkouts.load(day: $0) }
+            if !Task.isCancelled { workouts = next }
         }
         .overlay { shower }
         .onChange(of: showerMoment, initial: true) { _, now in

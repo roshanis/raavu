@@ -37,8 +37,50 @@ final class WatchWorkoutTests: XCTestCase {
         let midnight = workout("midnight", "2026-11-15T06:00:00Z", "2026-11-15T06:30:00Z")
         let all = [midnight, late, workout("b"), workout("a")]
         let days = try ["2026-11-14", "2026-11-15"].map { try XCTUnwrap(WatchWorkout.interval(of: $0, calendar: chicago)) }
-        XCTAssertEqual(WatchWorkout.began(in: days[0], all).map(\.id), ["a", "b", "late"])
-        XCTAssertEqual(WatchWorkout.began(in: days[1], all).map(\.id), ["midnight"])
+        let found = all.map { (device: String?("Watch6,1"), workout: $0) }
+        XCTAssertEqual(WatchWorkout.shown(on: days[0], of: found).map(\.id), ["a", "b", "late"])
+        XCTAssertEqual(WatchWorkout.shown(on: days[1], of: found).map(\.id), ["midnight"])
+    }
+
+    /// Health hands over every workout of the day; only a watch's are shown, however its name is written.
+    func testOnlyWorkoutsRecordedOnAWatchAreShown() throws {
+        let day = try XCTUnwrap(WatchWorkout.interval(of: "2026-11-14", calendar: calendar("America/Chicago")))
+        let devices = ["Watch6,1", "watch2,4", "iPhone16,2", "iPad14,1", "Apple Watch", "", nil]
+        let found = devices.map { (device: $0, workout: workout($0 ?? "none")) }
+        XCTAssertEqual(WatchWorkout.shown(on: day, of: found).map(\.id), ["Watch6,1", "watch2,4"])
+    }
+
+    /// The card asks Health only with the switch on and the card in sight, and holds nothing it shouldn't.
+    func testWhenTheCardAsksHealthAndWhatItHolds() async {
+        final class Health: @unchecked Sendable {
+            var asked: [String] = []
+            var answer: [WatchWorkout]?
+        }
+        let health = Health()
+        func after(_ card: WatchWorkoutsOnCard, _ day: String, on: Bool = true, inSight: Bool = true) async -> WatchWorkoutsOnCard {
+            await card.after(.init(day: day, isOn: on, inSight: inSight)) { health.asked.append($0); return health.answer }
+        }
+        health.answer = [workout()]
+        var card = await after(WatchWorkoutsOnCard(), "2026-11-14", on: false)
+        card = await after(card, "2026-11-14", inSight: false)   // behind App lock, or the app in the background
+        XCTAssertEqual(health.asked, [])
+        XCTAssertEqual(card.workouts(on: "2026-11-14"), [])
+        card = await after(card, "2026-11-14")
+        XCTAssertEqual(health.asked, ["2026-11-14"])
+        XCTAssertEqual(card.workouts(on: "2026-11-14"), [workout()])
+        XCTAssertEqual(card.workouts(on: "2026-11-13"), [], "another day never shows them")
+        // The cover comes and goes: nothing is asked behind it, and the list stays.
+        card = await after(card, "2026-11-14", inSight: false)
+        XCTAssertEqual(card.workouts(on: "2026-11-14"), [workout()])
+        XCTAssertEqual(health.asked.count, 1)
+        // Off, and on again with a read that fails: the list from before is gone.
+        let off = await after(card, "2026-11-14", on: false)
+        XCTAssertEqual(off, WatchWorkoutsOnCard())
+        health.answer = nil
+        let failedAfterOff = await after(off, "2026-11-14"), failed = await after(card, "2026-11-14")
+        XCTAssertEqual(failedAfterOff.workouts(on: "2026-11-14"), [])
+        XCTAssertEqual(failed.workouts(on: "2026-11-14"), [])
+        XCTAssertEqual(health.asked.count, 3)
     }
 
     func testTheWords() {

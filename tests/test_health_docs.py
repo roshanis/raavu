@@ -38,8 +38,10 @@ PRIVACY_SECTION = [
     "sleep.",
     "Sending never reads from Health. It writes only while the app is open.",
     "**Show Apple Watch workouts** in the same place is a switch of its own, off until you turn it on.",
-    "It shows them on the card and keeps no copy, so they are in no backup, export, report or widget, and no score uses "
-    "them. It reads no other Health data. Turning the switch off stops the reading.",
+    "It shows the ones recorded on an Apple Watch, whichever app recorded them, and leaves out those from other devices, "
+    "because Health can't be asked for a watch's workouts alone. It keeps no copy of any, so they are in no backup, "
+    "export, report or widget, and no score uses them. It reads no other Health data. Turning the switch off stops the "
+    "reading.",
     "Once in Health, the data is handled by Health under your own settings.",
     "Other apps you allow to read sleep or steps in Health can read it.",
     "If Health is set to sync with iCloud, Health copies it to your iCloud account; Apple says Health data is "
@@ -103,6 +105,12 @@ def test_the_write_text_quoted_in_iphone_md_is_the_apps():
     # The app's own copies of both texts are the same as Info.plist's.
     assert _swift_string("updateUsage") == write
     assert _swift_string("shareUsage") == info["NSHealthShareUsageDescription"]
+    workouts = next(line for line in text.splitlines()
+                    if line.startswith("- **Workouts from an Apple Watch (off unless turned on).**"))
+    assert f'The permission sheet says: "{info["NSHealthShareUsageDescription"]}"' in workouts
+    # Raavu reads workouts there, so no document says that it can't read Health at all.
+    for rel in ("README.md", "docs/IPHONE.md", "docs/PRIVACY.md", "docs/ACCURACY.md"):
+        assert "can't read Health" not in read(rel), rel
     # The bullet sits in step 2, after the import from the Mac; the layout row no longer says Health is unused.
     assert text.index("- **History from the Mac.**") < text.index(bullet) < text.index("- **Without a ring**")
     assert "does not use Health yet" not in text
@@ -137,7 +145,8 @@ def test_the_about_card_says_it_writes_to_health_only_when_turned_on():
     assert "\\(PhoneBackupWording.aboutInternet) \\(HealthWording.aboutSentence)\"," in layout
     assert "ForEach(SettingsLayout.about" in screen
     assert _swift_string("aboutSentence") == (
-        "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone.")
+        "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone. If you turn on "
+        "Apple Watch workouts, it reads workouts and their heart rate from there.")
     # The card comes before the Mac's section.
     assert screen.index("HealthSection()") < screen.index('Text("Your Mac")')
 
@@ -146,11 +155,13 @@ def test_the_health_texts_hold_no_dash_or_banned_word():
     # One letter of some words in brackets, so this file does not hold the words it keeps out.
     banned = re.compile(r"(?i)docto[r]|diagn[o]sis|medica[l]|accura[c]y|\u2014")
     for path in (WORDING, APP / "HealthSection.swift", APP / "HealthExport.swift", APP / "HealthExportRunner.swift",
-                 APP / "HealthKitWriter.swift"):
+                 APP / "HealthKitWriter.swift", APP / "HealthKitWorkouts.swift", WORDING.with_name("WatchWorkout.swift")):
         for literal in re.findall(r"\"((?:[^\"\\]|\\.)*)\"", path.read_text(encoding="utf-8")):
             assert not banned.search(literal), f"{path.name}: {literal}"
     # The new paragraphs of the documents too.
-    iphone = next(line for line in read("docs/IPHONE.md").splitlines()
-                  if line.startswith("- **Apple Health (off unless turned on).**"))
-    for text in PRIVACY_SECTION + PRIVACY_SENTENCES + [iphone]:
+    iphone = [line for line in read("docs/IPHONE.md").splitlines()
+              if line.startswith(("- **Apple Health (off unless turned on).**",
+                                  "- **Workouts from an Apple Watch (off unless turned on).**"))]
+    assert len(iphone) == 2
+    for text in PRIVACY_SECTION + PRIVACY_SENTENCES + iphone:
         assert not banned.search(text), text

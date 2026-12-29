@@ -82,13 +82,16 @@ final class HealthWordingTests: XCTestCase {
                        "Raavu writes your ring's sleep and steps to the Health app on this iPhone, only after "
                        + "you turn this on in Raavu's settings.")
         XCTAssertEqual(HealthWording.shareUsage,
-                       "Raavu shows the workouts your Apple Watch saved in Health, with their heart rate, on the day they "
-                       + "began. It reads them only after you turn this on in Raavu's settings, and keeps no copy.")
+                       "After you turn this on in Raavu's settings, Raavu reads a day's workouts and their heart rate from "
+                       + "Health when you open that day's Activity card, and shows the ones recorded on your Apple Watch. "
+                       + "It keeps no copy.")
         XCTAssertEqual(HealthWording.workoutsNote,
-                       "Shows the workouts your Apple Watch saved in Health on the Activity card of the day they began. "
-                       + "Raavu reads them each time you open that card and keeps no copy. They change no score.")
+                       "Shows the workouts recorded on your Apple Watch on the Activity card of the day they began. Each "
+                       + "time you open that card, Raavu reads that day's workouts from Health, leaves out those from "
+                       + "other devices and keeps no copy. They change no score.")
         XCTAssertEqual(HealthWording.aboutSentence,
-                       "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone.")
+                       "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone. "
+                       + "If you turn on Apple Watch workouts, it reads workouts and their heart rate from there.")
         XCTAssertEqual(HealthWording.notAvailable, "Apple Health isn't available on this device.")
     }
 

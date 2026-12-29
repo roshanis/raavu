@@ -352,19 +352,27 @@ def test_the_workouts_are_only_read_and_only_with_the_switch_on():
                  "UserDefaults", "FileManager", "write("):
         assert word not in code, word
     assert re.findall(r"HK\w*QueryDescriptor\(", code) == ["HKSampleQueryDescriptor("]
-    # Only what a watch saved, and never in an app with pretend rings.
-    assert 'sourceRevision.productType?.hasPrefix("Watch") == true' in code
+    # Only what a watch recorded (WatchWorkoutTests runs the rule), and never in an app with pretend rings.
+    assert "return WatchWorkout.shown(on: day, of: found.map { ($0.sourceRevision.productType, workout($0)) })" in code
     assert code.index("#if DEBUG && targetEnvironment(simulator)") < code.index("sample-1") < code.index("#else") \
         < code.index("shared.read(")
     # Off until the person turns it on, read only for the card on the screen, and shown only for its own day.
     cards, section = _swift(APP_DIR / "DashboardCards.swift"), _swift(HEALTH_SECTION)
     for text in (cards, section):
         assert "@AppStorage(WatchWorkout.settingKey) private var showsWorkouts = false" in text
-    assert "isWanted: showsWorkouts && scenePhase == .active" in cards
-    assert "if showsWorkouts, workouts.day == page.iso" in cards
+    # When Health is asked and what the card then holds is WatchWorkoutsOnCard's, which WatchWorkoutTests runs.
+    assert re.search(r"\.init\(day: page\.iso, isOn: showsWorkouts,\s*"
+                     r"inSight: scenePhase == \.active && !appCovered && ", cards)
+    assert "await workouts.after(workoutsLook) { await HealthKitWorkouts.load(day: $0) }" in cards
+    assert "if showsWorkouts, !workouts.workouts(on: page.iso).isEmpty" in cards
     uses = [p.name for p in _all_swift(ROOT / "ios") if "HealthKitWorkouts." in _swift(p)]
     assert sorted(uses) == ["DashboardCards.swift", "HealthSection.swift"]
     assert cards.count("HealthKitWorkouts.load(") == 1 and section.count("requestPermission()") == 1
+    # The setting goes on only after Apple's sheet was answered, and not during a deletion.
+    turning_on = section[section.index("private func setWorkouts"):]
+    assert turning_on.index("asksForWorkouts = true") < turning_on.index("requestPermission()) != nil") \
+        < turning_on.index("if isAnswered, asksForWorkouts, !DeleteAllRun.shared.blocksWork { showsWorkouts = true }")
+    assert turning_on.count("showsWorkouts = true") == 1
 
 
 def test_health_export_runs_only_in_the_foreground():

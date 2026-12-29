@@ -11,6 +11,8 @@ struct HealthSection: View {
     @State var confirmingRemove = false
     @State var showSteps = false
     @AppStorage(WatchWorkout.settingKey) private var showsWorkouts = false
+    /// Apple's sheet about the workouts is open: the switch looks on, and the setting isn't yet.
+    @State private var asksForWorkouts = false
 
     var body: some View {
         let card = health.card()
@@ -80,7 +82,8 @@ struct HealthSection: View {
 
     private var workouts: some View {
         Section {
-            Toggle(HealthWording.workoutsToggle, isOn: Binding(get: { showsWorkouts }, set: { setWorkouts($0) }))
+            Toggle(HealthWording.workoutsToggle,
+                   isOn: Binding(get: { showsWorkouts || asksForWorkouts }, set: { setWorkouts($0) }))
                 .tint(Status.good)
             if showsWorkouts {
                 Text(HealthWording.workoutsMissing)
@@ -94,12 +97,20 @@ struct HealthSection: View {
         .listRowBackground(Surface.card)
     }
 
-    /// On asks Health first and stays off when that fails. A refusal can't be seen (`HealthWording.workoutsMissing`).
+    /// On asks Health first: only once Apple's sheet is answered is the setting on, so that nothing is read before. It
+    /// stays off when asking fails. A refusal can't be seen (`HealthWording.workoutsMissing`).
     private func setWorkouts(_ on: Bool) {
-        showsWorkouts = on
-        guard on, !RingSyncModel.pretendsRings else { return }
+        guard on, !RingSyncModel.pretendsRings else {
+            asksForWorkouts = false
+            showsWorkouts = on
+            return
+        }
+        asksForWorkouts = true
         Task {
-            do { try await HealthKitWorkouts.shared.requestPermission() } catch { showsWorkouts = false }
+            let isAnswered = (try? await HealthKitWorkouts.shared.requestPermission()) != nil
+            // Switched off again meanwhile, or answered during a deletion: saves nothing.
+            if isAnswered, asksForWorkouts, !DeleteAllRun.shared.blocksWork { showsWorkouts = true }
+            asksForWorkouts = false
         }
     }
 }

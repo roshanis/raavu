@@ -39,9 +39,46 @@ public struct WatchWorkout: Equatable, Identifiable, Sendable {
         return phone.dateInterval(of: .day, for: noon)
     }
 
-    /// The workouts that began on the day, the first one first. One that ran past midnight is only on the day it began.
-    public static func began(in day: DateInterval, _ workouts: [WatchWorkout]) -> [WatchWorkout] {
-        workouts.filter { day.start <= $0.start && $0.start < day.end }.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    /// What the card shows of the workouts Health has: those recorded on an Apple Watch that began on the day, the first
+    /// one first. One that ran past midnight is only on the day it began. Health names the device that recorded a workout,
+    /// as in "Watch6,1", "watch2,4" or "iPhone16,2"; which app did is not asked.
+    public static func shown(on day: DateInterval, of found: [(device: String?, workout: WatchWorkout)]) -> [WatchWorkout] {
+        found.filter { $0.device?.lowercased().hasPrefix("watch") == true }.map(\.workout)
+            .filter { day.start <= $0.start && $0.start < day.end }
+            .sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+}
+
+/// The workouts the Activity card holds, and what decides when Health is asked for them.
+public struct WatchWorkoutsOnCard: Equatable, Sendable {
+    /// A change of any of these starts a new look: the day, the switch, and coming back to the app.
+    public struct Look: Equatable, Sendable {
+        let day: String
+        let isOn: Bool
+        let inSight: Bool
+
+        /// `inSight`: the app is in front, App lock's cover is away and the card is the real one.
+        public init(day: String, isOn: Bool, inSight: Bool) {
+            (self.day, self.isOn, self.inSight) = (day, isOn, inSight)
+        }
+    }
+
+    /// The day the list was read for, so another day never shows it.
+    private var day = ""
+    private var list: [WatchWorkout] = []
+
+    public init() {}
+
+    public func workouts(on day: String) -> [WatchWorkout] { day == self.day ? list : [] }
+
+    /// What the card holds after `look`. Health is asked only with the switch on and the card in sight. With the switch off
+    /// nothing is held any more, and a read that failed (`read` gives nil) never leaves an older list behind.
+    public func after(_ look: Look, read: @Sendable (String) async -> [WatchWorkout]?) async -> WatchWorkoutsOnCard {
+        var next = WatchWorkoutsOnCard()
+        guard look.isOn else { return next }
+        guard look.inSight else { return self }
+        (next.day, next.list) = (look.day, await read(look.day) ?? [])
+        return next
     }
 }
 
