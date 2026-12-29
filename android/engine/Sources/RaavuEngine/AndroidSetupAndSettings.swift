@@ -92,6 +92,7 @@ public struct SettingsBackupsSectionPayload: Codable, Equatable, Sendable {
     public let footer: String
     public let passwordCreateTitle: String
     public let passwordCreateBody: String
+    public let passwordCreateCorruptBody: String
     public let passwordLabel: String
     public let passwordConfirmLabel: String
     public let passwordSaveButton: String
@@ -674,6 +675,7 @@ public enum AndroidSettingsBuilder {
                 footer: backupConfig.hasFolder ? AndroidWording.backupFooterOn : AndroidWording.backupFooterOff,
                 passwordCreateTitle: AndroidWording.backupPasswordCreateTitle,
                 passwordCreateBody: AndroidWording.backupPasswordCreateBody,
+                passwordCreateCorruptBody: AndroidWording.backupPasswordCreateCorruptBody,
                 passwordLabel: AndroidWording.backupPasswordLabel,
                 passwordConfirmLabel: AndroidWording.backupPasswordConfirmLabel,
                 passwordSaveButton: AndroidWording.backupPasswordSaveButton,

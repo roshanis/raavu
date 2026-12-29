@@ -1926,4 +1926,111 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertFalse(todayTakenMsg.contains("another phone"), "todayTaken must not blindly blame another phone: \(todayTakenMsg)")
         XCTAssertTrue(todayTakenMsg.contains("confirm"), "todayTaken should explain ownership couldn't be confirmed: \(todayTakenMsg)")
     }
+
+    // MARK: - 18. Pre-Round-2 (comment 8202011066) Point 1 & Point 3
+
+    func testPreRound2Point1EmptiedFolderSavesWithNewMarkerAndMismatchedNumberAsksToChooseAgain() throws {
+        let storage = tempDir.appendingPathComponent("pre-r2-point1", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+        let folderDir = tempDir.appendingPathComponent("pre-r2-point1-folder", isDirectory: true)
+        let folder = try TestFolderAccess(folderDir)
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0xC1, count: 32)
+        let salt = Data(repeating: 0xC2, count: 16)
+        let t1 = fixedDate("2026-11-16T15:30:00Z")
+        let t2 = fixedDate("2026-11-16T15:35:00Z")
+        let t3 = fixedDate("2026-11-16T15:40:00Z")
+        let folderUri = "content://test/emptied-folder"
+
+        // 1. Pick folder and save first backup.
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        let first = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(first.data?.saved, true)
+        let firstFolderNumber = AndroidBackupStore.read(storageDir: storage.path).selectedFolderNumber
+        XCTAssertNotNil(firstFolderNumber)
+        let owner = AndroidBackupStore.read(storageDir: storage.path).owner
+
+        // 2. User deletes EVERY file in the backups folder (including the marker) via file manager.
+        for name in try FileManager.default.contentsOfDirectory(atPath: folderDir.path) {
+            try FileManager.default.removeItem(at: folderDir.appendingPathComponent(name))
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folderDir.path).isEmpty)
+
+        // 3. Back up again to the SAME chosen folder URI -> MUST save with a fresh marker & number and restore cleanly!
+        let second = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(second.data?.saved, true, "Emptied folder with matching URI must save again, got: \(String(describing: second.data))")
+        XCTAssertEqual(second.data?.skippedUnchanged, false)
+        let secondFolderNumber = AndroidBackupStore.read(storageDir: storage.path).selectedFolderNumber
+        XCTAssertNotNil(secondFolderNumber)
+        XCTAssertNotEqual(secondFolderNumber, firstFolderNumber, "Emptied folder must receive a fresh folder number")
+        let backupFileURL = folderDir.appendingPathComponent("ring-phone-2026-11-16.db.gz")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupFileURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folderDir.appendingPathComponent(PhoneBackupFolder.markerName).path))
+
+        // Restore the freshly saved copy into an empty database.
+        let restoreStorage = tempDir.appendingPathComponent("pre-r2-point1-restore", isDirectory: true)
+        try FileManager.default.createDirectory(at: restoreStorage, withIntermediateDirectories: true)
+        let restoreDB = restoreStorage.appendingPathComponent("ring.db").path
+        let restored = AndroidBackupRuntime.restoreBackup(
+            storageDir: restoreStorage.path,
+            dbPath: restoreDB,
+            sourcePath: backupFileURL.path,
+            timeZoneID: "America/Chicago",
+            keyBytes: key,
+            sealer: sealer
+        )
+        XCTAssertEqual(restored.data?.restored, true, "Backup saved after emptying folder must restore cleanly")
+        XCTAssertGreaterThan(restored.data?.rowsAdded ?? 0, 0)
+
+        // 4. When a marker with ANOTHER folder number (same owner) is present under the matching URI,
+        //    keep refusing and tell the person to choose the folder again (never "Tap Back up now").
+        let otherNumberFolder = try TestFolderAccess(tempDir.appendingPathComponent("pre-r2-point1-other-num", isDirectory: true))
+        let otherMarker = PhoneBackupFolder.markerData(owner: owner, folder: UUID().uuidString)
+        try otherNumberFolder.create(PhoneBackupFolder.markerName, contents: otherMarker)
+        let mismatch = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath,
+            expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t3,
+            folderAccess: otherNumberFolder, sealer: sealer
+        )
+        XCTAssertEqual(mismatch.data?.saved, false)
+        XCTAssertEqual(mismatch.data?.problemCode, "folder_changed")
+        let msg = (mismatch.data?.problemMessage ?? "").lowercased()
+        XCTAssertFalse(msg.contains("back up now"), "Mismatched folder marker must NOT tell the person to tap Back up now again: \(msg)")
+        XCTAssertTrue(msg.contains("choose"), "Mismatched folder marker must tell the person to choose the folder again: \(msg)")
+    }
+
+    func testPreRound2Point3RestoreConfirmMessageSpecifiesPasswordLocked() {
+        let msg = AndroidWording.restoreConfirmMessage
+        XCTAssertFalse(
+            msg.contains("A locked backup asks for its backup password"),
+            "restoreConfirmMessage must not claim every locked backup asks for a password (iPhone key copies do not)"
+        )
+        XCTAssertTrue(
+            msg.lowercased().contains("locked with a password"),
+            "restoreConfirmMessage should specify backups locked with a password: \(msg)"
+        )
+    }
 }

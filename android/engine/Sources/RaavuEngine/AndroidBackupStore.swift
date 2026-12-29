@@ -1083,17 +1083,19 @@ public enum AndroidBackupRuntime {
                 problemMessage: problemText(problem, folderInUse: true)
             ))
         }
-        // Point 5: If the saved folder choice already has a recorded marker folder number and this
-        // folderAccess holds a different marker folder number (stale previously-selected drive),
-        // refuse before taking a snapshot or writing anything.
+        // Point 5 & Pre-Round-2 Point 1: If the folder URI matches the saved choice and the marker
+        // is missing (for example, the person emptied the folder in their file manager), save as
+        // into a fresh folder with a new marker and a new folder number. Only refuse when a marker
+        // WITH another folder number is present, and tell the person to choose the folder again.
         if let expectedFolderNumber = initialConfig.selectedFolderNumber,
            !expectedFolderNumber.isEmpty,
-           (checkPlan.markerToWrite != nil || checkPlan.folder != expectedFolderNumber) {
+           checkPlan.markerToWrite == nil,
+           checkPlan.folder != expectedFolderNumber {
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
                 lastBackupText: currentLastText,
                 problemCode: "folder_changed",
-                problemMessage: AndroidWording.backupFolderChanged
+                problemMessage: AndroidWording.backupFolderNumberMismatch
             ))
         }
 

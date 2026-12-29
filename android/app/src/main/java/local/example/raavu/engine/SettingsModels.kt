@@ -97,6 +97,8 @@ data class SettingsBackupsSection(
     val footer: String,
     val passwordCreateTitle: String,
     val passwordCreateBody: String,
+    val passwordCreateCorruptBody: String =
+        "Raavu couldn't read its saved backup key on this phone, so choose a new backup password. Nobody can recover it, and without it your new backups can't be opened on this phone or a new one. Older copies already in your backups folder stay as they are and keep their old password.",
     val passwordLabel: String,
     val passwordConfirmLabel: String,
     val passwordSaveButton: String,
@@ -866,6 +868,8 @@ object SettingsJsonParser {
             footer = bObj.getString("footer"),
             passwordCreateTitle = bObj.getString("passwordCreateTitle"),
             passwordCreateBody = bObj.getString("passwordCreateBody"),
+            passwordCreateCorruptBody = optStr(bObj, "passwordCreateCorruptBody")
+                ?: "Raavu couldn't read its saved backup key on this phone, so choose a new backup password. Nobody can recover it, and without it your new backups can't be opened on this phone or a new one. Older copies already in your backups folder stay as they are and keep their old password.",
             passwordLabel = bObj.getString("passwordLabel"),
             passwordConfirmLabel = bObj.getString("passwordConfirmLabel"),
             passwordSaveButton = bObj.getString("passwordSaveButton"),

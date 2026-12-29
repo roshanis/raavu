@@ -7,8 +7,13 @@ import local.example.raavu.backup.BackupAndRestoreHost
 import local.example.raavu.backup.BackupCrypto
 import local.example.raavu.backup.BackupDecryptionException
 import local.example.raavu.backup.BackupFolderCallbacks
+import local.example.raavu.backup.BackupKeyStore
+import local.example.raavu.backup.BackupKeyStoreAccess
+import local.example.raavu.backup.BackupPasswordPromptKind
 import local.example.raavu.backup.BackupRestoreUiState
 import local.example.raavu.backup.BackupSealerCallbacks
+import local.example.raavu.backup.BackupWrapBackend
+import local.example.raavu.backup.DeleteAllHost
 import local.example.raavu.backup.DeviceLockPrompt
 import local.example.raavu.backup.DeviceLockStatus
 import local.example.raavu.backup.JcaBackupSealerCallbacks
@@ -17,6 +22,7 @@ import local.example.raavu.backup.LockConfirmOutcome
 import local.example.raavu.backup.SafBackupFolderBridge
 import local.example.raavu.backup.SafChildEntry
 import local.example.raavu.backup.SafDocumentOps
+import local.example.raavu.backup.UnwrappedBackupKey
 import local.example.raavu.engine.EngineResult
 import local.example.raavu.engine.SettingsJsonParser
 import org.json.JSONArray
@@ -31,6 +37,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class BackupFolderAndParserUnitTest {
     @get:Rule
@@ -514,5 +526,277 @@ class BackupFolderAndParserUnitTest {
             subtitle = "Confirm"
         )
         assertEquals(LockConfirmOutcome.UNAVAILABLE, outcome)
+    }
+
+    private class TestMemoryWrapBackend : BackupWrapBackend {
+        private val keys = HashMap<String, ByteArray>()
+
+        @Synchronized
+        override fun containsKey(alias: String): Boolean = keys.containsKey(alias)
+
+        @Synchronized
+        override fun ensureKey(alias: String) {
+            if (!keys.containsKey(alias)) {
+                keys[alias] = ByteArray(32) { i -> (0x41 + i).toByte() }
+            }
+        }
+
+        @Synchronized
+        override fun wrap(alias: String, plainKey: ByteArray, aad: ByteArray): BackupWrapBackend.WrappedBlob {
+            val k = keys[alias] ?: throw IllegalStateException("missing key")
+            val iv = ByteArray(12) { i -> (0x10 + i).toByte() }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, iv))
+            if (aad.isNotEmpty()) cipher.updateAAD(aad)
+            return BackupWrapBackend.WrappedBlob(iv, cipher.doFinal(plainKey))
+        }
+
+        @Synchronized
+        override fun unwrap(alias: String, iv: ByteArray, cipherText: ByteArray, aad: ByteArray): ByteArray {
+            val k = keys[alias] ?: throw IllegalStateException("missing key")
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, iv))
+            if (aad.isNotEmpty()) cipher.updateAAD(aad)
+            return cipher.doFinal(cipherText)
+        }
+
+        @Synchronized
+        override fun deleteKey(alias: String) {
+            keys.remove(alias)
+        }
+    }
+
+    private fun selfAppContext(): Context = object : ContextWrapper(null) {
+        override fun getApplicationContext(): Context = this
+    }
+
+    private fun awaitBackupIdlePrompt(): BackupRestoreUiState {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            val s = BackupAndRestoreHost.currentState()
+            if (!s.backupBusy && s.activePasswordPrompt != BackupPasswordPromptKind.NONE) return s
+            Thread.sleep(10L)
+        }
+        return BackupAndRestoreHost.currentState()
+    }
+
+    @Test
+    fun corruptBackupKeyFileGoesStraightToNewPasswordInBothStatusAndUnwrapBranches() {
+        val storage = tempFolder.newFolder("corrupt-key-host")
+        val dbPath = File(storage, "ring.db").absolutePath
+        val ctx = selfAppContext()
+        val prevFactory = BackupAndRestoreHost.keyStoreFactory
+        try {
+            // 1. status() branch with real damaged raavu-backup-key.json -> CREATE + backupKeyFileCorrupt=true
+            BackupAndRestoreHost.resetForTest()
+            val backend = TestMemoryWrapBackend()
+            BackupAndRestoreHost.keyStoreFactory = { BackupKeyStore(backend) }
+            File(storage, BackupKeyStore.KEY_FILE_NAME).writeText("{corrupt-backup-key")
+            BackupAndRestoreHost.startBackupFlow(
+                context = ctx, storageDir = storage, dbPath = dbPath,
+                folderUriString = "file:///tmp/backups", tzId = "America/Chicago",
+                use24h = true, localeId = "en-US", allowLocal = true
+            )
+            val statusCorrupt = awaitBackupIdlePrompt()
+            assertEquals(
+                "Damaged raavu-backup-key.json in status() must go straight to CREATE (not dead-end REENTER)",
+                BackupPasswordPromptKind.CREATE,
+                statusCorrupt.activePasswordPrompt
+            )
+            assertTrue(
+                "Damaged key file in status() must set backupKeyFileCorrupt=true so UI explains why",
+                statusCorrupt.backupKeyFileCorrupt
+            )
+
+            // 1b. Non-corrupt keystore loss in status() still uses REENTER with backupKeyFileCorrupt=false.
+            BackupAndRestoreHost.resetForTest()
+            BackupAndRestoreHost.keyStoreFactory = {
+                object : BackupKeyStoreAccess {
+                    override fun status(storageDir: File) =
+                        BackupKeyStore.KeyStatus.NeedsPasswordReentry(ByteArray(16), 600_000, "0011223344556677", fileCorrupt = false)
+                    override fun unwrapForBackup(storageDir: File) = BackupKeyStore.UnwrapResult.NotSet
+                    override fun setNewPassword(storageDir: File, password: CharArray, rounds: Int) = error("unused")
+                    override fun reenterExistingPassword(storageDir: File, password: CharArray) = error("unused")
+                    override fun deleteForErase(storageDir: File) = true
+                }
+            }
+            BackupAndRestoreHost.startBackupFlow(
+                context = ctx, storageDir = storage, dbPath = dbPath,
+                folderUriString = "file:///tmp/backups", tzId = "America/Chicago",
+                use24h = true, localeId = "en-US", allowLocal = true
+            )
+            val statusKeystoreLost = awaitBackupIdlePrompt()
+            assertEquals(BackupPasswordPromptKind.REENTER, statusKeystoreLost.activePasswordPrompt)
+            assertFalse(statusKeystoreLost.backupKeyFileCorrupt)
+
+            // 2. unwrapForBackup() branch returning fileCorrupt=true -> CREATE + backupKeyFileCorrupt=true
+            BackupAndRestoreHost.resetForTest()
+            BackupAndRestoreHost.keyStoreFactory = {
+                object : BackupKeyStoreAccess {
+                    override fun status(storageDir: File) =
+                        BackupKeyStore.KeyStatus.Ready(ByteArray(16), 600_000, "0011223344556677")
+                    override fun unwrapForBackup(storageDir: File) =
+                        BackupKeyStore.UnwrapResult.NeedsPasswordReentry(null, null, null, fileCorrupt = true)
+                    override fun setNewPassword(storageDir: File, password: CharArray, rounds: Int) = error("unused")
+                    override fun reenterExistingPassword(storageDir: File, password: CharArray) = error("unused")
+                    override fun deleteForErase(storageDir: File) = true
+                }
+            }
+            BackupAndRestoreHost.startBackupFlow(
+                context = ctx, storageDir = storage, dbPath = dbPath,
+                folderUriString = "file:///tmp/backups", tzId = "America/Chicago",
+                use24h = true, localeId = "en-US", allowLocal = true
+            )
+            val unwrapCorrupt = awaitBackupIdlePrompt()
+            assertEquals(
+                "Damaged raavu-backup-key.json in unwrapForBackup() must go straight to CREATE",
+                BackupPasswordPromptKind.CREATE,
+                unwrapCorrupt.activePasswordPrompt
+            )
+            assertTrue(
+                "Damaged key file in unwrapForBackup() must set backupKeyFileCorrupt=true",
+                unwrapCorrupt.backupKeyFileCorrupt
+            )
+
+            // 2b. Non-corrupt keystore loss in unwrapForBackup() still uses REENTER with backupKeyFileCorrupt=false.
+            BackupAndRestoreHost.resetForTest()
+            BackupAndRestoreHost.keyStoreFactory = {
+                object : BackupKeyStoreAccess {
+                    override fun status(storageDir: File) =
+                        BackupKeyStore.KeyStatus.Ready(ByteArray(16), 600_000, "0011223344556677")
+                    override fun unwrapForBackup(storageDir: File) =
+                        BackupKeyStore.UnwrapResult.NeedsPasswordReentry(ByteArray(16), 600_000, "0011223344556677", fileCorrupt = false)
+                    override fun setNewPassword(storageDir: File, password: CharArray, rounds: Int) = error("unused")
+                    override fun reenterExistingPassword(storageDir: File, password: CharArray) = error("unused")
+                    override fun deleteForErase(storageDir: File) = true
+                }
+            }
+            BackupAndRestoreHost.startBackupFlow(
+                context = ctx, storageDir = storage, dbPath = dbPath,
+                folderUriString = "file:///tmp/backups", tzId = "America/Chicago",
+                use24h = true, localeId = "en-US", allowLocal = true
+            )
+            val unwrapKeystoreLost = awaitBackupIdlePrompt()
+            assertEquals(BackupPasswordPromptKind.REENTER, unwrapKeystoreLost.activePasswordPrompt)
+            assertFalse(unwrapKeystoreLost.backupKeyFileCorrupt)
+        } finally {
+            BackupAndRestoreHost.keyStoreFactory = prevFactory
+            BackupAndRestoreHost.resetForTest()
+        }
+    }
+
+    @Test
+    fun deleteAllWaitsForHeldPasswordSaveBeforeDeletingKeyAndReportsIncompleteOnTimeout() {
+        val storage = tempFolder.newFolder("erase-waits-password-save")
+        val dbPath = File(storage, "ring.db").absolutePath
+        val ctx = selfAppContext()
+        val prevFactory = BackupAndRestoreHost.keyStoreFactory
+        try {
+            // Part A: Hold a password save in flight, run erase, let save go -> erase waits, then
+            // deletes BOTH raavu-backup-key.json and the Keystore key!
+            BackupAndRestoreHost.resetForTest()
+            val backendA = TestMemoryWrapBackend()
+            val realStoreA = BackupKeyStore(backendA)
+            val saveEnteredA = CountDownLatch(1)
+            val releaseSaveA = CountDownLatch(1)
+            BackupAndRestoreHost.keyStoreFactory = {
+                object : BackupKeyStoreAccess by realStoreA {
+                    override fun setNewPassword(storageDir: File, password: CharArray, rounds: Int): UnwrappedBackupKey {
+                        saveEnteredA.countDown()
+                        releaseSaveA.await(5, TimeUnit.SECONDS)
+                        return realStoreA.setNewPasswordForTest(storageDir, password, 1000)
+                    }
+                }
+            }
+            BackupAndRestoreHost.submitNewBackupPassword(
+                context = ctx, storageDir = storage, dbPath = dbPath,
+                fallbackFolderUri = "file:///tmp/backups", tzId = "America/Chicago",
+                use24h = true, localeId = "en-US", allowLocal = true,
+                saveFailedText = "failed", passwordChars = "synthetic-pw-a".toCharArray()
+            )
+            assertTrue("Password save must enter worker", saveEnteredA.await(5, TimeUnit.SECONDS))
+
+            val eraseResultA = AtomicBoolean(false)
+            val eraseDoneA = CountDownLatch(1)
+            Thread {
+                eraseResultA.set(
+                    DeleteAllHost.eraseAndroidPlatformDataInternal(
+                        storageDir = storage,
+                        deleteRingKey = { true },
+                        deleteBackupKey = { dir -> BackupAndRestoreHost.keyStoreFactory().deleteForErase(dir) },
+                        releaseSafGrants = { true },
+                        backupDrainTimeoutMs = 5_000L
+                    )
+                )
+                eraseDoneA.countDown()
+            }.start()
+
+            // Give erase a moment to reach the barrier before releasing the held password save.
+            Thread.sleep(150L)
+            assertFalse("Erase must wait for held password save before completing", eraseDoneA.count == 0L)
+            releaseSaveA.countDown()
+            assertTrue("Erase should finish after save is released", eraseDoneA.await(5, TimeUnit.SECONDS))
+            assertTrue("Erase should succeed once held save drained", eraseResultA.get())
+            assertFalse(
+                "raavu-backup-key.json must NOT remain after erase finishes",
+                File(storage, BackupKeyStore.KEY_FILE_NAME).exists()
+            )
+            assertFalse(
+                "Keystore wrap key must NOT remain after erase finishes",
+                backendA.containsKey(BackupKeyStore.DEFAULT_KEY_ALIAS)
+            )
+
+            // Part B: If a password save stays blocked past the erase timeout, erase must return false
+            // (so DeleteAllFlow surfaces "Not everything is deleted yet") instead of silent success,
+            // and a retry once the save finishes cleans up both key file and Keystore key.
+            BackupAndRestoreHost.resetForTest()
+            val backendB = TestMemoryWrapBackend()
+            val realStoreB = BackupKeyStore(backendB)
+            val saveEnteredB = CountDownLatch(1)
+            val releaseSaveB = CountDownLatch(1)
+            BackupAndRestoreHost.keyStoreFactory = {
+                object : BackupKeyStoreAccess by realStoreB {
+                    override fun setNewPassword(storageDir: File, password: CharArray, rounds: Int): UnwrappedBackupKey {
+                        saveEnteredB.countDown()
+                        releaseSaveB.await(5, TimeUnit.SECONDS)
+                        return realStoreB.setNewPasswordForTest(storageDir, password, 1000)
+                    }
+                }
+            }
+            BackupAndRestoreHost.submitNewBackupPassword(
+                context = ctx, storageDir = storage, dbPath = dbPath,
+                fallbackFolderUri = "file:///tmp/backups", tzId = "America/Chicago",
+                use24h = true, localeId = "en-US", allowLocal = true,
+                saveFailedText = "failed", passwordChars = "synthetic-pw-b".toCharArray()
+            )
+            assertTrue("Second password save must enter worker", saveEnteredB.await(5, TimeUnit.SECONDS))
+
+            val timedOutErase = DeleteAllHost.eraseAndroidPlatformDataInternal(
+                storageDir = storage,
+                deleteRingKey = { true },
+                deleteBackupKey = { dir -> BackupAndRestoreHost.keyStoreFactory().deleteForErase(dir) },
+                releaseSafGrants = { true },
+                backupDrainTimeoutMs = 150L
+            )
+            assertFalse(
+                "Erase must return false (reporting incomplete deletion) when backup thread is not idle in time",
+                timedOutErase
+            )
+
+            releaseSaveB.countDown()
+            val retryErase = DeleteAllHost.eraseAndroidPlatformDataInternal(
+                storageDir = storage,
+                deleteRingKey = { true },
+                deleteBackupKey = { dir -> BackupAndRestoreHost.keyStoreFactory().deleteForErase(dir) },
+                releaseSafGrants = { true },
+                backupDrainTimeoutMs = 5_000L
+            )
+            assertTrue("Retry erase after save completes should succeed", retryErase)
+            assertFalse(File(storage, BackupKeyStore.KEY_FILE_NAME).exists())
+            assertFalse(backendB.containsKey(BackupKeyStore.DEFAULT_KEY_ALIAS))
+        } finally {
+            BackupAndRestoreHost.keyStoreFactory = prevFactory
+            BackupAndRestoreHost.resetForTest()
+        }
     }
 }

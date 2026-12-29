@@ -121,11 +121,22 @@ class UnwrappedBackupKey(
  * - Delete all my data removes both `raavu-backup-key.json` and the Keystore alias while leaving
  *   all backup files in the user's chosen folder openable with their password.
  */
+internal interface BackupKeyStoreAccess {
+    fun status(storageDir: File): BackupKeyStore.KeyStatus
+    fun unwrapForBackup(storageDir: File): BackupKeyStore.UnwrapResult
+    fun setNewPassword(
+        storageDir: File,
+        password: CharArray,
+        rounds: Int = BackupCrypto.DEFAULT_PBKDF2_ROUNDS
+    ): UnwrappedBackupKey
+    fun reenterExistingPassword(storageDir: File, password: CharArray): BackupKeyStore.ReentryResult
+    fun deleteForErase(storageDir: File): Boolean
+}
+
 class BackupKeyStore(
     private val backend: BackupWrapBackend = AndroidKeyStoreWrapBackend(),
     private val keyAlias: String = DEFAULT_KEY_ALIAS
-) {
-    private val lock = Any()
+) : BackupKeyStoreAccess {
 
     data class StoredMeta(
         val salt: ByteArray,
@@ -163,7 +174,7 @@ class BackupKeyStore(
         data class Failed(val message: String) : ReentryResult()
     }
 
-    fun status(storageDir: File): KeyStatus = synchronized(lock) {
+    override fun status(storageDir: File): KeyStatus = synchronized(storeLock) {
         val file = keyFile(storageDir)
         if (!file.exists()) return KeyStatus.NotSet
         val meta = readMeta(file) ?: return KeyStatus.NeedsPasswordReentry(
@@ -191,7 +202,7 @@ class BackupKeyStore(
         }
     }
 
-    fun unwrapForBackup(storageDir: File): UnwrapResult = synchronized(lock) {
+    override fun unwrapForBackup(storageDir: File): UnwrapResult = synchronized(storeLock) {
         val file = keyFile(storageDir)
         if (!file.exists()) return UnwrapResult.NotSet
         val meta = readMeta(file) ?: return UnwrapResult.NeedsPasswordReentry(
@@ -219,11 +230,11 @@ class BackupKeyStore(
      * (must be in `600_000..5_000_000`; defaults to `600_000`), wraps it under AndroidKeyStore,
      * and saves metadata atomically. Caller should zero [password] in `finally`.
      */
-    fun setNewPassword(
+    override fun setNewPassword(
         storageDir: File,
         password: CharArray,
-        rounds: Int = BackupCrypto.DEFAULT_PBKDF2_ROUNDS
-    ): UnwrappedBackupKey = synchronized(lock) {
+        rounds: Int
+    ): UnwrappedBackupKey = synchronized(storeLock) {
         require(rounds in BackupCrypto.DEFAULT_PBKDF2_ROUNDS..BackupCrypto.MAX_PBKDF2_ROUNDS) {
             "New backup passwords must use between ${BackupCrypto.DEFAULT_PBKDF2_ROUNDS} and ${BackupCrypto.MAX_PBKDF2_ROUNDS} PBKDF2 rounds."
         }
@@ -238,7 +249,7 @@ class BackupKeyStore(
         storageDir: File,
         password: CharArray,
         rounds: Int
-    ): UnwrappedBackupKey = synchronized(lock) {
+    ): UnwrappedBackupKey = synchronized(storeLock) {
         require(BackupCrypto.isAllowedRounds(rounds)) {
             "Test PBKDF2 rounds must be between ${BackupCrypto.MIN_PBKDF2_ROUNDS} and ${BackupCrypto.MAX_PBKDF2_ROUNDS}."
         }
@@ -266,7 +277,7 @@ class BackupKeyStore(
      * AndroidKeyStore lost its wrapping key. Returns [ReentryResult.WrongPassword] when the
      * password does not match `keyIdHex`; otherwise re-wraps under a fresh Keystore key.
      */
-    fun reenterExistingPassword(storageDir: File, password: CharArray): ReentryResult = synchronized(lock) {
+    override fun reenterExistingPassword(storageDir: File, password: CharArray): ReentryResult = synchronized(storeLock) {
         val meta = readMeta(keyFile(storageDir))
             ?: return ReentryResult.Failed("Raavu couldn't read its saved backup key details. Set a new backup password instead.")
         val expectedId = BackupCrypto.fromHex(meta.keyIdHex)
@@ -303,7 +314,7 @@ class BackupKeyStore(
      * AndroidKeyStore wrapping key (`raavu.backup.wrap.v1`). Used by Delete all my data (D8).
      * Returns `true` only when both the file and the Keystore key are confirmed gone.
      */
-    fun deleteForErase(storageDir: File): Boolean = synchronized(lock) {
+    override fun deleteForErase(storageDir: File): Boolean = synchronized(storeLock) {
         var ok = true
         val file = keyFile(storageDir)
         if (file.exists() && !file.delete()) ok = false
@@ -401,5 +412,6 @@ class BackupKeyStore(
         const val DEFAULT_KEY_ALIAS = "raavu.backup.wrap.v1"
         private const val SCHEMA_VERSION = 1
         private const val KIND = "raavu-android-backup-key"
+        private val storeLock = Any()
     }
 }

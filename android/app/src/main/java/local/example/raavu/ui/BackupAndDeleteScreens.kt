@@ -70,6 +70,7 @@ import local.example.raavu.engine.SettingsDeleteAllSection
 @Composable
 fun BackupPasswordCreateDialog(
     backups: SettingsBackupsSection,
+    keyFileCorrupt: Boolean = false,
     busy: Boolean,
     errorText: String?,
     onConfirm: (CharArray) -> Unit,
@@ -112,9 +113,10 @@ fun BackupPasswordCreateDialog(
                 verticalArrangement = Arrangement.spacedBy(RaavuSpace.m)
             ) {
                 Text(
-                    text = backups.passwordCreateBody,
+                    text = if (keyFileCorrupt) backups.passwordCreateCorruptBody else backups.passwordCreateBody,
                     style = RaavuType.body,
-                    color = colors.inkSecondary
+                    color = colors.inkSecondary,
+                    modifier = Modifier.testTag("backup_password_create_body")
                 )
                 OutlinedTextField(
                     value = first,

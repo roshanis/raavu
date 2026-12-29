@@ -293,6 +293,8 @@ public enum AndroidWording {
         "Raavu couldn't start backup settings again just now. Check that storage isn't full and try again."
     public static let backupFolderChanged =
         "Your backups folder changed before this copy was saved. Tap Back up now to save to the folder chosen now."
+    public static let backupFolderNumberMismatch =
+        "This folder doesn't match the backups folder Raavu saved earlier, so nothing was written. Tap Choose another folder and pick the folder you want to use."
     public static let backupRecordSaveFailed =
         "Today's backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full; another backup today will leave that copy untouched."
     public static let backupNoSpaceOnPhone =
@@ -309,6 +311,8 @@ public enum AndroidWording {
     public static let backupPasswordCreateTitle = "Choose a backup password"
     public static let backupPasswordCreateBody =
         "This password locks every backup Raavu saves. Nobody can recover it, and without it your backups can't be opened on this phone or a new one. Keep it somewhere safe. Older days' copies already in your backups folder stay as they are and keep their old password."
+    public static let backupPasswordCreateCorruptBody =
+        "Raavu couldn't read its saved backup key on this phone, so choose a new backup password. Nobody can recover it, and without it your new backups can't be opened on this phone or a new one. Older copies already in your backups folder stay as they are and keep their old password."
     public static let backupPasswordLabel = "Backup password"
     public static let backupPasswordConfirmLabel = "Enter the password again"
     public static let backupPasswordSaveButton = "Save password and back up"
@@ -330,7 +334,7 @@ public enum AndroidWording {
     public static let restoreWorking = PhoneBackupRestoreWording.restoring
     public static let restoreConfirmTitle = PhoneBackupRestoreWording.confirmTitle
     public static let restoreConfirmMessage =
-        "Choose a backup file (its name starts with ring-phone-) to add any ring history this phone doesn't have yet. A locked backup asks for its backup password. Nothing already on this phone is overwritten or deleted, and the backup file isn't changed."
+        "Choose a backup file (its name starts with ring-phone-) to add any ring history this phone doesn't have yet. A backup locked with a password asks for it. Nothing already on this phone is overwritten or deleted, and the backup file isn't changed."
     public static let restoreConfirmChoose = PhoneBackupRestoreWording.confirmChoose
     public static let restoreConfirmCancel = PhoneBackupRestoreWording.confirmCancel
     public static let restoreUnlockReason = "Confirm that you want to restore a backup into Raavu."

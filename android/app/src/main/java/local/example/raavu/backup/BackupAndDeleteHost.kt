@@ -215,7 +215,27 @@ object DeleteAllHost {
      * permissions (without touching any backup files in those folders!), and clears in-memory
      * Kotlin persistence state.
      */
-    fun eraseAndroidPlatformData(context: Context, storageDir: File): Boolean {
+    fun eraseAndroidPlatformData(context: Context, storageDir: File): Boolean =
+        eraseAndroidPlatformDataInternal(
+            storageDir = storageDir,
+            deleteRingKey = { AndroidKeyStoreIdentity().deleteForErase() },
+            deleteBackupKey = { dir -> BackupAndRestoreHost.keyStoreFactory().deleteForErase(dir) },
+            releaseSafGrants = { RestoreFileStaging.releaseAllPersistedTreePermissions(context) },
+            backupDrainTimeoutMs = 10_000L
+        )
+
+    internal fun eraseAndroidPlatformDataInternal(
+        storageDir: File,
+        deleteRingKey: () -> Boolean,
+        deleteBackupKey: (File) -> Boolean,
+        releaseSafGrants: () -> Boolean,
+        backupDrainTimeoutMs: Long = 10_000L
+    ): Boolean {
+        // Pre-Round-2 Point 4: Wait for the backup/restore worker thread (including any in-flight
+        // PBKDF2 password key derivation / save) BEFORE deleting raavu-backup-key.json and the
+        // Keystore wrap key. If the worker does not become idle in time, report incomplete erase
+        // ("Not everything is deleted yet") instead of returning success.
+        val backupIdle = BackupAndRestoreHost.clearAllForErase(timeoutMs = backupDrainTimeoutMs)
         // Wait for any already-queued fold/settings/sleep-times writes to drain first, then clear.
         FoldPersistence.awaitPending()
         SettingsPersistence.awaitPending()
@@ -224,11 +244,10 @@ object DeleteAllHost {
         SleepTimesPersistence.clearAllForErase()
         RaavuSyncHost.clearCachedStatusForErase()
 
-        val ringKeyGone = AndroidKeyStoreIdentity().deleteForErase()
-        val backupKeyGone = BackupKeyStore().deleteForErase(storageDir)
-        BackupAndRestoreHost.clearAllForErase()
-        val safGrantsGone = RestoreFileStaging.releaseAllPersistedTreePermissions(context)
-        return ringKeyGone && backupKeyGone && safGrantsGone
+        val ringKeyGone = deleteRingKey()
+        val backupKeyGone = if (backupIdle) deleteBackupKey(storageDir) else false
+        val safGrantsGone = releaseSafGrants()
+        return backupIdle && ringKeyGone && backupKeyGone && safGrantsGone
     }
 }
 
@@ -258,6 +277,7 @@ data class BackupRestoreUiState(
     val restoreBusy: Boolean = false,
     val restoreResult: RestoreResult? = null,
     val activePasswordPrompt: BackupPasswordPromptKind = BackupPasswordPromptKind.NONE,
+    val backupKeyFileCorrupt: Boolean = false,
     val passwordDialogError: String? = null,
     val settingsReloadSeq: Long = 0L,
     val restoreSuccessSeq: Long = 0L
@@ -277,12 +297,20 @@ object BackupAndRestoreHost {
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "raavu-backup-restore").apply { isDaemon = true }
     }
+    internal var keyStoreFactory: () -> BackupKeyStoreAccess = { BackupKeyStore() }
+
     private val stateLock = Any()
     private val listeners = CopyOnWriteArraySet<(BackupRestoreUiState) -> Unit>()
     private val currentActivityRef = AtomicReference<WeakReference<Activity>?>(null)
 
     @Volatile
     private var state: BackupRestoreUiState = BackupRestoreUiState()
+
+    @Volatile
+    private var eraseBlocked: Boolean = false
+
+    private fun isEraseBlocked(): Boolean =
+        eraseBlocked || DeleteAllHost.latestStatus?.blocksWork == true
 
     private var pendingBackupFolderUri: String? = null
     private var pendingRestoreStaged: RestoreFileStaging.StagedFile? = null
@@ -396,15 +424,22 @@ object BackupAndRestoreHost {
                 backupLastTextOverride = null,
                 restoreResult = null,
                 activePasswordPrompt = BackupPasswordPromptKind.NONE,
+                backupKeyFileCorrupt = false,
                 passwordDialogError = null
             )
         }
     }
 
-    fun clearAllForErase() {
-        awaitIdle(timeoutMs = 5_000L)
-        val stagedToClean = synchronized(stateLock) {
+    fun clearAllForErase(timeoutMs: Long = 10_000L): Boolean {
+        synchronized(stateLock) {
+            eraseBlocked = true
             pendingBackupFolderUri = null
+        }
+        val idle = awaitIdle(timeoutMs = timeoutMs)
+        if (!idle) {
+            return false
+        }
+        val stagedToClean = synchronized(stateLock) {
             val s = pendingRestoreStaged
             pendingRestoreStaged = null
             pendingRestoreInspection = null
@@ -417,11 +452,13 @@ object BackupAndRestoreHost {
                 restoreSuccessSeq = it.restoreSuccessSeq
             )
         }
+        return true
     }
 
     fun resetForTest() {
         awaitIdle(timeoutMs = 5_000L)
         val stagedToClean = synchronized(stateLock) {
+            eraseBlocked = false
             pendingBackupFolderUri = null
             val s = pendingRestoreStaged
             pendingRestoreStaged = null
@@ -434,13 +471,14 @@ object BackupAndRestoreHost {
         }
     }
 
-    private fun awaitIdle(timeoutMs: Long) {
+    private fun awaitIdle(timeoutMs: Long): Boolean {
         val latch = CountDownLatch(1)
         executor.execute { latch.countDown() }
-        try {
+        return try {
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
+            false
         }
     }
 
@@ -451,7 +489,11 @@ object BackupAndRestoreHost {
         }
         updateState {
             if (it.activePasswordPrompt == BackupPasswordPromptKind.CREATE) {
-                it.copy(activePasswordPrompt = BackupPasswordPromptKind.NONE, passwordDialogError = null)
+                it.copy(
+                    activePasswordPrompt = BackupPasswordPromptKind.NONE,
+                    backupKeyFileCorrupt = false,
+                    passwordDialogError = null
+                )
             } else {
                 it
             }
@@ -465,7 +507,11 @@ object BackupAndRestoreHost {
         }
         updateState {
             if (it.activePasswordPrompt == BackupPasswordPromptKind.REENTER) {
-                it.copy(activePasswordPrompt = BackupPasswordPromptKind.NONE, passwordDialogError = null)
+                it.copy(
+                    activePasswordPrompt = BackupPasswordPromptKind.NONE,
+                    backupKeyFileCorrupt = false,
+                    passwordDialogError = null
+                )
             } else {
                 it
             }
@@ -475,7 +521,11 @@ object BackupAndRestoreHost {
     fun switchReenterToCreatePassword() {
         updateState {
             if (it.backupBusy) it
-            else it.copy(activePasswordPrompt = BackupPasswordPromptKind.CREATE, passwordDialogError = null)
+            else it.copy(
+                activePasswordPrompt = BackupPasswordPromptKind.CREATE,
+                backupKeyFileCorrupt = false,
+                passwordDialogError = null
+            )
         }
     }
 
@@ -508,9 +558,9 @@ object BackupAndRestoreHost {
         localeId: String,
         allowLocal: Boolean
     ) {
-        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        if (isEraseBlocked()) return
         val started = synchronized(stateLock) {
-            if (state.backupBusy || state.restoreBusy) false
+            if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
                 state = state.copy(backupBusy = true, backupProblem = null, backupNote = null)
                 true
@@ -617,9 +667,9 @@ object BackupAndRestoreHost {
         localeId: String,
         allowLocal: Boolean
     ) {
-        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        if (isEraseBlocked()) return
         val started = synchronized(stateLock) {
-            if (state.backupBusy || state.restoreBusy) false
+            if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
                 state = state.copy(backupBusy = true, backupProblem = null, backupNote = null)
                 true
@@ -654,14 +704,19 @@ object BackupAndRestoreHost {
         localeId: String,
         allowLocal: Boolean
     ) {
-        val keyStore = BackupKeyStore()
-        when (keyStore.status(storageDir)) {
+        val keyStore = keyStoreFactory()
+        if (isEraseBlocked()) {
+            updateState { it.copy(backupBusy = false) }
+            return
+        }
+        when (val st = keyStore.status(storageDir)) {
             is BackupKeyStore.KeyStatus.NotSet -> {
                 synchronized(stateLock) { pendingBackupFolderUri = folderUriString }
                 updateState {
                     it.copy(
                         backupBusy = false,
                         activePasswordPrompt = BackupPasswordPromptKind.CREATE,
+                        backupKeyFileCorrupt = false,
                         passwordDialogError = null
                     )
                 }
@@ -671,7 +726,12 @@ object BackupAndRestoreHost {
                 updateState {
                     it.copy(
                         backupBusy = false,
-                        activePasswordPrompt = BackupPasswordPromptKind.REENTER,
+                        activePasswordPrompt = if (st.fileCorrupt) {
+                            BackupPasswordPromptKind.CREATE
+                        } else {
+                            BackupPasswordPromptKind.REENTER
+                        },
+                        backupKeyFileCorrupt = st.fileCorrupt,
                         passwordDialogError = null
                     )
                 }
@@ -701,6 +761,7 @@ object BackupAndRestoreHost {
                             it.copy(
                                 backupBusy = false,
                                 activePasswordPrompt = BackupPasswordPromptKind.CREATE,
+                                backupKeyFileCorrupt = false,
                                 passwordDialogError = null
                             )
                         }
@@ -710,7 +771,12 @@ object BackupAndRestoreHost {
                         updateState {
                             it.copy(
                                 backupBusy = false,
-                                activePasswordPrompt = BackupPasswordPromptKind.REENTER,
+                                activePasswordPrompt = if (unwrappedRes.fileCorrupt) {
+                                    BackupPasswordPromptKind.CREATE
+                                } else {
+                                    BackupPasswordPromptKind.REENTER
+                                },
+                                backupKeyFileCorrupt = unwrappedRes.fileCorrupt,
                                 passwordDialogError = null
                             )
                         }
@@ -805,7 +871,7 @@ object BackupAndRestoreHost {
             return
         }
         val started = synchronized(stateLock) {
-            if (state.backupBusy || state.restoreBusy) false
+            if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
                 state = state.copy(backupBusy = true, passwordDialogError = null)
                 true
@@ -820,12 +886,22 @@ object BackupAndRestoreHost {
 
         val appCtx = context.applicationContext
         executor.execute {
+            if (isEraseBlocked()) {
+                passwordChars.fill('\u0000')
+                updateState { it.copy(backupBusy = false) }
+                return@execute
+            }
             val unwrapped = try {
-                BackupKeyStore().setNewPassword(storageDir, passwordChars)
+                keyStoreFactory().setNewPassword(storageDir, passwordChars)
             } catch (_: Throwable) {
                 null
             } finally {
                 passwordChars.fill('\u0000')
+            }
+            if (isEraseBlocked()) {
+                unwrapped?.close()
+                updateState { it.copy(backupBusy = false) }
+                return@execute
             }
             if (unwrapped == null) {
                 updateState {
@@ -837,6 +913,7 @@ object BackupAndRestoreHost {
             updateState {
                 it.copy(
                     activePasswordPrompt = BackupPasswordPromptKind.NONE,
+                    backupKeyFileCorrupt = false,
                     passwordDialogError = null
                 )
             }
@@ -878,7 +955,7 @@ object BackupAndRestoreHost {
             return
         }
         val started = synchronized(stateLock) {
-            if (state.backupBusy || state.restoreBusy) false
+            if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
                 state = state.copy(backupBusy = true, passwordDialogError = null)
                 true
@@ -893,10 +970,20 @@ object BackupAndRestoreHost {
 
         val appCtx = context.applicationContext
         executor.execute {
+            if (isEraseBlocked()) {
+                passwordChars.fill('\u0000')
+                updateState { it.copy(backupBusy = false) }
+                return@execute
+            }
             val outcome = try {
-                BackupKeyStore().reenterExistingPassword(storageDir, passwordChars)
+                keyStoreFactory().reenterExistingPassword(storageDir, passwordChars)
             } finally {
                 passwordChars.fill('\u0000')
+            }
+            if (isEraseBlocked()) {
+                if (outcome is BackupKeyStore.ReentryResult.Success) outcome.key.close()
+                updateState { it.copy(backupBusy = false) }
+                return@execute
             }
             when (outcome) {
                 is BackupKeyStore.ReentryResult.Success -> {
@@ -904,6 +991,7 @@ object BackupAndRestoreHost {
                     updateState {
                         it.copy(
                             activePasswordPrompt = BackupPasswordPromptKind.NONE,
+                            backupKeyFileCorrupt = false,
                             passwordDialogError = null
                         )
                     }
@@ -939,9 +1027,9 @@ object BackupAndRestoreHost {
     }
 
     fun stopBackupsNow(context: Context, storageDir: File) {
-        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        if (isEraseBlocked()) return
         val started = synchronized(stateLock) {
-            if (state.backupBusy || state.restoreBusy) false
+            if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
                 state = state.copy(backupBusy = true)
                 true
@@ -953,6 +1041,10 @@ object BackupAndRestoreHost {
 
         val appCtx = context.applicationContext
         executor.execute {
+            if (isEraseBlocked()) {
+                updateState { it.copy(backupBusy = false) }
+                return@execute
+            }
             val res = RaavuSyncHost.engineClient.stopBackups(storageDir.absolutePath)
             if (res is EngineResult.Success && res.data.stopped) {
                 RestoreFileStaging.releaseAllPersistedTreePermissions(appCtx)
@@ -986,9 +1078,9 @@ object BackupAndRestoreHost {
      * persisted SAF folder grants, and triggers a fresh Settings reload.
      */
     fun resetDamagedBackupConfig(context: Context, storageDir: File) {
-        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        if (isEraseBlocked()) return
         val started = synchronized(stateLock) {
-            if (state.backupBusy || state.restoreBusy) false
+            if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
                 state = state.copy(backupBusy = true, backupProblem = null, backupNote = null)
                 true
@@ -1000,6 +1092,10 @@ object BackupAndRestoreHost {
 
         val appCtx = context.applicationContext
         executor.execute {
+            if (isEraseBlocked()) {
+                updateState { it.copy(backupBusy = false) }
+                return@execute
+            }
             val res = RaavuSyncHost.engineClient.updateSettings(
                 storageDir = storageDir.absolutePath,
                 patchJson = """{"action":"reset_backup_config"}"""
@@ -1033,9 +1129,9 @@ object BackupAndRestoreHost {
         tzId: String,
         backupsWording: SettingsBackupsSection?
     ) {
-        if (DeleteAllHost.latestStatus?.blocksWork == true) return
+        if (isEraseBlocked()) return
         val started = synchronized(stateLock) {
-            if (state.restoreBusy || state.backupBusy) false
+            if (isEraseBlocked() || state.restoreBusy || state.backupBusy) false
             else {
                 state = state.copy(restoreBusy = true, restoreResult = null)
                 true
@@ -1055,6 +1151,10 @@ object BackupAndRestoreHost {
             ?: "Raavu couldn't read that backup file. Nothing was changed. Try again."
 
         executor.execute {
+            if (isEraseBlocked()) {
+                updateState { it.copy(restoreBusy = false) }
+                return@execute
+            }
             val confirmOutcome = DeviceLockPrompt.confirmBlocking(
                 activityProvider = { currentLiveActivity() },
                 context = appCtx,
@@ -1186,7 +1286,7 @@ object BackupAndRestoreHost {
         passwordChars: CharArray
     ) {
         val pair = synchronized(stateLock) {
-            if (state.restoreBusy || state.backupBusy) null
+            if (isEraseBlocked() || state.restoreBusy || state.backupBusy) null
             else {
                 val staged = pendingRestoreStaged
                 val info = pendingRestoreInspection

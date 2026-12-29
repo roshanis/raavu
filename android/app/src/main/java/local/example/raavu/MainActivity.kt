@@ -841,6 +841,8 @@ class MainActivity : ComponentActivity() {
                 onResetBackupConfig = { resetDamagedBackupConfig() },
                 onPickRestoreFile = { launchRestoreFilePicker() },
                 showBackupPasswordCreate = backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.CREATE,
+                backupPasswordCreateKeyCorrupt = backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.CREATE &&
+                    backupRestoreState.backupKeyFileCorrupt,
                 backupPasswordCreateError = if (backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.CREATE) {
                     backupRestoreState.passwordDialogError
                 } else {

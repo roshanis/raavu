@@ -110,6 +110,7 @@ fun SettingsScreen(
     onResetBackupConfig: () -> Unit = {},
     onPickRestoreFile: () -> Unit = {},
     showBackupPasswordCreate: Boolean = false,
+    backupPasswordCreateKeyCorrupt: Boolean = false,
     backupPasswordCreateError: String? = null,
     onSubmitNewBackupPassword: (CharArray) -> Unit = {},
     onDismissBackupPasswordCreate: () -> Unit = {},
@@ -838,6 +839,7 @@ fun SettingsScreen(
     if (showBackupPasswordCreate) {
         BackupPasswordCreateDialog(
             backups = settings.backups,
+            keyFileCorrupt = backupPasswordCreateKeyCorrupt,
             busy = backupBusy,
             errorText = backupPasswordCreateError,
             onConfirm = onSubmitNewBackupPassword,
