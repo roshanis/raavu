@@ -9,6 +9,7 @@ import java.util.TimeZone
  */
 object TodayTestOverrides {
     const val autoSampleEnabled: Boolean = false
+    val installedBuildOverride: String? = null
     val use24HourClockOverride: Boolean? = null
     val useImperialUnitsOverride: Boolean? = null
     const val alwaysOpenCards: Boolean = false

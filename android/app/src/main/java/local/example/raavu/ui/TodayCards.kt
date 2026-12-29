@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -62,6 +63,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -97,6 +99,7 @@ fun DashCard(
     title: String? = null,
     trailing: String? = null,
     backgroundBrush: Brush? = null,
+    backdrop: (@Composable BoxScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = LocalRaavuColors.current
@@ -109,10 +112,14 @@ fun DashCard(
             .background(colors.card)
             .then(if (backgroundBrush != null) Modifier.background(backgroundBrush) else Modifier)
             .border(0.75.dp, colors.hairline, shape)
-            .padding(RaavuSpace.xl)
     ) {
+        if (backdrop != null) {
+            backdrop()
+        }
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(RaavuSpace.xl),
             verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
         ) {
             if (title != null) {
@@ -535,6 +542,65 @@ private fun Modifier.scoreInteractive(
     clickable(role = Role.Button, onClick = onClick)
 }
 
+/**
+ * Subtle Ambient backdrop behind ScoreHeroCard mirroring `AmbientBackdrop.swift` (faint vertical
+ * tint + upper-right horizon disc & line + personal-best halo). Decorative only: hidden from
+ * TalkBack, never blocks taps, omitted under Plain look.
+ */
+@Composable
+private fun BoxScope.AmbientHeroBackdrop(
+    mood: String,
+    glow: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalRaavuColors.current
+    val tint = when (mood) {
+        "warm" -> if (colors.isDark) Color(0xFFF0B45A) else Color(0xFFE9A23B)
+        "calm" -> if (colors.isDark) Color(0xFF7FA6F5) else Color(0xFF5B8DEF)
+        "soft" -> Color(0xFF8FB09C)
+        "evening" -> if (colors.isDark) Color(0xFF8C84E0) else Color(0xFF6C63C7)
+        else -> return
+    }
+    androidx.compose.foundation.Canvas(
+        modifier = modifier
+            .matchParentSize()
+            .clearAndSetSemantics { hideFromAccessibility() }
+            .testTag("ambient_backdrop_$mood")
+    ) {
+        val w = size.width
+        val h = size.height
+        val gradH = minOf(h, 320.dp.toPx())
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(tint.copy(alpha = 0.09f), tint.copy(alpha = 0.02f), Color.Transparent),
+                startY = 0f,
+                endY = gradH
+            ),
+            size = androidx.compose.ui.geometry.Size(w, gradH)
+        )
+        val cx = w * 0.80f
+        val discRadius = 27.dp.toPx()
+        val discCy = 22.dp.toPx() + discRadius
+        drawCircle(color = tint.copy(alpha = 0.06f), radius = discRadius, center = androidx.compose.ui.geometry.Offset(cx, discCy))
+        val lineY = 76.dp.toPx()
+        val halfLine = w * 0.14f
+        drawLine(
+            color = tint.copy(alpha = 0.06f),
+            start = androidx.compose.ui.geometry.Offset(cx - halfLine, lineY),
+            end = androidx.compose.ui.geometry.Offset(cx + halfLine, lineY),
+            strokeWidth = 0.75.dp.toPx()
+        )
+        if (glow) {
+            drawCircle(
+                color = tint.copy(alpha = 0.06f),
+                radius = 35.dp.toPx(),
+                center = androidx.compose.ui.geometry.Offset(cx, discCy),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ScoreHeroCard(
@@ -550,15 +616,13 @@ fun ScoreHeroCard(
     val axLayout = fontScale >= 1.4f
     var noteExpanded by rememberSaveable(hero.noteFullText) { mutableStateOf(false) }
 
-    val ambientBrush: Brush? = when (hero.ambientMood) {
-        "warm" -> Brush.verticalGradient(listOf(colors.morningGlow.copy(alpha = if (colors.isDark) 0.16f else 0.12f), Color.Transparent))
-        "calm" -> Brush.verticalGradient(listOf(colors.sleep.copy(alpha = if (colors.isDark) 0.16f else 0.10f), Color.Transparent))
-        "evening" -> Brush.verticalGradient(listOf(colors.eveningGlow.copy(alpha = if (colors.isDark) 0.20f else 0.12f), Color.Transparent))
-        "soft" -> Brush.verticalGradient(listOf(colors.readiness.copy(alpha = if (colors.isDark) 0.12f else 0.08f), Color.Transparent))
-        else -> null
+    val ambientBackdrop: (@Composable BoxScope.() -> Unit)? = hero.ambientMood?.let { mood ->
+        { AmbientHeroBackdrop(mood = mood, glow = hero.isPersonalBest) }
     }
-
-    DashCard(modifier = modifier.testTag("today_hero_card"), backgroundBrush = ambientBrush) {
+    DashCard(
+        modifier = modifier.testTag("today_hero_card"),
+        backdrop = ambientBackdrop
+    ) {
         if (axLayout) {
             Column(verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)) {
                 hero.scores.forEachIndexed { idx, s ->
@@ -1603,7 +1667,8 @@ private fun DisclosureRow(
 @Composable
 fun LastNightSectionCard(
     lastNight: TodayLastNight,
-    onOpenExplainer: (String, String?) -> Unit
+    onOpenExplainer: (String, String?) -> Unit,
+    onCorrectSleepTimes: (() -> Unit)? = null
 ) {
     val colors = LocalRaavuColors.current
     val fontScale = LocalDensity.current.fontScale
@@ -1613,7 +1678,27 @@ fun LastNightSectionCard(
             !lastNight.stagesUnreadableLine.isNullOrBlank() -> {
                 Text(text = lastNight.stagesUnreadableLine, style = RaavuType.body, color = colors.inkSecondary)
                 if (!lastNight.correctedLine.isNullOrBlank()) {
-                    Text(text = lastNight.correctedLine, style = RaavuType.footnote, color = colors.inkSecondary)
+                    Text(
+                        text = lastNight.correctedLine,
+                        style = RaavuType.footnote,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.testTag("corrected_sleep_notice")
+                    )
+                }
+                if (lastNight.canCorrectSleepTimes && onCorrectSleepTimes != null) {
+                    TextButton(
+                        onClick = onCorrectSleepTimes,
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = RaavuSpace.xs),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("correct_sleep_times_button")
+                    ) {
+                        Text(
+                            text = lastNight.correctSleepTimesLabel,
+                            style = RaavuType.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.readinessInk
+                        )
+                    }
                 }
             }
             lastNight.hasNight && lastNight.hypnogram != null -> {
@@ -1659,6 +1744,21 @@ fun LastNightSectionCard(
                         color = colors.inkSecondary,
                         modifier = Modifier.testTag("corrected_sleep_notice")
                     )
+                }
+                if (lastNight.canCorrectSleepTimes && onCorrectSleepTimes != null) {
+                    TextButton(
+                        onClick = onCorrectSleepTimes,
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = RaavuSpace.xs),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("correct_sleep_times_button")
+                    ) {
+                        Text(
+                            text = lastNight.correctSleepTimesLabel,
+                            style = RaavuType.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.readinessInk
+                        )
+                    }
                 }
             }
             else -> {
@@ -1965,7 +2065,9 @@ fun TodayEmptyStateCard(
     actionLabel: String?,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
-    detail: String? = null
+    detail: String? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: () -> Unit = {}
 ) {
     val colors = LocalRaavuColors.current
     DashCard(modifier = modifier.testTag("today_empty_state")) {
@@ -1997,6 +2099,21 @@ fun TodayEmptyStateCard(
                     .testTag("empty_action_button")
             ) {
                 Text(text = actionLabel, style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold))
+            }
+        }
+        if (!secondaryActionLabel.isNullOrBlank()) {
+            TextButton(
+                onClick = onSecondaryAction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("empty_secondary_action_button")
+            ) {
+                Text(
+                    text = secondaryActionLabel,
+                    style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.inkPrimary
+                )
             }
         }
     }

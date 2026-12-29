@@ -33,6 +33,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import local.example.raavu.engine.EngineError
+import local.example.raavu.engine.FeatureItem
+import local.example.raavu.engine.PrivacyCoverInfo
+import local.example.raavu.engine.SettingsSnapshot
+import local.example.raavu.engine.SleepTimeChoicesInfo
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 
@@ -88,9 +92,57 @@ fun RaavuApp(
     onCancelChoosing: () -> Unit,
     onSetLoggingPreferences: (Int?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
     onTurnOnLogging: () -> Unit = {},
+    settingsSnapshot: SettingsSnapshot? = null,
+    privacyModeActive: Boolean = false,
+    showSettingsScreen: Boolean = false,
+    showFeatureListScreen: Boolean = false,
+    onSetShowFeatureListScreen: (Boolean) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onCloseSettings: () -> Unit = {},
+    onSetWakeMinute: (Int) -> Unit = {},
+    onSetOwnSleepNeed: (Int) -> Unit = {},
+    onSetUnits: (String) -> Unit = {},
+    onSetLook: (String) -> Unit = {},
+    onSetCompactDashboard: (Boolean) -> Unit = {},
+    onSetFoldCards: (Boolean) -> Unit = {},
+    onSetSameOrderAllDay: (Boolean) -> Unit = {},
+    onSetHideStress: (Boolean) -> Unit = {},
+    onSetHideCalories: (Boolean) -> Unit = {},
+    onSetPrivacyMode: (Boolean) -> Unit = {},
+    onSetupStartWithRing: () -> Unit = {},
+    onSetupShowExample: () -> Unit = {},
+    onSetupBackToQuestion: () -> Unit = {},
+    onSetupKeepSavedRing: () -> Unit = {},
+    onSetupLeave: () -> Unit = {},
+    onSetupFinish: () -> Unit = {},
+    onSetupTurnTourPage: (Int) -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
+    showExampleMorningSheet: Boolean = false,
+    onOpenExampleMorningSheet: () -> Unit = {},
+    onDismissExampleMorningSheet: () -> Unit = {},
+    showFeatureNewsSheet: Boolean = false,
+    featureNewsItems: List<FeatureItem> = emptyList(),
+    isActivityResumed: Boolean = true,
+    onMarkFeatureNewsShown: () -> Unit = {},
+    onDismissFeatureNewsSheet: () -> Unit = {},
+    showSleepTimesSheet: Boolean = false,
+    sleepTimeChoices: SleepTimeChoicesInfo? = null,
+    sleepTimesLoading: Boolean = false,
+    sleepTimesSaving: Boolean = false,
+    sleepTimesError: String? = null,
+    onOpenSleepTimes: (String) -> Unit = {},
+    onSaveSleepTimes: (String, String) -> Unit = { _, _ -> },
+    onUseRingsSleepTimes: () -> Unit = {},
+    onDismissSleepTimes: () -> Unit = {},
     forceDarkOverride: Boolean? = null
 ) {
-    val showingNightPage = selectedTab == AppTab.TODAY &&
+    val showingSetup = settingsSnapshot?.setup?.isShown == true
+    val effectivePrivacy = privacyModeActive || settingsSnapshot?.privacyMode == true
+    val privacyCover = settingsSnapshot?.privacyCover ?: PrivacyCoverInfo()
+    val showingNightPage = !showingSetup &&
+        !showSettingsScreen &&
+        !effectivePrivacy &&
+        selectedTab == AppTab.TODAY &&
         todaySnapshot != null &&
         todaySnapshot.emptyState == null &&
         todaySnapshot.nightPageDefault &&
@@ -112,7 +164,47 @@ fun RaavuApp(
     RaavuTheme(forceDark = if (showingNightPage) true else forceDarkOverride) {
         val colors = LocalRaavuColors.current
 
-        // Android back gesture from Ring returns smoothly to Today.
+        if (showingSetup) {
+            SetupScreen(
+                settings = settingsSnapshot!!,
+                syncStatus = syncStatus,
+                onStartWithRing = onSetupStartWithRing,
+                onShowExample = onSetupShowExample,
+                onBackToQuestion = onSetupBackToQuestion,
+                onKeepSavedRing = onSetupKeepSavedRing,
+                onLeaveSetup = onSetupLeave,
+                onFinishSetup = onSetupFinish,
+                onTurnTourPage = onSetupTurnTourPage,
+                onSearch = onSearch,
+                onChooseCandidate = onChooseCandidate,
+                onCancelChoosing = onCancelChoosing,
+                onSync = onSync,
+                onOpenAppSettings = onOpenAppSettings
+            )
+            return@RaavuTheme
+        }
+
+        if (showSettingsScreen && settingsSnapshot != null) {
+            SettingsScreen(
+                settings = settingsSnapshot,
+                onBack = onCloseSettings,
+                onSetWakeMinute = onSetWakeMinute,
+                onSetOwnSleepNeed = onSetOwnSleepNeed,
+                onSetUnits = onSetUnits,
+                onSetLook = onSetLook,
+                onSetCompactDashboard = onSetCompactDashboard,
+                onSetFoldCards = onSetFoldCards,
+                onSetSameOrderAllDay = onSetSameOrderAllDay,
+                onSetHideStress = onSetHideStress,
+                onSetHideCalories = onSetHideCalories,
+                onSetPrivacyMode = onSetPrivacyMode,
+                showFeatureList = showFeatureListScreen,
+                onSetShowFeatureList = onSetShowFeatureListScreen
+            )
+            return@RaavuTheme
+        }
+
+        // Android back gesture from Ring/Trends returns smoothly to Today.
         BackHandler(enabled = selectedTab != AppTab.TODAY) {
             onSelectTab(AppTab.TODAY)
         }
@@ -216,7 +308,11 @@ fun RaavuApp(
                             onSelectDay = onSelectDay,
                             onMoveDay = onMoveDay,
                             onToggleCardFold = onToggleCardFold,
-                            onNavigateToRing = { onSelectTab(AppTab.RING) }
+                            onNavigateToRing = { onSelectTab(AppTab.RING) },
+                            privacyModeActive = effectivePrivacy,
+                            privacyCover = privacyCover,
+                            onOpenSleepTimes = onOpenSleepTimes,
+                            onOpenExampleMorning = onOpenExampleMorningSheet
                         )
                     }
                     AppTab.TRENDS -> {
@@ -229,7 +325,9 @@ fun RaavuApp(
                             onSelectRange = onSelectTrendsRange,
                             isRefreshing = isRefreshingTrends,
                             onRefresh = onRefreshTrends,
-                            onMarkWeekSeen = onMarkWeekSeen
+                            onMarkWeekSeen = onMarkWeekSeen,
+                            privacyModeActive = effectivePrivacy,
+                            privacyCover = privacyCover
                         )
                     }
                     AppTab.RING -> {
@@ -247,11 +345,47 @@ fun RaavuApp(
                             onChooseCandidate = onChooseCandidate,
                             onCancelChoosing = onCancelChoosing,
                             onSetLoggingPreferences = onSetLoggingPreferences,
-                            onTurnOnLogging = onTurnOnLogging
+                            onTurnOnLogging = onTurnOnLogging,
+                            onOpenSettings = onOpenSettings
                         )
                     }
                 }
             }
+        }
+
+        if (showExampleMorningSheet && settingsSnapshot != null) {
+            ExampleMorningModalSheet(
+                example = settingsSnapshot.exampleMorning,
+                onDismiss = onDismissExampleMorningSheet
+            )
+        }
+
+        if (showFeatureNewsSheet && settingsSnapshot != null && featureNewsItems.isNotEmpty() && !effectivePrivacy) {
+            FeatureNewsModalSheet(
+                tour = settingsSnapshot.tour,
+                features = featureNewsItems,
+                isVisibleAndUncovered = isActivityResumed && !effectivePrivacy,
+                onMarkedShown = onMarkFeatureNewsShown,
+                onOpenFullFeatureList = {
+                    onDismissFeatureNewsSheet()
+                    onSelectTab(AppTab.RING)
+                    onOpenSettings()
+                    onSetShowFeatureListScreen(true)
+                },
+                onDismiss = onDismissFeatureNewsSheet
+            )
+        }
+
+        if (showSleepTimesSheet && !effectivePrivacy) {
+            SleepTimesModalSheet(
+                choices = sleepTimeChoices,
+                isLoading = sleepTimesLoading,
+                isSaving = sleepTimesSaving,
+                errorMessage = sleepTimesError,
+                onSave = onSaveSleepTimes,
+                onUseRingsTimes = onUseRingsSleepTimes,
+                onDismiss = onDismissSleepTimes
+            )
         }
     }
 }

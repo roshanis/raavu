@@ -9,7 +9,10 @@ import java.util.TimeZone
  */
 object TodayTestOverrides {
     @Volatile
-    var autoSampleEnabled: Boolean = true
+    var autoSampleEnabled: Boolean = false
+
+    @Volatile
+    var installedBuildOverride: String? = null
 
     @Volatile
     var clockUnixSecondsProvider: (() -> Long)? = null
@@ -75,7 +78,8 @@ object TodayTestOverrides {
             ?: EnglishRegionLocale.tagFor(Locale.getDefault())
 
     fun reset() {
-        autoSampleEnabled = true
+        autoSampleEnabled = false
+        installedBuildOverride = null
         clockUnixSecondsProvider = null
         timeZoneIdOverride = null
         localeIdOverride = null
