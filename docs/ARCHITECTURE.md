@@ -22,6 +22,7 @@ Raavu is an iPhone app. It asks the ring for what it recorded, keeps every reply
 | Trends | `TrendsScreen.swift` |
 | The first setup | `SetupView.swift`, with its steps and words in `FirstSetup.swift` |
 | The flock of starlings | `FlockView.swift` draws it; where each bird is, and when it moves, is in `Flock.swift` |
+| What flies into Today's first number | `ArrivalView.swift` draws it; when each plays is in `Arrival.swift`, and where every butterfly, stroke of water and firefly is in `Butterflies.swift`, `Water.swift` and `Fireflies.swift` |
 | The feature tour and "New in Raavu" | `FeatureTour.swift` (the features, one entry each), `FeatureTourViews.swift` |
 | The Ring tab and Settings | `RingScreen.swift`, `SettingsPage.swift` |
 | How a score is worked out | `Scores.swift`, explained in [SCORES.md](SCORES.md) |

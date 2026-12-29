@@ -1,0 +1,500 @@
+import RingDiaryCore
+import SwiftUI
+
+/// Birds, butterflies, water or fireflies on their way into what stands on a page. Where each of them is comes from
+/// RingDiaryCore (`Flock`, `Butterflies`, `Water`, `Fireflies`), and when they play from `Arrival` and `StepBirds`; this
+/// keeps them between two pictures and draws them. Not `@Observable`: the timeline asks for each picture.
+final class SwarmFlight {
+    private enum Kind {
+        case birds(Flock, Flock.Flight, colors: [Color])
+        case butterflies(Butterflies)
+        case water(Water)
+        case fireflies(Fireflies)
+        /// Nothing until the number is known.
+        case none
+    }
+
+    private var kind: Kind
+    /// Since they were first seen, and since they know where they are flying to. In seconds.
+    private var flown = 0.0
+    private var elapsed = 0.0
+    private var last: Date?
+    /// When they learned where they are flying to.
+    private(set) var aimedAt: Date?
+    /// Sample mode only: one moment, held still for a picture.
+    private(set) var held = false
+
+    private init(_ kind: Kind, aimed: Bool) {
+        self.kind = kind
+        aimedAt = aimed ? .now : nil
+    }
+
+    // MARK: what flies
+
+    /// The canvas of a number's arrival: as wide as the card, and this high around the number.
+    static let height: CGFloat = 164
+    /// The night page's sky, and half the height of its moon.
+    static let sky: CGFloat = 264
+    static let moon: CGFloat = 70
+
+    /// Starlings are in the air at once. The others begin with `aim(at:)`.
+    static func arriving(_ arrival: Arrival) -> SwarmFlight {
+        guard arrival == .starlings else { return SwarmFlight(.none, aimed: false) }
+        return SwarmFlight(.birds(Flock(count: 1_800, shape: .places([]), wide: 2), .number, colors: [Metric.readinessInk]), aimed: false)
+    }
+
+    /// From here on they know the number they are flying into. `width`: the canvas's.
+    func aim(at places: [SwarmPlace], arrival: Arrival, width: CGFloat) {
+        switch arrival {
+        case .starlings:
+            guard case .birds(var flock, let flight, let colors) = kind else { return }
+            let unit = Self.height / 2
+            flock.aim(at: .places(places.map { SwarmPlace(x: $0.x / unit, y: $0.y / unit) }))
+            kind = .birds(flock, flight, colors: colors)
+        case .butterflies: kind = .butterflies(Butterflies(places: places, width: width))
+        case .water: kind = .water(Water(places: places, width: width))
+        case .fireflies: kind = .fireflies(Fireflies(width: width, height: Self.sky, moon: Self.moon))
+        }
+        elapsed = 0
+        aimedAt = .now
+    }
+
+    /// Up from a full step bar and down on it again. `canvas`: with the bar in its middle.
+    static func overTheBar(long: CGFloat, thick: CGFloat, canvas: CGSize) -> SwarmFlight {
+        let unit = min(canvas.width, canvas.height) / 2
+        var flock = Flock(count: StepBirds.count, shape: .bar(long: long / unit, thick: thick / unit), tints: 2,
+                          wide: canvas.width / canvas.height)
+        flock.settle(gathered: true)
+        return SwarmFlight(.birds(flock, StepBirds.flight, colors: [Metric.activity, Metric.activityInk]), aimed: true)
+    }
+
+    /// One small cluster of birds for each night, from where the last ones stood. `places`: from the canvas's middle.
+    static func nights(_ places: [SwarmPlace], canvas: CGSize, after last: SwarmFlight?) -> SwarmFlight {
+        let unit = min(canvas.width, canvas.height) / 2
+        let shape = Flock.Shape.clusters(at: places.map { SwarmPlace(x: $0.x / unit, y: $0.y / unit) }, size: 3.2 / unit)
+        var flock: Flock
+        if case .birds(let before, _, _)? = last?.kind {
+            flock = before
+            flock.aim(at: shape)
+        } else {
+            flock = Flock(count: 700, shape: shape, tints: 2, wide: canvas.width / canvas.height)
+        }
+        return SwarmFlight(.birds(flock, .nights, colors: [Metric.sleep, Metric.sleepInk]), aimed: true)
+    }
+
+    /// Sample mode only: the picture `seconds` after they learned where they are flying to.
+    func hold(at seconds: Double) {
+        for _ in 0..<Int(seconds * 30) { advance(1.0 / 30) }
+        held = true
+    }
+
+    // MARK: one picture after the other
+
+    private func advance(_ seconds: Double) {
+        flown += seconds
+        if aimedAt != nil { elapsed += seconds }
+        switch kind {
+        case .birds(var flock, let flight, let colors):
+            kind = .none   // the only copy, so that no bird is copied
+            flock.fly(seconds, gathering: aimedAt != nil && flight.gathers(at: elapsed))
+            kind = .birds(flock, flight, colors: colors)
+        case .butterflies(var all):
+            kind = .none
+            all.fly(seconds)
+            kind = .butterflies(all)
+        case .water(var water):
+            kind = .none
+            water.flow(seconds)
+            kind = .water(water)
+        case .fireflies(var all):
+            kind = .none
+            all.fly(seconds)
+            kind = .fireflies(all)
+        case .none: break
+        }
+    }
+
+    func draw(at date: Date, on canvas: GraphicsContext, size: CGSize) {
+        if !held {
+            if let last { advance(max(0, date.timeIntervalSince(last))) }
+            last = date
+        }
+        var canvas = canvas
+        switch kind {
+        case .birds(let flock, let flight, let colors):
+            canvas.opacity = flight.strength(at: elapsed, flown: flown)
+            FlockView.draw(flock.birds, colors: colors, on: canvas, size: size)
+        case .butterflies(let all):
+            canvas.opacity = all.strength
+            canvas.translateBy(x: size.width / 2, y: size.height / 2)
+            draw(all, on: canvas)
+        case .water(let water):
+            canvas.translateBy(x: size.width / 2, y: size.height / 2)
+            Self.draw(water, on: canvas)
+        case .fireflies(let all):
+            canvas.translateBy(x: size.width / 2, y: size.height / 2)
+            Self.draw(all, on: canvas)
+        case .none: break
+        }
+    }
+
+    // MARK: butterflies
+
+    /// The larger ones' wings and what is on them. Paper and ink, after Kamisaka Sekka; on a dark card the darkest is light.
+    private static let inks: [(wing: Color, mark: Color)] = [
+        (Color(light: 0xEF8A1F, dark: 0xF6A24C), Color(light: 0xFBE3C2, dark: 0x7A3E00)),
+        (Color(light: 0xA85600, dark: 0xC97A1E), Color(light: 0xF2A94B, dark: 0xFBE3C2)),
+        (Color(light: 0xF5C98A, dark: 0xF5C98A), Color(light: 0xC96A08, dark: 0xC96A08)),
+        (Color(light: 0xC96A08, dark: 0xE0892E), Color(light: 0xF4F3EF, dark: 0xF4F3EF)),
+        (Color(light: 0x14352A, dark: 0xD5E6DC), Color(light: 0xF2A94B, dark: 0xC96A08)),
+        (Color(light: 0xF2A94B, dark: 0xF2A94B), Color(light: 0xA85600, dark: 0xA85600)),
+        (Color(light: 0xEF8A1F, dark: 0xF6A24C), Color(light: 0xA85600, dark: 0xA85600)),
+        (Color(light: 0x8FB39F, dark: 0x8FB39F), Color(light: 0xF4F3EF, dark: 0xF4F3EF)),
+    ]
+    private static let small = [Color(light: 0xEF8A1F, dark: 0xF6A24C), Color(light: 0xC96A08, dark: 0xE0892E),
+                                Color(light: 0xF2A94B, dark: 0xF9C27F)]
+    /// Each one's right wing, and the mark on it: they keep their form.
+    private var forms: [(wing: Path, mark: Path)] = []
+
+    private static func form(_ w: Butterflies.Wings) -> (wing: Path, mark: Path) {
+        let out = w.long * w.full, top = -w.long * (0.55 + 0.45 * w.pointed), low = w.long * w.low
+        func p(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x, y: y) }
+        var wing = Path(), mark = Path()
+        wing.move(to: p(0.3, 0))
+        wing.addCurve(to: p(out, top * 0.82), control1: p(out * 0.15, top * 0.8), control2: p(out * 0.7, top * 1.12))
+        wing.addCurve(to: p(0.3, 0.6), control1: p(out * 1.12, top * 0.3), control2: p(out * 0.7, w.long * 0.08))
+        wing.closeSubpath()
+        wing.move(to: p(0.3, 0.2))
+        wing.addCurve(to: p(out * 0.62, low * 0.9), control1: p(out * 0.6, 0), control2: p(out * 0.95, low * 0.35))
+        if w.tail > 0 { wing.addLine(to: p(out * 0.5, low * 0.9 + w.tail)) }
+        wing.addCurve(to: p(0.3, 0.2), control1: p(out * 0.3, low * 1.05), control2: p(out * 0.08, low * 0.6))
+        wing.closeSubpath()
+        func oval(_ x: Double, _ y: Double, _ wide: Double, _ high: Double) {
+            mark.addEllipse(in: CGRect(x: x - wide, y: y - high, width: wide * 2, height: high * 2))
+        }
+        switch w.mark {
+        case .spot: oval(out * 0.62, top * 0.55, w.long * 0.15, w.long * 0.15)
+        case .lowerSpot: oval(out * 0.42, low * 0.5, w.long * 0.13, w.long * 0.2)
+        case .band:
+            mark.move(to: p(out * 0.96, top * 0.8))
+            mark.addCurve(to: p(out * 0.5, 0), control1: p(out * 1.08, top * 0.35), control2: p(out * 0.8, w.long * 0.02))
+            mark.addCurve(to: p(out * 0.96, top * 0.8), control1: p(out * 0.72, -w.long * 0.1), control2: p(out * 0.86, top * 0.4))
+            mark.closeSubpath()
+        case .plain: break
+        }
+        return (wing, mark)
+    }
+
+    private func draw(_ swarm: Butterflies, on canvas: GraphicsContext) {
+        if forms.isEmpty { forms = swarm.all.compactMap(\.wings).map(Self.form) }
+        var strokes = [Path](repeating: Path(), count: Self.small.count)
+        var wings = [Path](repeating: Path(), count: Self.inks.count), marks = wings
+        var large = 0
+        for b in swarm.all {
+            guard let w = b.wings else {
+                // Two wings, as two short strokes that open and close.
+                for side in [-1.0, 1.0] {
+                    let angle = b.tilt - .pi / 2 + side * (0.32 + 1.05 * b.open)
+                    strokes[b.tint].move(to: CGPoint(x: b.x, y: b.y))
+                    strokes[b.tint].addLine(to: CGPoint(x: b.x + cos(angle) * b.size, y: b.y + sin(angle) * b.size))
+                }
+                continue
+            }
+            let form = forms[large], open = w.sideways ? 1 : 0.22 + 0.78 * b.open
+            large += 1
+            for side in w.sideways ? [1.0] : [-1.0, 1.0] {
+                let place = CGAffineTransform(translationX: b.x, y: b.y).rotated(by: b.tilt)
+                    .scaledBy(x: side * open * b.scale, y: b.scale)
+                wings[w.color].addPath(form.wing, transform: place)
+                marks[w.color].addPath(form.mark, transform: place)
+            }
+        }
+        for (i, color) in Self.small.enumerated() {
+            canvas.stroke(strokes[i], with: .color(color), style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+        }
+        for (i, ink) in Self.inks.enumerated() {
+            canvas.fill(wings[i], with: .color(ink.wing))
+            canvas.fill(marks[i], with: .color(ink.mark))
+        }
+    }
+
+    // MARK: water
+
+    private static let blues = [Color(light: 0x26358C, dark: 0x5866F2), Metric.sleep, Color(light: 0x98A3F7, dark: 0xC3CAFF)]
+
+    private static func draw(_ water: Water, on canvas: GraphicsContext) {
+        for (tint, color) in blues.enumerated() {
+            // What comes and goes, and what is all there: one stroke for each.
+            for whole in [false, true] {
+                var path = Path(), strength = 0.0, count = 0.0
+                for s in water.strokes where s.tint == tint && s.strength > 0 && (s.strength >= 0.6) == whole {
+                    let x = s.dx * s.length / 2, y = s.dy * s.length / 2
+                    path.move(to: CGPoint(x: s.x - x, y: s.y - y))
+                    path.addLine(to: CGPoint(x: s.x + x, y: s.y + y))
+                    strength += s.strength
+                    count += 1
+                }
+                guard count > 0 else { continue }
+                canvas.stroke(path, with: .color(color.opacity(strength / count * 0.92)),
+                              style: StrokeStyle(lineWidth: tint == 2 ? 1.9 : 1.5, lineCap: .round))
+            }
+        }
+    }
+
+    // MARK: fireflies
+
+    private static let paleAmber = Color(red: 1, green: 0.87, blue: 0.61)
+
+    private static func draw(_ swarm: Fireflies, on canvas: GraphicsContext) {
+        let steps = [0.24, 0.42, 0.6, 0.8, 1]
+        var dots = [Path](repeating: Path(), count: steps.count * 2)
+        for f in swarm.all where f.light >= 0.03 {
+            let at = CGPoint(x: f.x, y: f.y)
+            if f.bright {
+                let glow = Gradient(stops: [.init(color: NightPageCard.amber.opacity(0.4 * f.light), location: 0),
+                                            .init(color: NightPageCard.amber.opacity(0.11 * f.light), location: 0.4),
+                                            .init(color: NightPageCard.amber.opacity(0), location: 1)])
+                canvas.fill(Path(ellipseIn: CGRect(x: f.x - 15, y: f.y - 15, width: 30, height: 30)),
+                            with: .radialGradient(glow, center: at, startRadius: 0, endRadius: 15))
+            }
+            // A dot, longer the faster it flies.
+            let speed = max(hypot(f.vx, f.vy), 0.001), back = min(3.4, 0.4 + speed * 0.07) / speed
+            let i = min(steps.count - 1, Int(f.light * Double(steps.count))) + (f.bright ? steps.count : 0)
+            dots[i].move(to: CGPoint(x: f.x - f.vx * back, y: f.y - f.vy * back))
+            dots[i].addLine(to: CGPoint(x: f.x + f.vx * back * 0.2, y: f.y + f.vy * back * 0.2))
+        }
+        for (i, path) in dots.enumerated() {
+            let bright = i >= steps.count
+            canvas.stroke(path, with: .color((bright ? paleAmber : NightPageCard.amber).opacity(steps[i % steps.count])),
+                          style: StrokeStyle(lineWidth: bright ? 2.6 : 1.6, lineCap: .round))
+        }
+    }
+}
+
+/// Draws a flight, 30 pictures a second at most. It takes no tap, and VoiceOver has what it flies into.
+struct SwarmView: View {
+    let flight: SwarmFlight
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: flight.held)) { context in
+            Canvas { canvas, size in flight.draw(at: context.date, on: canvas, size: size) }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - A number they fly into
+
+/// What a view keeps while something flies into its number. Nothing of it outlives the view but the one stamp in the
+/// settings (`Arrival.playedKey`).
+@MainActor @Observable final class Arriving {
+    fileprivate(set) var flight: SwarmFlight?
+    @ObservationIgnored fileprivate var start: Arrival.Moment?
+    fileprivate var landed = false
+
+    fileprivate var played: String {
+        get { UserDefaults.standard.string(forKey: Arrival.playedKey) ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: Arrival.playedKey) }
+    }
+
+    /// The number (at night the moon) isn't there yet. `moment` is what `Arrival` decides on; nil when nothing flies here.
+    func hides(_ moment: Arrival.Moment?) -> Bool {
+        guard let moment else { return false }
+        return flight == nil ? moment.waits(played: played) : !landed
+    }
+
+    /// A tap: the number is there right away.
+    func finish(_ moment: Arrival.Moment?) {
+        guard let moment, hides(moment) else { return }
+        played = moment.stamp
+        withAnimation(.easeOut(duration: 0.2)) {
+            landed = true
+            end()
+        }
+    }
+
+    fileprivate func begin(_ moment: Arrival.Moment) {
+        landed = false
+        start = moment
+        flight = .arriving(Arrival(moment.part))
+    }
+
+    fileprivate func end() {
+        flight = nil
+        start = nil
+    }
+}
+
+extension View {
+    /// The number is hidden until what flies into it at this time of day has landed. `number`: its text, in
+    /// `DashFont.leadNumber`; nil for the night page's moon.
+    func arrives(_ moment: Arrival.Moment?, _ arriving: Arriving, number: String?) -> some View {
+        modifier(ArrivesModifier(moment: moment, arriving: arriving, number: number))
+    }
+}
+
+private struct ArrivesModifier: ViewModifier {
+    let moment: Arrival.Moment?
+    let arriving: Arriving
+    let number: String?
+    @State private var inSight = true
+    /// The room for the number: the card without its padding.
+    @State private var room: CGFloat = 0
+
+    private struct Step: Equatable {
+        let moment: Arrival.Moment?
+        let measured: Bool
+    }
+
+    private var now: Arrival.Moment? {
+        var now = moment
+        now?.inSight = inSight && moment?.inSight == true
+        return now
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(arriving.hides(moment) ? 0 : 1)
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+            .onScrollVisibilityChange(threshold: 0.6) { inSight = $0 }
+            .overlay {
+                if let flight = arriving.flight {
+                    SwarmView(flight: flight)
+                        .frame(height: number == nil ? SwarmFlight.sky : SwarmFlight.height)
+                        // Over the card's padding, to its edges.
+                        .padding(.horizontal, -Space.xl)
+                }
+            }
+            // Behind the words above and below it.
+            .zIndex(-1)
+            .task(id: Step(moment: now, measured: room > 0)) { await play() }
+            .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
+                if ProcessInfo.processInfo.isLowPowerModeEnabled { arriving.end() }
+            }
+    }
+
+    /// Again with every change of the moment: it goes on from where it is.
+    private func play() async {
+        guard let now, let moment else { return arriving.end() }
+        let held = ArrivalSample.heldAt
+        if let start = arriving.start {
+            guard now.goesOn(since: start) else { return arriving.end() }
+        } else {
+            guard held != nil || now.starts(played: arriving.played) else { return }
+            arriving.begin(now)
+        }
+        guard now.known, room > 0, let flight = arriving.flight else { return }
+        let arrival = Arrival(now.part)
+        if flight.aimedAt == nil {
+            let places = number.map { Self.places(of: $0, room: room) } ?? []
+            // A number that can't be drawn into a picture stands there at once.
+            if number != nil, places.isEmpty { return arriving.finish(moment) }
+            flight.aim(at: places, arrival: arrival, width: room + 2 * Space.xl)
+            if held == nil { arriving.played = now.stamp }
+        }
+        if let held {
+            if !flight.held { flight.hold(at: held) }
+            return
+        }
+        guard await Self.wait(until: arrival.lands, since: flight) else { return }
+        withAnimation(.easeIn(duration: 0.7)) { arriving.landed = true }
+        guard await Self.wait(until: arrival.seconds, since: flight) else { return }
+        arriving.end()
+    }
+
+    /// False when the moment has changed: the next one goes on.
+    private static func wait(until seconds: Double, since flight: SwarmFlight) async -> Bool {
+        guard let start = flight.aimedAt else { return false }
+        try? await Task.sleep(for: .seconds(max(0, seconds - Date.now.timeIntervalSince(start))))
+        return !Task.isCancelled
+    }
+
+    /// Where the number's own strokes are, from its middle, in points.
+    @MainActor private static func places(of number: String, room: CGFloat) -> [SwarmPlace] {
+        let renderer = ImageRenderer(content: Text(number).font(DashFont.leadNumber).lineLimit(1).minimumScaleFactor(0.6)
+            .foregroundStyle(.black))
+        renderer.proposedSize = ProposedViewSize(width: room, height: nil)
+        renderer.scale = 1
+        guard let image = renderer.cgImage else { return [] }
+        let width = image.width, height = image.height
+        var picture = [UInt8](repeating: 0, count: width * height)
+        picture.withUnsafeMutableBytes { bytes in
+            let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return SwarmPlace.drawn(in: picture, width: width)
+    }
+}
+
+/// Sample mode only, for pictures and films in the Simulator: `-demo.arrival 2.2` holds that moment of the page's arrival,
+/// `-demo.arrival play` plays it.
+enum ArrivalSample {
+    static var isOn: Bool { setting != nil }
+    static var heldAt: Double? { setting.flatMap(Double.init) }
+
+    private static var setting: String? {
+#if DEBUG && targetEnvironment(simulator)
+        UserDefaults.standard.string(forKey: "demo.arrival")
+#else
+        nil
+#endif
+    }
+}
+
+// MARK: - The nights on Trends
+
+/// Starlings that land on the days of a chart when it first shows, and fly on to their new places when the range changes.
+/// Behind the chart, which is there to be read all the time.
+struct NightBirds: View {
+    /// How many days the chart shows.
+    let range: Int
+    /// Where they are, given the plot's frame.
+    let places: (CGRect) -> [CGPoint]
+    let plot: Anchor<CGRect>?
+    @State private var flight: SwarmFlight?
+    @State private var flying = false
+    @State private var inSight = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.appCovered) private var appCovered
+    @Environment(\.redactionReasons) private var redactionReasons
+
+    private struct Step: Equatable {
+        let range: Int
+        let seen: Bool
+    }
+
+    var body: some View {
+        GeometryReader { box in
+            let canvas = CGSize(width: box.size.width, height: 150)
+            // Not in Privacy mode: where they land is the score.
+            let seen = inSight && scenePhase == .active && !appCovered && !reduceMotion && !redactionReasons.contains(.placeholder)
+                && box.size.width > 0
+            ZStack {
+                if flying, seen, let flight { SwarmView(flight: flight) }
+            }
+            .frame(width: canvas.width, height: canvas.height)
+            .position(x: box.size.width / 2, y: box.size.height / 2)
+            .task(id: Step(range: range, seen: seen)) {
+                guard seen, flown != range, !ProcessInfo.processInfo.isLowPowerModeEnabled, let plot else { return flying = false }
+                let middle = CGPoint(x: box.size.width / 2, y: box.size.height / 2)
+                let nights = places(box[plot]).map { SwarmPlace(x: $0.x - middle.x, y: $0.y - middle.y) }
+                guard !nights.isEmpty else { return }
+                flown = range
+                flight = .nights(nights, canvas: canvas, after: flight)
+                flying = true
+                try? await Task.sleep(for: .seconds(Flock.Flight.nights.seconds))
+                if !Task.isCancelled { flying = false }
+            }
+        }
+        .onScrollVisibilityChange(threshold: 0.5) { inSight = $0 }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// The range they last flew for: once for each, until another is chosen.
+    @State private var flown: Int?
+}

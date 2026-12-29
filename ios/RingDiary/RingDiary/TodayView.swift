@@ -159,6 +159,8 @@ struct TodayView: View {
     /// The sleep need was changed in Settings since the moment was last read (`holdMoment`).
     @State var needChosen = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.appCovered) private var appCovered
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AmbientLook.key) private var lookRaw = AmbientLook.defaultLook.rawValue
     @Environment(\.colorScheme) private var colorScheme
     /// Increase Contrast: no colour behind the header, as for the wash behind the cards.
@@ -530,11 +532,25 @@ struct TodayView: View {
         momentNeed = dash.shownPage?.balance?.needMinutes
     }
 
-    /// Whether today's shower of sparkles may start: this page is in front, and it was read after the last sync's end.
-    /// The card asks for the rest (`SparkleShower.Moment`). In sample mode it would use up the real day's shower.
-    private var showerMayStart: Bool {
-        inFront && !ring.isDemo && !showExperiments && !asking && shownRevision == nil && newDream == nil
-            && ring.phoneDataIsWhole && dash.pageVersion == ring.phoneDataVersion
+    /// Nothing is in front of this page: no other tab, page or sheet.
+    private var nothingInFront: Bool {
+        inFront && !showExperiments && !asking && shownRevision == nil && newDream == nil
+    }
+
+    /// Whether today's starlings may rise from the step bar: this page is in front, and it was read after the last sync's
+    /// end. The card asks for the rest (`StepBirds.Moment`). In sample mode they would use up the real day's flight.
+    private var birdsMayStart: Bool {
+        nothingInFront && !ring.isDemo && ring.phoneDataIsWhole && dash.pageVersion == ring.phoneDataVersion
+    }
+
+    /// What flies into the first thing on today's page at this time of day (`Arrival`). `known`: its number is there. Nil
+    /// without a moment, so on a past day, in Privacy mode and while the check-in waits (`todayMoment`), and in sample mode.
+    private func arrival(_ moment: TodayMoment.Moment?, at part: TodayMoment.Moment, known: Bool, reading: Bool = false,
+                         day: String) -> Arrival.Moment? {
+        guard let moment, moment == part, !ring.isDemo || ArrivalSample.isOn else { return nil }
+        return Arrival.Moment(day: day, part: moment, known: known, reading: reading,
+                              moves: !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled,
+                              inSight: nothingInFront && scenePhase == .active && !appCovered)
     }
 
     /// The day's cards in the order of today's moment (TodayMoment.order).
@@ -551,6 +567,7 @@ struct TodayView: View {
             inProgress: DashboardWording.activityInProgress(day: page.iso, today: today, stepsReadAt: ring.stepsAsOf))
         // When today's steps were read, for today's Activity ("As of 07:42"); nil on a past day.
         let stepsAsOf = todaysStepsReadAt(page, today: today)
+        let stepsKnown = stepsAsOf != nil && page.steps != nil
         // With "Check in before the score" on, today's page asks first and keeps its numbers covered until
         // an answer or Skip (CheckInFirst). The sample screen "checkin-first" shows that state.
         let demoCheckIn = ring.isDemo && model.demoScreen == "checkin-first"
@@ -575,6 +592,8 @@ struct TodayView: View {
             } else if nightPage {
                 NightPageCard(wakeMinute: ring.wakeMinute,
                               batteryLine: tonightBattery(minute: minute, now: now),
+                              arrival: arrival(moment, at: .night, known: true,
+                                               day: evening(page, today: today, minute: minute, now: now)),
                               onShow: { nightNumbersDay = page.iso })
             } else {
             if moment == .night {
@@ -611,8 +630,11 @@ struct TodayView: View {
                           todayISO: today,
                           leadBlock: page.readiness,
                           demoExplainer: live ? demoExplainer : nil,
+                          demoPoints: live && ring.isDemo && model.demoScreen == "why-readiness",
                           minuteOfDay: isToday ? DashboardDates.nowMinute(DashboardDates.fixedNow ?? context.date) : nil,
-                          daySteps: page.steps)
+                          daySteps: page.steps,
+                          arrival: arrival(moment, at: .morning, known: page.readiness.score != nil, reading: ring.isSyncing,
+                                           day: page.iso))
                 if TodayMoment.heroFolds(moment) {
                     MorningFoldButton(open: $morningOpen)
                 }
@@ -689,8 +711,8 @@ struct TodayView: View {
             case .activity:
                 FoldCard(key: "activity", summary: CardFolding.stepsSummary(page.steps), alwaysOpen: open) {
                     ActivityCard(page: page, isToday: isToday, stepsReadAt: stepsAsOf,
-                                 showerMayStart: live && showerMayStart,
-                                 showerHeldAt: ring.isDemo && model.demoScreen == "activity-shower" ? 1.1 : nil)
+                                 birdsMayStart: live && birdsMayStart,
+                                 birdsHeldAt: ring.isDemo && model.demoScreen == "activity-birds" ? 3 : nil)
                 }
                 .id("activity")
             case .day:
@@ -719,9 +741,11 @@ struct TodayView: View {
                 }
                 .id("tags")
             case .stepsNow:
-                StepsNowCard(page: page, stepsReadAt: stepsAsOf, minuteOfDay: minute)
+                StepsNowCard(page: page, stepsReadAt: stepsAsOf, minuteOfDay: minute,
+                             arrival: arrival(moment, at: .day, known: stepsKnown, day: page.iso))
             case .yourDay:
-                YourDayCard(page: page, stepsReadAt: stepsAsOf, activityInProgress: activityLabel.muted)
+                YourDayCard(page: page, stepsReadAt: stepsAsOf, activityInProgress: activityLabel.muted,
+                            arrival: arrival(moment, at: .evening, known: stepsKnown, day: page.iso))
             case .lightsOut:
                 if let line = page.tonightBedtime(wakeMinute: ring.wakeMinute) {
                     TonightCard(line: line, wakeMinute: ring.wakeMinute,
@@ -874,14 +898,14 @@ struct TodayView: View {
             showExperiments = true
         }
         guard model.isDemo, let screen = model.demoScreen,
-              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-shower", "day", "end", "evening-tags",
+              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-birds", "day", "end", "evening-tags",
                "chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]
                   .contains(screen)
         else { return }
         for _ in 0..<30 where dash.page == nil {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        if ["activity", "activity-shower", "day", "chart-steps"].contains(screen) {
+        if ["activity", "activity-birds", "day", "chart-steps"].contains(screen) {
             // A whole day: yesterday. This morning's today has only begun (the sample sync is at 07:42),
             // as it would on a real phone at that hour.
             let today = dash.page?.iso
@@ -899,7 +923,7 @@ struct TodayView: View {
         case "note": proxy.scrollTo("Sleep", anchor: .top)
         // Today so far: the steps "As of 07:42" (the sample sync) and 07:42 to 10:15 (this screen's sample
         // "now") shaded as not synced yet.
-        case "activity-today", "activity-shower": proxy.scrollTo("activity", anchor: .top)
+        case "activity-today", "activity-birds": proxy.scrollTo("activity", anchor: .top)
         // Sleep debt, Regularity and the last 14 nights, inside the Last night card.
         case "sleep-need": proxy.scrollTo("sleep-need", anchor: .center)
         default: proxy.scrollTo(screen, anchor: .top)

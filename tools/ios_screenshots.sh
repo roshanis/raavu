@@ -6,7 +6,8 @@
 # screen, in the light look, once per time: night-end-0610.png and so on, each from its own sample files
 # whose night ends at that time (tools/make_screenshot_data.py --night-end). No other shot is taken.
 # With MOMENTS set (MOMENTS=1) it takes only Today at the four moments of the day (TodayMoment), dark
-# and light: 15-moment-morning-dark.png and so on. The full run takes them too.
+# and light: 15-moment-morning-dark.png and so on. The full run takes them too. ARRIVALS="1 3 4.5" chooses the moments of
+# what flies into each one's first number, in seconds (15b-arrival-…).
 set -euo pipefail
 OUT="${1:-screenshots}"
 mkdir -p "$OUT"
@@ -123,6 +124,10 @@ moment_shots() {
       *) DEMO_DB="$DATA/sample-ring.db" ;;
     esac
     shot "15-moment-${pair%%=*}-$1" "moment-${pair%%=*}"
+    # What flies into its first number (Arrival), held still a while after it began.
+    for held in ${ARRIVALS:-$(case "${pair%%=*}" in morning) echo 3.2 ;; day) echo 3.4 ;; evening) echo 3.8 ;; *) echo 12 ;; esac)}; do
+      shot "15b-arrival-${pair%%=*}-$held-$1" "moment-${pair%%=*}" -demo.arrival "$held"
+    done
   done
 }
 
@@ -228,8 +233,8 @@ for look in light dark; do
   # The same with "Same order all day" on (TodayMoment.sameOrderKey, for this launch only): "Before you go to bed" is here.
   DEMO_DB="$DATA/sample-late-night.db" shot "04d-same-order-night-$look" sleep-need -display.same-order-all-day YES
   shot "05-vitals-$look" vitals             # vitals against the 14-day baseline
-  shot "06-activity-$look" activity         # yesterday (a whole day): the sparkle, steps per hour, calories estimate
-  shot "06c-activity-shower-$look" activity-shower   # the same, 1.1 s into the shower of sparkles (held still)
+  shot "06-activity-$look" activity         # yesterday (a whole day): the small bird, steps per hour, calories estimate
+  shot "06c-activity-birds-$look" activity-birds   # the same, 3 s after the starlings rose from the bar (held still)
   # Today so far at 10:15 (the app's sample "now" for this screen too): "As of 07:42", and 07:42 to 10:15
   # shaded as not synced yet, wide enough to see.
   xcrun simctl status_bar "$UDID" override --time "10:15"
@@ -239,6 +244,7 @@ for look in light dark; do
   # Explainer cards, opened by the app itself 0.8 s after the hero appears; the sheet's ~0.4 s
   # animation is long done within shot's 6 s.
   shot "13-card-readiness-$look" card-readiness   # the Readiness card, as a tap on its ring opens it
+  shot "13a-why-readiness-$look" why-readiness    # "Why this score?", with the starlings around the score
   shot "13b-card-hrv-$look" card-hrv              # the HRV card, as a tap on the vitals strip opens it
   shot "04c-dream-question-$look" dream-question  # "What were you dreaming?", above the scores
   shot "10-today-bottom-$look" end

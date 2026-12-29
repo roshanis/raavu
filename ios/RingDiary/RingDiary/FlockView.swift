@@ -39,7 +39,7 @@ struct FlockView: View {
                     if settled { new.settle(gathered: true) }
                     return new
                 }
-                draw(flock, on: canvas, size: size)
+                Self.draw(flock.birds, colors: colors, on: canvas, size: size)
             }
         }
         .onScrollVisibilityChange(threshold: 0.05) { inSight = $0 }
@@ -65,10 +65,10 @@ struct FlockView: View {
     }
 
     /// All birds of one colour in one stroke, the farther ones thinner and fainter.
-    private func draw(_ flock: Flock, on canvas: GraphicsContext, size: CGSize) {
+    static func draw(_ birds: [Flock.Bird], colors: [Color], on canvas: GraphicsContext, size: CGSize) {
         let unit = min(size.width, size.height) / 2, middle = CGPoint(x: size.width / 2, y: size.height / 2)
         var near = [Path](repeating: Path(), count: colors.count), far = near
-        for bird in flock.birds where bird.tint < colors.count {
+        for bird in birds where bird.tint < colors.count {
             let speed = max(hypot(bird.vx, bird.vy) * unit, 0.001)
             // A stroke behind the bird, longer the faster it flies.
             let back = min(4.5, 1 + speed * 0.028) / speed * unit

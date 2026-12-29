@@ -83,7 +83,7 @@ final class FlockTests: XCTestCase {
         }
         var away = start, quarter = start
         away.fly(86_400, gathering: true)
-        quarter.fly(Flock.longestGap, gathering: true)
+        quarter.fly(Swarm.longestGap, gathering: true)
         XCTAssertEqual(away.birds, quarter.birds, "it goes on from where it was")
         XCTAssertLessThan(away.gathered, 0.1)
     }
@@ -113,6 +113,54 @@ final class FlockTests: XCTestCase {
         for seen in [true, false] {
             XCTAssertEqual(Flock.motion(reduceMotion: true, lowPower: false, seen: seen, done: false), .still)
             XCTAssertEqual(Flock.motion(reduceMotion: false, lowPower: true, seen: seen, done: false), .still)
+        }
+    }
+
+    /// Around the Readiness score: closer together on a high one, and there is always room for the number.
+    func testTheRingIsTightForAHighScoreAndLooseForALowOne() {
+        func width(_ score: Int) -> (inner: Double, outer: Double) {
+            var flock = Flock(count: 500, shape: .ring(score: score))
+            flock.settle(gathered: true)
+            let out = flock.birds.map { hypot($0.x, $0.y) }
+            return (out.min() ?? 0, out.max() ?? 0)
+        }
+        let widths = [100, 82, 54, 0].map(width)
+        for (tight, loose) in zip(widths, widths.dropFirst()) {
+            XCTAssertLessThanOrEqual(tight.outer - tight.inner, loose.outer - loose.inner + 1e-9)
+        }
+        XCTAssertLessThan(widths[1].outer - widths[1].inner, 0.6 * (widths[2].outer - widths[2].inner))
+        for score in [-5, 0, 54, 82, 100, 120] {
+            XCTAssertGreaterThan(width(score).inner, 0.45, "\(score)")
+            XCTAssertLessThanOrEqual(width(score).outer, 1, "\(score)")
+        }
+    }
+
+    /// Another range on Trends: the birds leave the old nights from where they are, and land on the new ones.
+    func testTheyFlyFromOneShapeToAnother() {
+        let week = (0..<7).map { SwarmPlace(x: Double($0) * 0.5 - 1.5, y: 0.3) }
+        let month = (0..<30).map { SwarmPlace(x: Double($0) * 0.1 - 1.45, y: -0.3) }
+        var flock = Flock(count: 600, shape: .clusters(at: week, size: 0.05), wide: 2)
+        flock.settle(gathered: true)
+        let before = flock.birds
+        XCTAssertTrue(before.allSatisfy { abs($0.y - 0.3) < 0.06 })
+        flock.aim(at: .clusters(at: month, size: 0.05))
+        XCTAssertEqual(flock.birds.map(\.x), before.map(\.x), "nobody jumps")
+        let flight = Flock.Flight.nights
+        var elapsed = 0.0
+        while elapsed < flight.lands {
+            flock.fly(1.0 / 30, gathering: flight.gathers(at: elapsed))
+            elapsed += 1.0 / 30
+        }
+        XCTAssertGreaterThan(flock.birds.filter { abs($0.y + 0.3) < 0.08 }.count, 580)
+        let nights = Set(flock.birds.map { Int((($0.x + 1.45) / 0.1).rounded()) })
+        XCTAssertTrue(nights.isSuperset(of: 0..<30), "every night has its birds")
+    }
+
+    func testAnEmptyShapeIsNoCrash() {
+        for shape in [Flock.Shape.places([]), .arcs([]), .clusters(at: [], size: 1)] {
+            var flock = Flock(count: 10, shape: shape)
+            flock.fly(0.1, gathering: true)
+            XCTAssertTrue(flock.birds.allSatisfy { $0.x.isFinite && $0.y.isFinite })
         }
     }
 }
