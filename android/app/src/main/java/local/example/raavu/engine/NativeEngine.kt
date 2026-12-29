@@ -4,7 +4,33 @@ import android.system.ErrnoException
 import android.system.Os
 import local.example.raavu.ble.RadioBridgeHost
 import java.io.File
+import java.util.Locale
 import java.util.TimeZone
+
+/**
+ * Normalizes a device or test locale to English with the phone's region only (`en-US`, `en-GB`,
+ * `en-DE`, `en-EG`, or plain `en` without a region), dropping non-English languages, scripts, and
+ * Unicode extensions (such as `-u-nu-arab`) so this English-only app never mixes foreign
+ * weekday/month names or non-ASCII digits into English sentences.
+ */
+object EnglishRegionLocale {
+    fun tagFor(locale: Locale): String = tagFromRegion(locale.country)
+
+    fun tagForLanguageTag(rawTag: String): String {
+        val trimmed = rawTag.trim()
+        if (trimmed.isEmpty()) return "en"
+        val beforeAt = trimmed.substringBefore('@')
+        val locale = Locale.forLanguageTag(beforeAt.replace('_', '-'))
+        return tagFromRegion(locale.country)
+    }
+
+    private fun tagFromRegion(region: String?): String {
+        val clean = region?.trim()?.uppercase(Locale.US) ?: ""
+        val isAlpha2 = clean.length == 2 && clean.all { it in 'A'..'Z' }
+        val isUnM49 = clean.length == 3 && clean.all { it in '0'..'9' }
+        return if (isAlpha2 || isUnM49) "en-$clean" else "en"
+    }
+}
 
 /**
  * Low-level JNI declarations bound to `libRaavuEngineJNI.so` (`android/engine/Sources/RaavuEngineJNI`).
@@ -68,8 +94,9 @@ object NativeEngine {
 
     const val HELD_NEED_UNHELD = -1
     const val HELD_NEED_NONE = -2
+    const val LOGGING_PREF_UNCHANGED = -1
 
-    // Exact 14 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
+    // Exact 18 Release JNI exports matching ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.
     external fun nativeEngineInfo(): String?
     external fun nativeDayScores(dbPath: String, dayIso: String, timeZoneId: String): String?
     external fun nativeTodayPage(
@@ -82,9 +109,27 @@ object NativeEngine {
         heldNeedMinutes: Int,
         use24HourClock: Boolean,
         useImperialUnits: Boolean,
-        alwaysOpen: Boolean
+        alwaysOpen: Boolean,
+        localeId: String
     ): String?
     external fun nativeToggleCardFold(storageDir: String, cardKey: String): String?
+    external fun nativeTrendsPage(
+        storageDir: String,
+        dbPath: String,
+        rangeDays: Int,
+        timeZoneId: String,
+        nowUnixSeconds: Long,
+        use24HourClock: Boolean,
+        useImperialUnits: Boolean,
+        localeId: String
+    ): String?
+    external fun nativeMarkWeekSeen(storageDir: String, weekEnd: String): String?
+    external fun nativeSetLoggingPreferences(
+        hrIntervalMinutes: Int,
+        spo2State: Int,
+        stressState: Int
+    ): String?
+    external fun nativeTurnOnLogging(timeZoneId: String): String?
     external fun nativeConfigureSync(
         storageDir: String,
         dbPath: String,
@@ -132,7 +177,8 @@ class NativeEngineClient {
         holdEmptyNeed: Boolean = false,
         use24HourClock: Boolean = true,
         useImperialUnits: Boolean = false,
-        alwaysOpen: Boolean = false
+        alwaysOpen: Boolean = false,
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
     ): EngineResult<TodayPageSnapshot> = callNative(
         invoke = {
             val encodedNeed = heldNeedMinutes
@@ -147,7 +193,8 @@ class NativeEngineClient {
                 encodedNeed,
                 use24HourClock,
                 useImperialUnits,
-                alwaysOpen
+                alwaysOpen,
+                localeId
             )
         },
         parse = TodayJsonParser::parseTodayPage
@@ -159,6 +206,66 @@ class NativeEngineClient {
     ): EngineResult<CardFoldResult> = callNative(
         invoke = { NativeEngine.nativeToggleCardFold(storageDir, cardKey) },
         parse = TodayJsonParser::parseCardFold
+    )
+
+    fun trendsPage(
+        storageDir: String,
+        dbPath: String,
+        rangeDays: Int,
+        timeZoneId: String = TimeZone.getDefault().id,
+        nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
+        use24HourClock: Boolean = true,
+        useImperialUnits: Boolean = false,
+        localeId: String = EnglishRegionLocale.tagFor(Locale.getDefault())
+    ): EngineResult<TrendsPageSnapshot> = callNative(
+        invoke = {
+            NativeEngine.nativeTrendsPage(
+                storageDir,
+                dbPath,
+                rangeDays,
+                timeZoneId,
+                nowUnixSeconds,
+                use24HourClock,
+                useImperialUnits,
+                localeId
+            )
+        },
+        parse = TrendsJsonParser::parseTrendsPage
+    )
+
+    fun markWeekSeen(
+        storageDir: String,
+        weekEnd: String
+    ): EngineResult<MarkWeekSeenResult> = callNative(
+        invoke = { NativeEngine.nativeMarkWeekSeen(storageDir, weekEnd) },
+        parse = TrendsJsonParser::parseMarkWeekSeen
+    )
+
+    fun setLoggingPreferences(
+        hrIntervalMinutes: Int? = null,
+        spo2Enabled: Boolean? = null,
+        stressEnabled: Boolean? = null
+    ): EngineResult<SyncStatus> = callNative(
+        invoke = {
+            val hrArg = hrIntervalMinutes ?: NativeEngine.LOGGING_PREF_UNCHANGED
+            val spo2Arg = when (spo2Enabled) {
+                null -> NativeEngine.LOGGING_PREF_UNCHANGED
+                false -> 0
+                true -> 1
+            }
+            val stressArg = when (stressEnabled) {
+                null -> NativeEngine.LOGGING_PREF_UNCHANGED
+                false -> 0
+                true -> 1
+            }
+            NativeEngine.nativeSetLoggingPreferences(hrArg, spo2Arg, stressArg)
+        },
+        parse = EngineJsonParser::parseSyncStatus
+    )
+
+    fun turnOnLogging(timeZoneId: String = TimeZone.getDefault().id): EngineResult<SyncStatus> = callNative(
+        invoke = { NativeEngine.nativeTurnOnLogging(timeZoneId) },
+        parse = EngineJsonParser::parseSyncStatus
     )
 
     fun configureSync(

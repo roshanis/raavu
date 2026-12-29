@@ -295,21 +295,114 @@ fun RaavuSymbol(
                 drawPath(p, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
 
-            "battery", "battery.25percent" -> {
+            "battery", "battery.0percent", "battery.25percent", "battery.50percent", "battery.75percent", "battery.100percent" -> {
                 drawRoundRect(
                     tint,
-                    topLeft = Offset(w * 0.10f, h * 0.28f),
-                    size = Size(w * 0.72f, h * 0.44f),
+                    topLeft = Offset(w * 0.08f, h * 0.26f),
+                    size = Size(w * 0.74f, h * 0.48f),
                     cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
                     style = Stroke(stroke)
                 )
-                drawRoundRect(
-                    tint,
-                    topLeft = Offset(w * 0.18f, h * 0.37f),
-                    size = Size(w * 0.24f, h * 0.26f),
-                    cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
+                val fillFrac = when (name) {
+                    "battery.0percent" -> 0f
+                    "battery.25percent", "battery" -> 0.28f
+                    "battery.50percent" -> 0.52f
+                    "battery.75percent" -> 0.76f
+                    else -> 1.0f
+                }
+                if (fillFrac > 0f) {
+                    drawRoundRect(
+                        tint,
+                        topLeft = Offset(w * 0.16f, h * 0.35f),
+                        size = Size(w * 0.58f * fillFrac, h * 0.30f),
+                        cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
+                    )
+                }
+                drawLine(tint, Offset(w * 0.88f, h * 0.38f), Offset(w * 0.88f, h * 0.62f), stroke * 1.15f, StrokeCap.Round)
+            }
+
+            "chart.line.uptrend.xyaxis" -> {
+                val p = Path().apply {
+                    moveTo(w * 0.14f, h * 0.20f)
+                    lineTo(w * 0.14f, h * 0.82f)
+                    lineTo(w * 0.88f, h * 0.82f)
+                    moveTo(w * 0.24f, h * 0.66f)
+                    lineTo(w * 0.44f, h * 0.46f)
+                    lineTo(w * 0.60f, h * 0.56f)
+                    lineTo(w * 0.84f, h * 0.26f)
+                }
+                drawPath(p, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+
+            "arrow.triangle.2.circlepath" -> {
+                drawArc(
+                    color = tint,
+                    startAngle = -140f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.16f, h * 0.16f),
+                    size = Size(w * 0.68f, h * 0.68f),
+                    style = Stroke(stroke, cap = StrokeCap.Round)
                 )
-                drawLine(tint, Offset(w * 0.88f, h * 0.40f), Offset(w * 0.88f, h * 0.60f), stroke * 1.1f, StrokeCap.Round)
+                drawArc(
+                    color = tint,
+                    startAngle = 40f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(w * 0.16f, h * 0.16f),
+                    size = Size(w * 0.68f, h * 0.68f),
+                    style = Stroke(stroke, cap = StrokeCap.Round)
+                )
+                val head1 = Path().apply {
+                    moveTo(w * 0.72f, h * 0.20f)
+                    lineTo(w * 0.84f, h * 0.34f)
+                    lineTo(w * 0.66f, h * 0.36f)
+                }
+                val head2 = Path().apply {
+                    moveTo(w * 0.28f, h * 0.80f)
+                    lineTo(w * 0.16f, h * 0.66f)
+                    lineTo(w * 0.34f, h * 0.64f)
+                }
+                drawPath(head1, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(head2, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+
+            "dot.radiowaves.left.and.right" -> {
+                drawCircle(tint, radius = w * 0.10f, center = Offset(cx, cy))
+                for (rFrac in listOf(0.24f, 0.39f)) {
+                    val r = w * rFrac
+                    drawArc(
+                        color = tint,
+                        startAngle = -45f,
+                        sweepAngle = 90f,
+                        useCenter = false,
+                        topLeft = Offset(cx - r, cy - r),
+                        size = Size(r * 2f, r * 2f),
+                        style = Stroke(stroke, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = tint,
+                        startAngle = 135f,
+                        sweepAngle = 90f,
+                        useCenter = false,
+                        topLeft = Offset(cx - r, cy - r),
+                        size = Size(r * 2f, r * 2f),
+                        style = Stroke(stroke, cap = StrokeCap.Round)
+                    )
+                }
+            }
+
+            "waveform.path.ecg" -> {
+                val p = Path().apply {
+                    moveTo(w * 0.10f, cy)
+                    lineTo(w * 0.28f, cy)
+                    lineTo(w * 0.38f, h * 0.24f)
+                    lineTo(w * 0.52f, h * 0.76f)
+                    lineTo(w * 0.64f, h * 0.36f)
+                    lineTo(w * 0.74f, cy)
+                    lineTo(w * 0.90f, cy)
+                }
+                drawPath(p, tint, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
 
             else -> {

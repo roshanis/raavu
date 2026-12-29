@@ -6,6 +6,7 @@ import Foundation
 public enum AndroidSyncRuntime {
     private static let lock = NSLock()
     private static var activeController: AndroidSyncController?
+    private static var runtimeGeneration: Int64 = 0
 
     /// Configures (or re-configures) the process-level `AndroidSyncController`.
     public static func configure(
@@ -33,15 +34,19 @@ public enum AndroidSyncRuntime {
             )
         }
 
-        let previous = lock.withLock { () -> AndroidSyncController? in
+        let (previous, myGen) = lock.withLock { () -> (AndroidSyncController?, Int64) in
+            runtimeGeneration += 1
             let current = activeController
             activeController = nil
-            return current
+            return (current, runtimeGeneration)
         }
         _ = previous?.cancelSync()
 
+        // Guard late callbacks emitted by retired controllers during/after forced reconfiguration.
         let stateCallback: (@Sendable (SyncStatusSnapshot) -> Void)? = onStateChanged.map { emit in
             { @Sendable snapshot in
+                let isActive = lock.withLock { runtimeGeneration == myGen }
+                guard isActive else { return }
                 emit(EngineBridge.encodeEnvelope(EngineEnvelope.success(snapshot)))
             }
         }
@@ -53,7 +58,14 @@ public enum AndroidSyncRuntime {
                 radio: radio,
                 onStateChanged: stateCallback
             )
-            lock.withLock { activeController = controller }
+            let installed = lock.withLock { () -> Bool in
+                guard runtimeGeneration == myGen else { return false }
+                activeController = controller
+                return true
+            }
+            if !installed {
+                _ = controller.cancelSync()
+            }
             return EngineBridge.encodeEnvelope(EngineEnvelope.success(controller.statusSnapshot()))
         } catch let storeErr as AndroidStateStoreError {
             let code: String
@@ -74,6 +86,7 @@ public enum AndroidSyncRuntime {
 
     public static func resetForTests() {
         let prev = lock.withLock { () -> AndroidSyncController? in
+            runtimeGeneration += 1
             let current = activeController
             activeController = nil
             return current
@@ -102,7 +115,8 @@ public enum AndroidSyncRuntime {
         holdEmptyNeed: Bool = false,
         use24HourClock: Bool,
         useImperialUnits: Bool,
-        alwaysOpen: Bool
+        alwaysOpen: Bool,
+        localeID: String = ""
     ) -> String {
         let live = lock.withLock { activeController }
         let env = TodayPageBuilder.build(
@@ -117,6 +131,7 @@ public enum AndroidSyncRuntime {
             use24HourClock: use24HourClock,
             useImperialUnits: useImperialUnits,
             alwaysOpen: alwaysOpen,
+            localeID: localeID,
             liveController: live
         )
         return EngineBridge.encodeEnvelope(env)
@@ -125,6 +140,89 @@ public enum AndroidSyncRuntime {
     public static func toggleCardFoldJSON(storageDir: String, cardKey: String) -> String {
         let env = TodayPageBuilder.toggleCardFold(storageDir: storageDir, cardKey: cardKey)
         return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func trendsPageJSON(
+        storageDir: String,
+        dbPath: String,
+        rangeDays: Int,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        useImperialUnits: Bool,
+        localeID: String = ""
+    ) -> String {
+        let live = lock.withLock { activeController }
+        let env = TrendsPageBuilder.build(
+            storageDir: storageDir,
+            dbPath: dbPath,
+            rangeDays: rangeDays,
+            timeZoneID: timeZoneID,
+            nowUnixSeconds: nowUnixSeconds,
+            use24HourClock: use24HourClock,
+            useImperialUnits: useImperialUnits,
+            localeID: localeID,
+            liveController: live
+        )
+        return EngineBridge.encodeEnvelope(env)
+    }
+
+    public static func markWeekSeenJSON(storageDir: String, weekEnd: String) -> String {
+        guard !storageDir.utf8.contains(0), !weekEnd.utf8.contains(0) else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<MarkWeekSeenPayload>.failure(code: "invalid_path", message: "Path or week end contains an embedded NUL byte.")
+            )
+        }
+        let trimmedWeek = weekEnd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedWeek.isEmpty else {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<MarkWeekSeenPayload>.failure(code: "invalid_day", message: "Week end must use YYYY-MM-DD format.")
+            )
+        }
+        if let ctrl = activeControllerFor(storageDir: storageDir) {
+            let saved = ctrl.markWeekSeen(trimmedWeek)
+            return EngineBridge.encodeEnvelope(EngineEnvelope.success(MarkWeekSeenPayload(weekEnd: trimmedWeek, saved: saved)))
+        }
+        do {
+            let store = try AndroidStateStore(storageDir: storageDir)
+            try store.update { s in s.seenWeekEnd = trimmedWeek }
+            return EngineBridge.encodeEnvelope(EngineEnvelope.success(MarkWeekSeenPayload(weekEnd: trimmedWeek, saved: true)))
+        } catch {
+            return EngineBridge.encodeEnvelope(
+                EngineEnvelope<MarkWeekSeenPayload>.failure(code: "state_store_error", message: String(describing: error))
+            )
+        }
+    }
+
+    public static func setLoggingPreferencesJSON(
+        hrIntervalMinutes: Int?,
+        spo2Enabled: Bool?,
+        stressEnabled: Bool?
+    ) -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        return EngineBridge.encodeEnvelope(
+            EngineEnvelope.success(
+                controller.setLoggingPreferences(
+                    hrIntervalMinutes: hrIntervalMinutes,
+                    spo2Enabled: spo2Enabled,
+                    stressEnabled: stressEnabled
+                )
+            )
+        )
+    }
+
+    public static func turnOnLoggingJSON(timeZoneID: String) -> String {
+        guard let controller = lock.withLock({ activeController }) else {
+            return notConfiguredJSON()
+        }
+        guard let zone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return invalidTimeZoneJSON()
+        }
+        return EngineBridge.encodeEnvelope(
+            EngineEnvelope.success(controller.turnOnLogging(timeZone: zone))
+        )
     }
 
     public static func syncStatusJSON() -> String {

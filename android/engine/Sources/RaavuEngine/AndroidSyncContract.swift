@@ -137,7 +137,7 @@ public struct StoredLastSync: Codable, Equatable, Sendable {
     }
 }
 
-/// Candidate row formatted in Swift using `RingDiaryCore.RingWording` for the plain test UI.
+/// Candidate row formatted in Swift using `RingDiaryCore.RingWording` and `FirstSetup`.
 /// Never carries any ring address (`RingPin.address` stays strictly in private state storage).
 public struct SyncCandidateSnapshot: Codable, Equatable, Sendable {
     public var peripheralID: String
@@ -148,6 +148,8 @@ public struct SyncCandidateSnapshot: Codable, Equatable, Sendable {
     public var isChosenRing: Bool?
     public var needsConfirmation: Bool
     public var mustBeAlone: Bool
+    public var looksTheSameNote: String?
+    public var modelNote: String?
 
     public init(
         peripheralID: String,
@@ -157,7 +159,9 @@ public struct SyncCandidateSnapshot: Codable, Equatable, Sendable {
         subtitle: String?,
         isChosenRing: Bool?,
         needsConfirmation: Bool,
-        mustBeAlone: Bool
+        mustBeAlone: Bool,
+        looksTheSameNote: String? = nil,
+        modelNote: String? = nil
     ) {
         self.peripheralID = peripheralID
         self.displayName = displayName
@@ -167,6 +171,78 @@ public struct SyncCandidateSnapshot: Codable, Equatable, Sendable {
         self.isChosenRing = isChosenRing
         self.needsConfirmation = needsConfirmation
         self.mustBeAlone = mustBeAlone
+        self.looksTheSameNote = looksTheSameNote
+        self.modelNote = modelNote
+    }
+}
+
+/// One selectable heart-rate logging interval option formatted by `RingLoggingPreferences`.
+public struct LoggingIntervalOption: Codable, Equatable, Sendable {
+    public var minutes: Int
+    public var label: String
+    public var description: String
+
+    public init(minutes: Int, label: String, description: String) {
+        self.minutes = minutes
+        self.label = label
+        self.description = description
+    }
+}
+
+/// Battery header data formatted in Swift (`RingScreen.swift` + `BatteryReadingDisplay` + `BatteryWording`)
+/// so Kotlin renders the Ring tab status card with zero battery math or formatting of its own.
+public struct RingBatteryPayload: Codable, Equatable, Sendable {
+    public var hasReadings: Bool
+    public var emptyMessage: String
+    public var levelLabel: String
+    public var levelValue: String
+    public var levelUnit: String
+    public var batterySymbol: String?
+    public var drainLabel: String
+    public var drainValue: String
+    public var drainUnit: String
+    public var timeLeftLabel: String
+    public var timeLeftValue: String
+    public var timeLeftUnit: String
+    public var projectionLine: String?
+    public var warn: Bool
+    public var chargeSoonLabel: String
+    public var lastSyncedText: String
+
+    public init(
+        hasReadings: Bool,
+        emptyMessage: String,
+        levelLabel: String,
+        levelValue: String,
+        levelUnit: String,
+        batterySymbol: String?,
+        drainLabel: String,
+        drainValue: String,
+        drainUnit: String,
+        timeLeftLabel: String,
+        timeLeftValue: String,
+        timeLeftUnit: String,
+        projectionLine: String?,
+        warn: Bool,
+        chargeSoonLabel: String,
+        lastSyncedText: String = "Not synced from this phone yet"
+    ) {
+        self.hasReadings = hasReadings
+        self.emptyMessage = emptyMessage
+        self.levelLabel = levelLabel
+        self.levelValue = levelValue
+        self.levelUnit = levelUnit
+        self.batterySymbol = batterySymbol
+        self.drainLabel = drainLabel
+        self.drainValue = drainValue
+        self.drainUnit = drainUnit
+        self.timeLeftLabel = timeLeftLabel
+        self.timeLeftValue = timeLeftValue
+        self.timeLeftUnit = timeLeftUnit
+        self.projectionLine = projectionLine
+        self.warn = warn
+        self.chargeSoonLabel = chargeSoonLabel
+        self.lastSyncedText = lastSyncedText
     }
 }
 
@@ -204,6 +280,22 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
     public var hasData: Bool
     public var dataGeneration: Int
     public var pretendRingEnabled: Bool
+    // Part 3b Ring screen wording fields formatted in Swift (`RingScreen.swift` + `RingSettingsSection.swift`).
+    public var canSync: Bool
+    public var showsSyncProblem: Bool
+    public var pairedToThisPhoneText: String
+    public var sameNamesNote: String?
+    public var lastSyncedText: String
+    public var readingsReceivedText: String
+    public var loggingButtonLabel: String
+    public var loggingNotReadText: String
+    public var loggingConfirmTitle: String
+    public var loggingConfirmMessage: String
+    public var loggingIntervalLabel: String
+    public var loggingIntervalDescription: String
+    public var loggingIntervalChoices: [LoggingIntervalOption]
+    public var loggingSettingsNote: String
+    public var footerText: String
 
     public init(
         revision: Int64 = 0,
@@ -234,7 +326,28 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
         loggingPrefs: RingLoggingPreferences,
         hasData: Bool,
         dataGeneration: Int = 0,
-        pretendRingEnabled: Bool
+        pretendRingEnabled: Bool,
+        canSync: Bool = false,
+        showsSyncProblem: Bool = false,
+        pairedToThisPhoneText: String = AndroidWording.pairedToThisPhone,
+        sameNamesNote: String? = nil,
+        lastSyncedText: String = "Not synced from this phone yet",
+        readingsReceivedText: String = "–",
+        loggingButtonLabel: String = "Turn on overnight logging",
+        loggingNotReadText: String = "Not read yet. Sync now to see it.",
+        loggingConfirmTitle: String = AndroidWording.loggingConfirmTitle,
+        loggingConfirmMessage: String = RingLoggingPreferences.standard.confirmationMessage,
+        loggingIntervalLabel: String = RingLoggingPreferences.intervalShortLabel(RingLoggingPreferences.defaultHRInterval),
+        loggingIntervalDescription: String = RingLoggingPreferences.intervalDescription(RingLoggingPreferences.defaultHRInterval),
+        loggingIntervalChoices: [LoggingIntervalOption] = RingLoggingPreferences.hrIntervalChoices.map {
+            LoggingIntervalOption(
+                minutes: $0,
+                label: RingLoggingPreferences.intervalShortLabel($0),
+                description: RingLoggingPreferences.intervalDescription($0)
+            )
+        },
+        loggingSettingsNote: String = AndroidWording.loggingSettingsNote,
+        footerText: String = AndroidWording.ringFooter
     ) {
         self.revision = revision
         self.hasRing = hasRing
@@ -265,5 +378,20 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
         self.hasData = hasData
         self.dataGeneration = dataGeneration
         self.pretendRingEnabled = pretendRingEnabled
+        self.canSync = canSync
+        self.showsSyncProblem = showsSyncProblem
+        self.pairedToThisPhoneText = pairedToThisPhoneText
+        self.sameNamesNote = sameNamesNote
+        self.lastSyncedText = lastSyncedText
+        self.readingsReceivedText = readingsReceivedText
+        self.loggingButtonLabel = loggingButtonLabel
+        self.loggingNotReadText = loggingNotReadText
+        self.loggingConfirmTitle = loggingConfirmTitle
+        self.loggingConfirmMessage = loggingConfirmMessage
+        self.loggingIntervalLabel = loggingIntervalLabel
+        self.loggingIntervalDescription = loggingIntervalDescription
+        self.loggingIntervalChoices = loggingIntervalChoices
+        self.loggingSettingsNote = loggingSettingsNote
+        self.footerText = footerText
     }
 }

@@ -100,11 +100,8 @@ class EngineEmulatorTest {
     /**
      * Avoids starting a test when fewer than [minSecondsLeft] seconds remain before Android's
      * wall-clock :00 minute boundary (or in the first 2 seconds while the :00 tick is settling).
-     * Android broadcasts `Intent.ACTION_TIME_TICK` at :00 of every minute, which calls
-     * `MainActivity.onClockOrZoneChanged(false)` -> `enqueueTodayReload()` and can supersede
-     * `runInitialStartup` before `activeDbPath` / `sampleClockUnixSeconds` are set. Guarding that
-     * in the app is deferred to Part 3b, so tests wait for a clean minute window here without
-     * loosening any assertion.
+     * Startup ticks are now guarded in `MainActivity.onClockOrZoneChanged`; keeping a clean minute
+     * window avoids unsolicited post-startup `:00` reloads overlapping long multi-step UI checks.
      */
     private fun awaitMinuteHeadroom(minSecondsLeft: Int = 20) {
         val minRemainingMs = minSecondsLeft * 1000L
@@ -607,8 +604,12 @@ class EngineEmulatorTest {
                 }
                 assertTrue("Expected MainActivity to display live synced scores from ring-debug.db", liveScoresLoaded)
 
-                // 6. Forget ring -> clears ring & sync state, while keeping synced readings in ring-debug.db!
+                // 6. Forget ring -> asks confirmation once, then clears ring & sync state while keeping readings!
                 composeRule.onNodeWithTag("btn_forget").performScrollTo().performClick()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    composeRule.onAllNodesWithTag("ring_forget_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("ring_forget_confirm_positive").performClick()
                 val afterForget = waitForHostSyncStatus(timeoutMs = 10_000L) { !it.hasRing }
                 assertTrue("Expected revision to rise after forgetRing", afterForget.revision > afterSwitch.revision)
                 assertNull(afterForget.ringName)
@@ -887,8 +888,19 @@ class EngineEmulatorTest {
                 composeRule.waitUntil(timeoutMillis = 5_000L) {
                     composeRule.onAllNodesWithTag("ring_sync_message").fetchSemanticsNodes().isNotEmpty()
                 }
-                composeRule.onNodeWithTag("ring_sync_message").performScrollTo()
-                    .assertTextContains("state_store_error", substring = true)
+                composeRule.onNodeWithTag("ring_sync_message").performScrollTo().assertIsDisplayed()
+                composeRule.onNode(
+                    hasText("Raavu couldn't start your ring settings just now. Pull down to try again.") and
+                        hasAnyAncestor(hasTestTag("ring_sync_message"))
+                ).assertIsDisplayed()
+                assertTrue(
+                    "Ring startup error must not say 'Pull down on Today'",
+                    composeRule.onAllNodesWithText("Pull down on Today", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+                assertTrue(
+                    "Ring startup error must show plain words, not raw error codes",
+                    composeRule.onAllNodesWithText("state_store_error", substring = true).fetchSemanticsNodes().isEmpty()
+                )
                 composeRule.onNodeWithTag("btn_search").assertIsNotEnabled()
                 composeRule.onNodeWithTag("btn_sync").assertIsNotEnabled()
             }

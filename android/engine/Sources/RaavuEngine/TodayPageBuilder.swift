@@ -20,7 +20,8 @@ import RingTime
 /// - `niceDomain` / `threeTicks`: mirrors `ios/RingDiary/RingDiary/DesignSystem.swift`.
 public enum TodayPageBuilder {
     /// Serializes `ClockText.style` updates while formatting strings for one snapshot.
-    private static let formatLock = NSLock()
+    /// Strictly a leaf lock: never acquire `AndroidSyncController.lock` while holding `formatLock`.
+    internal static let formatLock = NSLock()
     private static let generationLock = NSLock()
     private static var generationCounter: Int64 = 0
 
@@ -58,6 +59,7 @@ public enum TodayPageBuilder {
         public let batterySince: WallMinute?
         public let stateErrorCode: String?
         public let stateErrorMessage: String?
+        public let dataGeneration: Int
 
         public init(
             hasRing: Bool = false,
@@ -73,7 +75,8 @@ public enum TodayPageBuilder {
             openCards: String = "",
             batterySince: WallMinute? = nil,
             stateErrorCode: String? = nil,
-            stateErrorMessage: String? = nil
+            stateErrorMessage: String? = nil,
+            dataGeneration: Int = 0
         ) {
             self.hasRing = hasRing
             self.isSyncing = isSyncing
@@ -89,6 +92,7 @@ public enum TodayPageBuilder {
             self.batterySince = batterySince
             self.stateErrorCode = stateErrorCode
             self.stateErrorMessage = stateErrorMessage
+            self.dataGeneration = dataGeneration
         }
     }
 
@@ -110,6 +114,7 @@ public enum TodayPageBuilder {
         useImperialUnits: Bool,
         alwaysOpen: Bool,
         sameOrderAllDay: Bool = false,
+        localeID: String = "",
         liveController: AndroidSyncController? = nil
     ) -> EngineEnvelope<TodayPageSnapshot> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
@@ -140,14 +145,22 @@ public enum TodayPageBuilder {
             ? Date(timeIntervalSince1970: TimeInterval(momentNowUnixSeconds))
             : now
         let units: UnitSystem = useImperialUnits ? .imperial : .metric
+        let locale = AndroidWording.resolveLocale(localeID)
 
-        // Resolve sync/state context (from live controller when available, else from AndroidStateStore).
-        let syncContext: SyncContext
-        if let liveController, liveController.dbPath == trimmedDB {
-            syncContext = liveController.todaySyncContext()
-        } else {
-            syncContext = readSyncContextFromDisk(storageDir: trimmedStorage)
+        // Sample sync context and history together, retrying if the live controller's dataGeneration
+        // advances mid-read so newly stored rows are never paired with an older read time.
+        var syncContext: SyncContext
+        var historyData: TodayHistoryData?
+        let useLive = (liveController != nil && liveController!.dbPath == trimmedDB)
+
+        func readContext() -> SyncContext {
+            if useLive, let liveController {
+                return liveController.todaySyncContext()
+            }
+            return readSyncContextFromDisk(storageDir: trimmedStorage)
         }
+
+        syncContext = readContext()
 
         // If the state store itself was written by a newer version, surface that immediately.
         if syncContext.stateErrorCode == "newer_format" {
@@ -163,30 +176,44 @@ public enum TodayPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: msg
             ))
         }
 
         // Read database history (through live WAL actor when synced DB matches, else standalone).
-        let historyData: TodayHistoryData
         do {
-            if let liveController, liveController.dbPath == trimmedDB {
-                historyData = try liveController.readTodayHistorySync(
-                    requestedDay: requestedDay,
-                    now: now,
-                    timeZone: timeZone,
-                    batterySince: syncContext.batterySince,
-                    ownSleepNeed: nil
-                )
-            } else {
-                historyData = try readStandaloneHistory(
-                    dbPath: trimmedDB,
-                    requestedDay: requestedDay,
-                    now: now,
-                    timeZone: timeZone,
-                    batterySince: syncContext.batterySince,
-                    ownSleepNeed: nil
-                )
+            for attempt in 0..<3 {
+                if attempt > 0 {
+                    syncContext = readContext()
+                }
+                if useLive, let liveController {
+                    let read = try liveController.readTodayHistorySync(
+                        requestedDay: requestedDay,
+                        now: now,
+                        timeZone: timeZone,
+                        batterySince: syncContext.batterySince,
+                        ownSleepNeed: nil
+                    )
+                    let genAfter = liveController.currentDataGeneration()
+                    historyData = read
+                    if genAfter == syncContext.dataGeneration {
+                        break
+                    }
+                    // Generation changed during read; refresh syncContext so read time matches rows.
+                    syncContext = liveController.todaySyncContext()
+                } else {
+                    historyData = try readStandaloneHistory(
+                        dbPath: trimmedDB,
+                        requestedDay: requestedDay,
+                        now: now,
+                        timeZone: timeZone,
+                        batterySince: syncContext.batterySince,
+                        ownSleepNeed: nil
+                    )
+                    break
+                }
             }
         } catch is RingSchemaError {
             let msg = AndroidWording.syncProblemText(for: .dataFromNewerVersion)
@@ -201,6 +228,8 @@ public enum TodayPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: msg
             ))
         } catch AndroidRingStore.StoreError.newerVersion {
@@ -216,6 +245,8 @@ public enum TodayPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: msg
             ))
         } catch AndroidRingStore.StoreError.busy {
@@ -229,6 +260,8 @@ public enum TodayPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: syncContext.syncProblemText
             ))
         } catch {
@@ -244,8 +277,14 @@ public enum TodayPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
                 syncProblemText: msg
             ))
+        }
+
+        guard let historyData else {
+            return .failure(code: "read_failed", message: "Could not read ring history.")
         }
 
         // If the database holds no readings at all yet, return the exact FirstSetup empty state.
@@ -270,6 +309,18 @@ public enum TodayPageBuilder {
                 stateKey = "no_data_yet"
                 actionLabel = nil
             }
+            let emptyRingBattery = formatLock.withLock {
+                let previousStyle = ClockText.style
+                ClockText.style = use24HourClock ? .hours24 : .hours12
+                defer { ClockText.style = previousStyle }
+                return RingBatteryBuilder.build(
+                    battery: historyData.battery,
+                    lastSync: syncContext.lastSync,
+                    now: now,
+                    timeZone: timeZone,
+                    locale: locale
+                )
+            }
             return .success(buildEmptySnapshot(
                 emptyState: stateKey,
                 emptyTitle: "Today",
@@ -280,7 +331,10 @@ public enum TodayPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
-                syncProblemText: syncContext.syncProblemText
+                locale: locale,
+                lastSync: syncContext.lastSync,
+                syncProblemText: syncContext.syncProblemText,
+                ringBattery: emptyRingBattery
             ))
         }
 
@@ -298,6 +352,7 @@ public enum TodayPageBuilder {
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
                 units: units,
+                locale: locale,
                 alwaysOpen: alwaysOpen,
                 sameOrderAllDay: sameOrderAllDay
             )
@@ -409,13 +464,22 @@ public enum TodayPageBuilder {
         now: Date,
         timeZone: TimeZone,
         use24HourClock: Bool,
-        syncProblemText: String?
+        locale: Locale = .current,
+        lastSync: StoredLastSync? = nil,
+        syncProblemText: String?,
+        ringBattery: RingBatteryPayload? = nil
     ) -> TodayPageSnapshot {
         let todayISO = WallClock.today(timeZone: timeZone, now: now)
         return formatLock.withLock {
             let previousStyle = ClockText.style
             ClockText.style = use24HourClock ? .hours24 : .hours12
             defer { ClockText.style = previousStyle }
+            let effectiveBattery = ringBattery ?? RingBatteryBuilder.buildEmpty(
+                lastSync: lastSync,
+                now: now,
+                timeZone: timeZone,
+                locale: locale
+            )
             return TodayPageSnapshot(
                 snapshotGeneration: nextGeneration(),
                 emptyState: emptyState,
@@ -426,11 +490,12 @@ public enum TodayPageBuilder {
                 emptyActionLabel: emptyActionLabel,
                 sqliteVersion: RingSchema.sqliteVersion,
                 calibrating: false,
+                readinessNights: 0,
                 use24HourClock: use24HourClock,
                 momentSleepNeedMinutes: nil,
                 todayIso: todayISO,
                 selectedIso: todayISO,
-                selectedLongDay: DashboardWording.longDay(todayISO),
+                selectedLongDay: DashboardWording.longDay(todayISO, locale: locale),
                 isToday: true,
                 hasData: false,
                 availableDays: [],
@@ -462,6 +527,7 @@ public enum TodayPageBuilder {
                 vitals: nil,
                 activity: nil,
                 throughTheDay: nil,
+                ringBattery: effectiveBattery,
                 explainers: AndroidExplainers.allPayloads(),
                 footerLines: Self.footerLines
             )
@@ -485,6 +551,7 @@ public enum TodayPageBuilder {
         timeZone: TimeZone,
         use24HourClock: Bool,
         units: UnitSystem,
+        locale: Locale,
         alwaysOpen: Bool,
         sameOrderAllDay: Bool
     ) -> TodayPageSnapshot {
@@ -522,27 +589,28 @@ public enum TodayPageBuilder {
             )
             : nil
 
-        let barTitle = DashboardWording.dayTitle(selectedISO, today: todayISO)
+        let barTitle = DashboardWording.dayTitle(selectedISO, today: todayISO, locale: locale)
         let headerTitle = TodayMoment.title(moment) ?? barTitle
         let momentSymbol = TodayMoment.symbol(moment)
 
         // Synced clock & subtitle (mirrors TodayView.phoneContent + syncedClock).
         let syncedClock: String? = sync.lastSync.map { last in
             let date = Date(timeIntervalSince1970: last.atUnixSeconds)
-            let full = RingWording.lastSynced(date, battery: nil, now: now, calendar: cal)
+            let full = RingWording.lastSynced(date, battery: nil, now: now, calendar: cal, locale: locale)
             let prefix = "Last synced "
             return full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : full
         }
         let headerSubtitle: String? = {
             if sync.isSyncing && isToday, let stage = sync.syncStageLabel, !stage.isEmpty {
-                let long = DashboardWording.longDay(selectedISO)
+                let long = DashboardWording.longDay(selectedISO, locale: locale)
                 return barTitle == long ? stage : "\(long) · \(stage)"
             }
             return DashboardWording.daySubtitle(
                 selectedISO,
                 today: todayISO,
                 synced: syncedClock,
-                updating: sync.isSyncing
+                updating: sync.isSyncing,
+                locale: locale
             )
         }()
 
@@ -551,8 +619,8 @@ public enum TodayPageBuilder {
         let availableDays: [TodayDayChoicePayload] = dayISOs.map { iso in
             TodayDayChoicePayload(
                 iso: iso,
-                title: DashboardWording.dayTitle(iso, today: todayISO),
-                longDay: DashboardWording.longDay(iso)
+                title: DashboardWording.dayTitle(iso, today: todayISO, locale: locale),
+                longDay: DashboardWording.longDay(iso, locale: locale)
             )
         }
         let canJumpToToday = !isToday && dayISOs.contains(todayISO)
@@ -889,6 +957,13 @@ public enum TodayPageBuilder {
             }
 
         let momentGlow: String? = (moment == nil || moment == .night) ? nil : moment?.rawValue
+        let ringBattery = RingBatteryBuilder.build(
+            battery: data.battery,
+            lastSync: sync.lastSync,
+            now: now,
+            timeZone: timeZone,
+            locale: locale
+        )
 
         return TodayPageSnapshot(
             snapshotGeneration: nextGeneration(),
@@ -900,11 +975,12 @@ public enum TodayPageBuilder {
             emptyActionLabel: nil,
             sqliteVersion: RingSchema.sqliteVersion,
             calibrating: scores.readiness.calibrating,
+            readinessNights: scores.readiness.nights,
             use24HourClock: use24HourClock,
             momentSleepNeedMinutes: effectiveMomentNeed,
             todayIso: todayISO,
             selectedIso: selectedISO,
-            selectedLongDay: DashboardWording.longDay(selectedISO),
+            selectedLongDay: DashboardWording.longDay(selectedISO, locale: locale),
             isToday: isToday,
             hasData: entry.hasData,
             availableDays: availableDays,
@@ -936,6 +1012,7 @@ public enum TodayPageBuilder {
             vitals: vitalsPayload,
             activity: activityPayload,
             throughTheDay: throughTheDayPayload,
+            ringBattery: ringBattery,
             explainers: AndroidExplainers.allPayloads(),
             footerLines: footerLines
         )
