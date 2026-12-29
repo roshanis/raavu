@@ -144,6 +144,11 @@ def test_the_example_touches_nothing_real():
     # It says that the numbers are made up before the first of them.
     assert view.index("ExampleMorning.label") < view.index("scores\n")
     assert 'accessibilityLabel("Example: ' in view
+    # And again on the night's card, for large text, where the first label has scrolled away; VoiceOver hears "Example" everywhere.
+    night = view[view.index("ExampleMorning.nightTitle"):]
+    assert night.index("ExampleMorning.label") < night.index("ForEach(ExampleMorning.night)") < night.index(".accessibilityLabel(row.spoken)")
+    for line in ("comparedWithYou", "note"):
+        assert f'accessibilityLabel("Example: \\(ExampleMorning.{line})")' in view, line
 
 
 def test_today_without_a_ring_offers_both_ways():
