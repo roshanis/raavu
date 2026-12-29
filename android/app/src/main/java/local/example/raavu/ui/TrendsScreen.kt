@@ -82,6 +82,7 @@ fun TrendsScreen(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onMarkWeekSeen: (String) -> Unit,
+    onCanRevealMore: () -> Boolean = { true },
     privacyModeActive: Boolean = false,
     privacyCover: PrivacyCoverInfo = PrivacyCoverInfo(),
     onOpenPrivacySettings: (() -> Unit)? = null,
@@ -247,7 +248,7 @@ fun TrendsScreen(
                     snapshot?.weekReview?.let { week ->
                         item(key = "trends_week_review") {
                             Box(modifier = Modifier.widthIn(max = RaavuSpace.maxPageWidth).fillMaxWidth()) {
-                                WeekReviewSectionCard(review = week)
+                                WeekReviewSectionCard(review = week, canRevealMore = onCanRevealMore)
                             }
                         }
                     }
@@ -504,7 +505,10 @@ private fun TrendsRangeSegmentedControl(
 }
 
 @Composable
-private fun WeekReviewSectionCard(review: WeekReviewInfo) {
+private fun WeekReviewSectionCard(
+    review: WeekReviewInfo,
+    canRevealMore: () -> Boolean = { true }
+) {
     val colors = LocalRaavuColors.current
     val reduceMotion = LocalReduceMotion.current
     var showMore by rememberSaveable(review.weekEnd) { mutableStateOf(false) }
@@ -546,7 +550,13 @@ private fun WeekReviewSectionCard(review: WeekReviewInfo) {
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(RaavuRadius.inner))
-                    .clickable(role = Role.Button) { showMore = !showMore }
+                    .clickable(role = Role.Button) {
+                        if (!showMore) {
+                            if (canRevealMore()) showMore = true
+                        } else {
+                            showMore = false
+                        }
+                    }
                     .semantics(mergeDescendants = true) {
                         contentDescription = if (showMore) "${review.moreTitle}, expanded" else "${review.moreTitle}, folded"
                     }

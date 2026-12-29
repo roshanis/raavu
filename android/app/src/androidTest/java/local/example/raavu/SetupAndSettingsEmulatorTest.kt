@@ -1593,8 +1593,8 @@ class SetupAndSettingsEmulatorTest {
                 ok && composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("settings_save_error_banner").assertIsDisplayed()
-            composeRule.onNodeWithText("ring settings file couldn't be updated", substring = true).assertIsDisplayed()
-            composeRule.onNodeWithText("Raavu will try again next time it opens.", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("saved and is in use.", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("will try again at the next sync.", substring = true).assertIsDisplayed()
 
             // Navigate Back to Ring, switch to Today, re-open Settings, and rotate: banner stays visible!
             composeRule.onNodeWithTag("settings_back_button").performClick()
@@ -2689,7 +2689,7 @@ class SetupAndSettingsEmulatorTest {
             composeRule.waitUntil(15_000L) {
                 composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithText("Raavu will try again next time it opens.", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("will try again at the next sync.", substring = true).assertIsDisplayed()
             assertEquals(540, JSONObject(settingsFile.readText()).getInt("wakeMinute"))
             composeRule.onNodeWithTag("dismiss_settings_error_button").performClick()
             composeRule.waitUntil(5_000L) {
@@ -2701,9 +2701,9 @@ class SetupAndSettingsEmulatorTest {
 
         // 2. Reopen MainActivity in the SAME process WITHOUT resetting RaavuSyncHost (so
         //    RaavuSyncHost.ensureInitialized returns its cached status and AndroidSyncController.init
-        //    does NOT run again!). Remove the blocking directory so sync can persist its state after
-        //    running against the SAME live controller!
-        assertTrue(syncStateFile.delete())
+        //    does NOT run again!). First sync while raavu-sync-state.json is STILL blocked as a
+        //    directory: the write failure message must stay visible (not swallowed by try?). Then
+        //    unblock and sync again: message clears and wakeMinute updates to 540!
         ActivityScenario.launch(MainActivity::class.java).use {
             // At 08:15 AM with new 09:00 wake-up time, Today shows Good night (before wake) instead
             // of Good morning (after old 07:30 wake)!
@@ -2714,13 +2714,28 @@ class SetupAndSettingsEmulatorTest {
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithTag("btn_sync").fetchSemanticsNodes().isNotEmpty()
             }
-            // Trigger a live sync on the SAME cached AndroidSyncController -> sync MUST read
-            // wakeMinute=540 live from raavu-settings.json (never reverting to stale 450)!
-            val revBefore = RaavuSyncHost.latestStatus?.revision ?: -1L
+            // Sync #1 while raavu-sync-state.json is STILL blocked -> error message stays in view!
+            val revBeforeBlocked = RaavuSyncHost.latestStatus?.revision ?: -1L
             composeRule.onNodeWithTag("btn_sync").performClick()
             composeRule.waitUntil(15_000L) {
                 val st = RaavuSyncHost.latestStatus
-                st != null && st.revision > revBefore && !st.isSyncing && syncStateFile.isFile
+                st != null && st.revision > revBeforeBlocked && !st.isSyncing &&
+                    st.syncProblemText?.contains("will try again at the next sync.") == true &&
+                    composeRule.onAllNodesWithText("will try again at the next sync.", substring = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("will try again at the next sync.", substring = true)
+                .performScrollTo()
+                .assertIsDisplayed()
+
+            // Now remove the blocking directory and run Sync #2 -> error clears & copy updates to 540!
+            assertTrue(syncStateFile.delete())
+            val revBefore = RaavuSyncHost.latestStatus?.revision ?: -1L
+            composeRule.onNodeWithTag("btn_sync").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                val st = RaavuSyncHost.latestStatus
+                st != null && st.revision > revBefore && !st.isSyncing &&
+                    st.syncProblemText == null && syncStateFile.isFile
             }
             assertEquals(
                 "Same-process reopened sync MUST read wakeMinute 540 from raavu-settings.json",
@@ -2869,6 +2884,424 @@ class SetupAndSettingsEmulatorTest {
             composeRule.onNodeWithText("Privacy mode is on.", substring = true).assertIsDisplayed()
             assertTrue(composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty())
             assertTrue(composeRule.onAllNodesWithText("couldn't be read", substring = true).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    fun openSleepEditorClosesAndSecuresWindowWhenFileBreaksBeforeReloadOrLateChoices() {
+        // Round 4 Point 1 (Codex 1):
+        // Part A: Sleep editor already open, file breaks, Today reloads (minute tick) -> sheet
+        //   closes, FLAG_SECURE arms, and Today shows PrivacyCover.
+        // Part B: Sleep editor opens while sleepTimeChoices is in flight, file breaks before late
+        //   choices arrive -> late choices are dropped, sheet closes, and FLAG_SECURE arms.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+
+        // Part A: Editor open -> break file -> Today reload (minute tick) -> sheet gone & secured!
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
+            if (composeRule.onAllNodesWithTag("correct_sleep_times_button").fetchSemanticsNodes().isEmpty()) {
+                composeRule.onNodeWithTag("today_slot_night").performClick()
+            }
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("correct_sleep_times_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("correct_sleep_times_button").performScrollTo().performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("sleep_times_fell_asleep_row").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Damage settings file and simulate a minute-tick Today reload while editor is open!
+            settingsFile.writeText("{broken while sleep editor open")
+            scenario.onActivity { act -> act.onClockOrZoneChanged(false) }
+
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("sleep_times_sheet").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Breaking settings before reload must arm FLAG_SECURE", hasSecure)
+            }
+        }
+
+        // Part B: Late sleepTimeChoices result arriving AFTER file broke must be dropped!
+        cleanupAllFiles(context)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_night")
+            if (composeRule.onAllNodesWithTag("correct_sleep_times_button").fetchSemanticsNodes().isEmpty()) {
+                composeRule.onNodeWithTag("today_slot_night").performClick()
+            }
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("correct_sleep_times_button").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Hold openSleepTimes() at SleepTimesPersistence.awaitPending() before sleepTimeChoices returns!
+            val gateStarted = java.util.concurrent.CountDownLatch(1)
+            val releaseGate = java.util.concurrent.CountDownLatch(1)
+            SleepTimesPersistence.submitCorrection(dayIso = "1999-01-01", resetToRing = false) {
+                gateStarted.countDown()
+                releaseGate.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                EngineResult.Success(
+                    local.example.raavu.engine.SleepTimeCorrectionResult(
+                        saved = false,
+                        errorMessage = null,
+                        refreshedChoices = null
+                    )
+                )
+            }
+            assertTrue(gateStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            try {
+                composeRule.onNodeWithTag("correct_sleep_times_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("sleep_times_sheet").fetchSemanticsNodes().isNotEmpty()
+                }
+                assertTrue(composeRule.onAllNodesWithTag("sleep_times_fell_asleep_row").fetchSemanticsNodes().isEmpty())
+
+                // Break settings BEFORE releasing the late choices response (no Today reload triggered!).
+                settingsFile.writeText("{broken before late sleep choices")
+            } finally {
+                releaseGate.countDown()
+            }
+
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("sleep_times_sheet").fetchSemanticsNodes().isEmpty() &&
+                    composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("sleep_times_fell_asleep_row").fetchSemanticsNodes().isEmpty())
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Late sleep times result after broken settings must arm FLAG_SECURE", hasSecure)
+            }
+        }
+    }
+
+    @Test
+    fun inTabRevealsCheckBrokenSettingsAndHideCachedReadingsWithoutOpening() {
+        // Round 4 Point 2 (Codex 2): Tapping "Show today's numbers" on Good night, opening folded
+        // morning scores on Day, or tapping "more" in Last week on Trends after the settings file
+        // breaks must re-check disk, secure the window, cover the page, and NEVER reveal readings!
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val night1am = unixSeconds(2026, 11, 16, 1, 0, TIME_ZONE_CHICAGO)
+        val day2pm = unixSeconds(2026, 11, 16, 14, 0, TIME_ZONE_CHICAGO)
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+
+        // 1. Good night -> break file -> tap "Show today's numbers" -> covered, no hero scores!
+        writeSyncedStateFile(context, syncUnix = night1am - 300L, stepsReadUnix = night1am - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { night1am }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("show_numbers_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            settingsFile.writeText("{broken before show numbers")
+            composeRule.onNodeWithTag("show_numbers_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Show today's numbers on broken file must arm FLAG_SECURE", hasSecure)
+            }
+        }
+
+        // 2. Folded morning scores (14:00 Day) -> break file -> tap folded row -> covered, no hero!
+        cleanupAllFiles(context)
+        writeSyncedStateFile(context, syncUnix = day2pm - 300L, stepsReadUnix = day2pm - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.clockUnixSecondsProvider = { day2pm }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_list").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("today_list").performScrollToKey("slot_${SAMPLE_DAY}_hero")
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("morning_scores_folded").fetchSemanticsNodes().isNotEmpty()
+            }
+            settingsFile.writeText("{broken before morning fold")
+            composeRule.onNodeWithTag("morning_scores_folded").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isEmpty())
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Opening folded morning scores on broken file must arm FLAG_SECURE", hasSecure)
+            }
+        }
+
+        // 3. Trends -> Last week "more" -> break file -> tap "more" -> covered, no week_review_more_content!
+        cleanupAllFiles(context)
+        val syncDb = SampleDataSupport.syncDatabaseFile(context)
+        dbFile.copyTo(syncDb, overwrite = true)
+        val fullSyncUnix = unixSeconds(2026, 11, 16, 7, 45, TIME_ZONE_CHICAGO)
+        val swiftEpochOffset = 978_307_200L
+        File(context.filesDir, "raavu-sync-state.json").writeText(
+            JSONObject().apply {
+                put("schemaVersion", 1)
+                put("wakeMinute", 450)
+                put("phoneHasData", true)
+                put("zoneOpen", false)
+                put(
+                    "syncLog",
+                    JSONObject().apply {
+                        put("lastGoodSync", (fullSyncUnix - swiftEpochOffset).toDouble())
+                        put("lastFullSync", (fullSyncUnix - swiftEpochOffset).toDouble())
+                        put("stepsReadAt", (fullSyncUnix - swiftEpochOffset).toDouble())
+                        put("yesterdaysStepsReadAt", (fullSyncUnix - swiftEpochOffset).toDouble())
+                    }
+                )
+            }.toString()
+        )
+        RaavuSyncHost.resetAndReconfigure(context)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.dbPathOverride = null
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("tab_trends").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("trends_list").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("trends_week_review_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("trends_list").performScrollToKey("trends_week_review")
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("week_review_more_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("week_review_more_content").fetchSemanticsNodes().isEmpty())
+            settingsFile.writeText("{broken before week more")
+            composeRule.onNodeWithTag("week_review_more_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(composeRule.onAllNodesWithTag("week_review_more_content").fetchSemanticsNodes().isEmpty())
+            scenario.onActivity { act ->
+                val hasSecure = (act.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+                assertTrue("Expanding Last week on broken file must arm FLAG_SECURE", hasSecure)
+            }
+        }
+    }
+
+    @Test
+    fun privacyCoverUpdatesImmediatelyOnTrendsWhenFileBreaksOrRecoversDuringSlowReload() {
+        // Round 4 Point 3 (Codex 3):
+        // Direction A: Cache Trends with healthy Privacy ON -> break file -> open Settings (loads
+        //   damage & disables switch) -> return to Trends during a slow reload -> Trends shows the
+        //   file-problem cover immediately (NOT the old "Turn it off in Ring tab > Settings > Display").
+        // Direction B: Cache Trends with missing settings + privacy marker -> restore healthy
+        //   Privacy-ON file -> switch away and back to Trends during a slow reload -> Trends shows
+        //   "Privacy mode is on." immediately (NOT the old "Your settings file is missing").
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+        val markerFile = File(context.filesDir, "raavu-privacy-on")
+
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+
+        // Direction A: Healthy Privacy ON cached on Trends -> break file -> Settings sees damage -> Trends slow reload
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        assertTrue(
+            RaavuSyncHost.engineClient.updateSettings(
+                context.filesDir.absolutePath,
+                """{"privacyMode":true,"appVersion":"0.7.5","buildNumber":"1","use24HourClock":false,"phoneUseImperial":false,"localeId":"en-US"}"""
+            ) is EngineResult.Success
+        )
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_cover_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithText("Privacy mode is on.", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            // Break file, open Settings so Settings reloads as damaged and disables Privacy switch.
+            settingsFile.writeText("{broken while trends cached healthy privacy")
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("reset_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Hold drainTrendsReloadQueue() at SleepTimesPersistence.awaitPending() so Trends MUST
+            // render from the old cached trendsSnapshot ("Privacy mode is on.") while Settings already
+            // holds the broken-file snapshot! Old page cover MUST NOT win!
+            val gateAStarted = java.util.concurrent.CountDownLatch(1)
+            val releaseGateA = java.util.concurrent.CountDownLatch(1)
+            SleepTimesPersistence.submitCorrection(dayIso = "1999-01-01", resetToRing = false) {
+                gateAStarted.countDown()
+                releaseGateA.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                EngineResult.Success(
+                    local.example.raavu.engine.SleepTimeCorrectionResult(
+                        saved = false,
+                        errorMessage = null,
+                        refreshedChoices = null
+                    )
+                )
+            }
+            assertTrue(gateAStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            try {
+                composeRule.onNodeWithTag("settings_back_button").performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("tab_trends").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("tab_trends").performClick()
+                composeRule.waitForIdle()
+                composeRule.onNodeWithText("couldn't be read", substring = true).assertIsDisplayed()
+                assertTrue(
+                    "Old healthy Privacy cover must NOT win when file is broken",
+                    composeRule.onAllNodesWithText("Privacy mode is on.", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+            } finally {
+                releaseGateA.countDown()
+            }
+        }
+
+        // Direction B: Missing settings + marker cached on Trends -> repair with healthy Privacy ON -> Trends slow reload
+        cleanupAllFiles(context)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markerFile.writeText("")
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("tab_trends").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_trends").performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithText("Your settings file is missing", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            // Repair settings file on disk while keeping Privacy mode ON.
+            settingsFile.writeText("""{"kind":"raavu-android-settings","schema":1,"privacyMode":true,"seenFeatures":["sleep-times","sleep-need","day-order","privacy"]}""")
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(5_000L) {
+                composeRule.onAllNodesWithTag("ring_tab_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Hold drainTrendsReloadQueue() at SleepTimesPersistence.awaitPending() so Trends MUST
+            // render from the old cached missing-file trendsSnapshot! Old cover MUST NOT win!
+            val gateBStarted = java.util.concurrent.CountDownLatch(1)
+            val releaseGateB = java.util.concurrent.CountDownLatch(1)
+            SleepTimesPersistence.submitCorrection(dayIso = "1999-01-01", resetToRing = false) {
+                gateBStarted.countDown()
+                releaseGateB.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                EngineResult.Success(
+                    local.example.raavu.engine.SleepTimeCorrectionResult(
+                        saved = false,
+                        errorMessage = null,
+                        refreshedChoices = null
+                    )
+                )
+            }
+            assertTrue(gateBStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            try {
+                composeRule.onNodeWithTag("tab_trends").performClick()
+                composeRule.waitForIdle()
+                composeRule.onNodeWithText("Privacy mode is on.", substring = true).assertIsDisplayed()
+                assertTrue(
+                    "Old missing-file cover must NOT win after file is repaired with Privacy ON",
+                    composeRule.onAllNodesWithText("Your settings file is missing", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+            } finally {
+                releaseGateB.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun privacyRetryDisablesBarButtonsUntilSaveEnds() {
+        // Round 4 Point 5: After tapping "Try again" in the Privacy error bar, both "Try again"
+        // and "Leave it off" stay disabled until the retry finishes so conflicting taps cannot race.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dbFile = seedTempSampleDb(context, SAMPLE_DAY)
+        val morningUnix = unixSeconds(2026, 11, 16, 8, 30, TIME_ZONE_CHICAGO)
+        writeSyncedStateFile(context, syncUnix = morningUnix - 300L, stepsReadUnix = morningUnix - 300L)
+        markSetupCompleteAndFeaturesSeen(context)
+        TodayTestOverrides.dbPathOverride = dbFile.absolutePath
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { morningUnix }
+        val settingsFile = File(context.filesDir, "raavu-settings.json")
+
+        ActivityScenario.launch(MainActivity::class.java).use {
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("today_hero_card").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("tab_ring").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("ring_settings_button").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("ring_settings_button").performClick()
+            composeRule.waitUntil(10_000L) {
+                composeRule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            val goodSettingsBytes = settingsFile.readText()
+            settingsFile.writeText("""{"kind":"raavu-android-settings","schema":99,"privacyMode":false}""")
+            composeRule.onNodeWithTag("setting_privacy_mode").performScrollTo().performClick()
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("privacy_retry_button").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithTag("privacy_leave_off_button").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Tap "Try again" with a 1.5s slow retry (still failing): both buttons MUST disable while saving
+            // and re-enable once the failed retry finishes!
+            TodayTestOverrides.settingsWriteDelayMs = 1_500L
+            try {
+                composeRule.onNodeWithTag("privacy_retry_button").assertIsEnabled().performClick()
+                composeRule.onNodeWithTag("privacy_retry_button").assertIsNotEnabled()
+                composeRule.onNodeWithTag("privacy_leave_off_button").assertIsNotEnabled()
+            } finally {
+                TodayTestOverrides.settingsWriteDelayMs = 0L
+            }
+            composeRule.waitUntil(10_000L) {
+                try {
+                    composeRule.onNodeWithTag("privacy_retry_button").assertIsEnabled()
+                    composeRule.onNodeWithTag("privacy_leave_off_button").assertIsEnabled()
+                    true
+                } catch (_: AssertionError) {
+                    false
+                }
+            }
+
+            // Now restore writable settings, tap "Try again" with a 1s delay -> disabled during save,
+            // then bar clears cleanly once Privacy mode ON saves!
+            settingsFile.writeText(goodSettingsBytes)
+            TodayTestOverrides.settingsWriteDelayMs = 1_000L
+            try {
+                composeRule.onNodeWithTag("privacy_retry_button").performClick()
+                composeRule.onNodeWithTag("privacy_retry_button").assertIsNotEnabled()
+                composeRule.onNodeWithTag("privacy_leave_off_button").assertIsNotEnabled()
+            } finally {
+                TodayTestOverrides.settingsWriteDelayMs = 0L
+            }
+            composeRule.waitUntil(15_000L) {
+                composeRule.onAllNodesWithTag("settings_save_error_banner").fetchSemanticsNodes().isEmpty()
+            }
         }
     }
 }

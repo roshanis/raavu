@@ -712,7 +712,7 @@ public enum AndroidSettingsBuilder {
             } catch {
                 return .failure(
                     code: "wake_sync_save_failed",
-                    message: "Fresh settings were saved, but your ring settings file couldn't be updated with the default wake-up time just now. Raavu will try again next time it opens."
+                    message: "Fresh settings were saved and your default wake-up time is in use. Raavu couldn't update its copy in the ring settings file just now and will try again at the next sync."
                 )
             }
             return buildSnapshot(
@@ -860,7 +860,7 @@ public enum AndroidSettingsBuilder {
             } catch {
                 return .failure(
                     code: "wake_sync_save_failed",
-                    message: "Your wake-up time was saved, but your ring settings file couldn't be updated just now. Raavu will try again next time it opens."
+                    message: "Your wake-up time was saved and is in use. Raavu couldn't update its copy in the ring settings file just now and will try again at the next sync."
                 )
             }
         }

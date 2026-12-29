@@ -69,6 +69,35 @@ enum class AppTab(val label: String, val symbol: String, val tag: String) {
     }
 }
 
+/**
+ * Selects the PrivacyCover text from the current disk/persistence reason first, then the Settings
+ * snapshot's text when it matches that file problem, and never lets an older page's cached cover
+ * override the current reason (Round 4 Point 3).
+ */
+internal fun resolvePrivacyCover(
+    reason: PrivacyCoverReason,
+    settingsSnapshot: SettingsSnapshot?
+): PrivacyCoverInfo = when (reason) {
+    PrivacyCoverReason.SAVE_FAILED -> PrivacyCoverInfo(
+        title = "Readings hidden",
+        detail = "Privacy mode couldn't be saved, so Raavu is keeping your readings hidden. Use Try again or Leave it off above.",
+        symbol = "eye.slash"
+    )
+    PrivacyCoverReason.FILE_UNREADABLE ->
+        settingsSnapshot?.takeIf {
+            it.settingsProblemCode != null &&
+                !it.privacyCover.detail.startsWith("Privacy mode is on")
+        }?.privacyCover ?: PrivacyCoverInfo(
+            title = "Readings hidden",
+            detail = "Your settings file couldn't be read, so Raavu is keeping your readings hidden to be safe. Open Ring tab > Settings to start with fresh settings.",
+            symbol = "eye.slash"
+        )
+    PrivacyCoverReason.SAVING,
+    PrivacyCoverReason.ENABLED -> PrivacyCoverInfo()
+    PrivacyCoverReason.NONE ->
+        settingsSnapshot?.privacyCover ?: PrivacyCoverInfo()
+}
+
 @Composable
 fun RaavuApp(
     selectedTab: AppTab,
@@ -94,6 +123,7 @@ fun RaavuApp(
     isRefreshingTrends: Boolean = false,
     onRefreshTrends: () -> Unit = {},
     onMarkWeekSeen: (String) -> Unit = {},
+    onCanRevealTrendsMore: () -> Boolean = { true },
     syncStatus: SyncStatus?,
     syncInitError: EngineError?,
     ringBattery: local.example.raavu.engine.RingBatteryInfo? = null,
@@ -112,6 +142,7 @@ fun RaavuApp(
     settingsSaveError: String? = null,
     settingsSaveErrorOffersReset: Boolean = false,
     settingsSaveErrorPrivacyFailed: Boolean = false,
+    privacyRetryInFlight: Boolean = false,
     onDismissSettingsError: () -> Unit = {},
     onRetryPrivacyModeOn: () -> Unit = {},
     onLeavePrivacyModeOff: () -> Unit = {},
@@ -165,44 +196,12 @@ fun RaavuApp(
 ) {
     val showingSetup = settingsSnapshot?.setup?.isShown == true
     val effectivePrivacy = privacyModeActive || settingsSnapshot?.privacyMode == true
-    // Decide the cover text from what the disk + persistence check actually found (never by
-    // guessing from a null or stale SettingsSnapshot). Only FILE_UNREADABLE gets the "couldn't
-    // be read" wording; ENABLED and SAVING always show the normal "Privacy mode is on" text.
     val effectivePrivacyReason = if (settingsSaveErrorPrivacyFailed) {
         PrivacyCoverReason.SAVE_FAILED
     } else {
         privacyCoverReason
     }
-    val saveFailedCover = PrivacyCoverInfo(
-        title = "Readings hidden",
-        detail = "Privacy mode couldn't be saved, so Raavu is keeping your readings hidden. Use Try again or Leave it off above.",
-        symbol = "eye.slash"
-    )
-    val fileUnreadableFallbackCover = PrivacyCoverInfo(
-        title = "Readings hidden",
-        detail = "Your settings file couldn't be read, so Raavu is keeping your readings hidden to be safe. Open Ring tab > Settings to start with fresh settings.",
-        symbol = "eye.slash"
-    )
-    fun resolvePrivacyCover(pageCover: PrivacyCoverInfo?): PrivacyCoverInfo = when (effectivePrivacyReason) {
-        PrivacyCoverReason.SAVE_FAILED -> saveFailedCover
-        PrivacyCoverReason.FILE_UNREADABLE ->
-            if (settingsSnapshot?.settingsProblemCode != null) {
-                pageCover ?: settingsSnapshot.privacyCover
-            } else {
-                fileUnreadableFallbackCover
-            }
-        PrivacyCoverReason.SAVING -> PrivacyCoverInfo()
-        PrivacyCoverReason.ENABLED ->
-            pageCover
-                ?: settingsSnapshot?.takeIf { it.privacyMode }?.privacyCover
-                ?: PrivacyCoverInfo()
-        PrivacyCoverReason.NONE ->
-            pageCover
-                ?: settingsSnapshot?.privacyCover
-                ?: PrivacyCoverInfo()
-    }
-    val todayPrivacyCover = resolvePrivacyCover(todaySnapshot?.privacyCover)
-    val trendsPrivacyCover = resolvePrivacyCover(trendsSnapshot?.privacyCover)
+    val resolvedPrivacyCover = resolvePrivacyCover(effectivePrivacyReason, settingsSnapshot)
     val showingNightPage = !showingSetup &&
         !showSettingsScreen &&
         !effectivePrivacy &&
@@ -241,6 +240,7 @@ fun RaavuApp(
                 SettingsSaveErrorBar(
                     message = settingsSaveError!!,
                     privacyActivationFailed = settingsSaveErrorPrivacyFailed,
+                    privacyRetryInFlight = privacyRetryInFlight,
                     onRetryPrivacy = onRetryPrivacyModeOn,
                     onLeavePrivacyOff = onLeavePrivacyModeOff,
                     onDismiss = onDismissSettingsError
@@ -420,7 +420,7 @@ fun RaavuApp(
                                         onToggleCardFold = onToggleCardFold,
                                         onNavigateToRing = { onSelectTab(AppTab.RING) },
                                         privacyModeActive = effectivePrivacy,
-                                        privacyCover = todayPrivacyCover,
+                                        privacyCover = resolvedPrivacyCover,
                                         onOpenPrivacySettings = openPrivacySettingsAction,
                                         onOpenSleepTimes = onOpenSleepTimes,
                                         onOpenExampleMorning = onOpenExampleMorningSheet
@@ -437,8 +437,9 @@ fun RaavuApp(
                                         isRefreshing = isRefreshingTrends,
                                         onRefresh = onRefreshTrends,
                                         onMarkWeekSeen = onMarkWeekSeen,
+                                        onCanRevealMore = onCanRevealTrendsMore,
                                         privacyModeActive = effectivePrivacy,
-                                        privacyCover = trendsPrivacyCover,
+                                        privacyCover = resolvedPrivacyCover,
                                         onOpenPrivacySettings = openPrivacySettingsAction
                                     )
                                 }
@@ -513,6 +514,7 @@ fun RaavuApp(
 private fun SettingsSaveErrorBar(
     message: String,
     privacyActivationFailed: Boolean,
+    privacyRetryInFlight: Boolean,
     onRetryPrivacy: () -> Unit,
     onLeavePrivacyOff: () -> Unit,
     onDismiss: () -> Unit
@@ -585,6 +587,7 @@ private fun SettingsSaveErrorBar(
                 if (privacyActivationFailed) {
                     TextButton(
                         onClick = onRetryPrivacy,
+                        enabled = !privacyRetryInFlight,
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("privacy_retry_button")
@@ -592,11 +595,12 @@ private fun SettingsSaveErrorBar(
                         Text(
                             text = "Try again",
                             style = RaavuType.body.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.readinessInk
+                            color = if (privacyRetryInFlight) colors.inkSecondary.copy(alpha = 0.45f) else colors.readinessInk
                         )
                     }
                     TextButton(
                         onClick = onLeavePrivacyOff,
+                        enabled = !privacyRetryInFlight,
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("privacy_leave_off_button")
@@ -604,7 +608,7 @@ private fun SettingsSaveErrorBar(
                         Text(
                             text = "Leave it off",
                             style = RaavuType.body,
-                            color = colors.inkSecondary
+                            color = if (privacyRetryInFlight) colors.inkSecondary.copy(alpha = 0.45f) else colors.inkSecondary
                         )
                     }
                 } else {

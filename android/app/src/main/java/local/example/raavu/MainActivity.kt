@@ -171,6 +171,7 @@ class MainActivity : ComponentActivity() {
     private var settingsSaveErrorState by mutableStateOf<String?>(null)
     private var settingsSaveErrorOffersReset by mutableStateOf(false)
     private var settingsSaveErrorPrivacyFailed by mutableStateOf(false)
+    private var privacyRetryInFlight by mutableStateOf(false)
     private var displayedSettingsFailureSeq: Long? = null
     private var privacyModeActive by mutableStateOf(false)
     private var privacyCoverReasonState by mutableStateOf(PrivacyCoverReason.NONE)
@@ -472,9 +473,21 @@ class MainActivity : ComponentActivity() {
                 isRefreshingToday = isRefreshingToday,
                 isLoadingDifferentDay = isLoadingDifferentDay,
                 nightNumbersDay = nightNumbersDay,
-                onSetNightNumbersDay = { nightNumbersDay = it },
+                onSetNightNumbersDay = { day ->
+                    if (day != null && refreshPrivacyProtectionFromDiskAndMemory()) {
+                        nightNumbersDay = null
+                    } else {
+                        nightNumbersDay = day
+                    }
+                },
                 morningOpen = morningOpen,
-                onSetMorningOpen = { morningOpen = it },
+                onSetMorningOpen = { open ->
+                    if (open && refreshPrivacyProtectionFromDiskAndMemory()) {
+                        morningOpen = false
+                    } else {
+                        morningOpen = open
+                    }
+                },
                 onRefreshToday = { onPullToRefreshToday() },
                 onSelectDay = { dayIso -> selectDay(dayIso) },
                 onMoveDay = { delta -> moveDay(delta) },
@@ -493,6 +506,7 @@ class MainActivity : ComponentActivity() {
                 isRefreshingTrends = isRefreshingTrends,
                 onRefreshTrends = { onPullToRefreshTrends() },
                 onMarkWeekSeen = { weekEnd -> markWeekSeen(weekEnd) },
+                onCanRevealTrendsMore = { !refreshPrivacyProtectionFromDiskAndMemory() },
                 syncStatus = syncStatusState,
                 syncInitError = syncInitErrorState,
                 ringBattery = TodayStateLogic.resolveRingBattery(
@@ -519,6 +533,7 @@ class MainActivity : ComponentActivity() {
                 settingsSaveError = settingsSaveErrorState,
                 settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
                 settingsSaveErrorPrivacyFailed = settingsSaveErrorPrivacyFailed,
+                privacyRetryInFlight = privacyRetryInFlight,
                 onDismissSettingsError = { dismissSettingsSaveError() },
                 onRetryPrivacyModeOn = { retryPrivacyModeOn() },
                 onLeavePrivacyModeOff = { leavePrivacyModeOff() },
@@ -1659,6 +1674,16 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val rawSnap = result.data
                 if (!coordinator.shouldApply(requestId, rawSnap)) return false
+                // Round 4 Point 1: Re-check disk + persistence protection before applying Today
+                // (and when the engine itself returned privacy_mode) so an open sleep editor closes
+                // and FLAG_SECURE arms immediately.
+                val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
+                if (!coveredNow && rawSnap.emptyState == "privacy_mode") {
+                    privacyCoverReasonState = PrivacyCoverReason.ENABLED
+                    privacyModeActive = true
+                    applyPrivacyWindowProtection(true)
+                    dismissSensitiveSheetsForPrivacy()
+                }
                 // Leftover #7: Always capture the freshest "Synced" timestamp even when Today is
                 // retained on a read error so Ring's header updates past midnight.
                 rawSnap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
@@ -1947,6 +1972,15 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val snap = result.data
                 if (!trendsCoordinator.shouldApply(requestId, snap)) return
+                // Round 4 Point 1: Re-check disk + persistence protection before applying Trends
+                // (and when the engine itself returned privacy_mode).
+                val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
+                if (!coveredNow && snap.emptyState == "privacy_mode") {
+                    privacyCoverReasonState = PrivacyCoverReason.ENABLED
+                    privacyModeActive = true
+                    applyPrivacyWindowProtection(true)
+                    dismissSensitiveSheetsForPrivacy()
+                }
                 // Leftover #7: Always capture the freshest "Synced" timestamp even when Trends is
                 // retained on busy or cannot_open_data so Ring's header updates past midnight.
                 snap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
@@ -2162,6 +2196,7 @@ class MainActivity : ComponentActivity() {
         settingsSaveErrorState = state.displayMessage
         settingsSaveErrorOffersReset = state.offersReset
         settingsSaveErrorPrivacyFailed = state.privacyActivationFailed
+        privacyRetryInFlight = SettingsPersistence.isPrivacyActivationPending()
         displayedSettingsFailureSeq = if (state.latestFailureSeq > 0L) state.latestFailureSeq else null
     }
 
@@ -2171,6 +2206,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun retryPrivacyModeOn() {
+        if (privacyRetryInFlight || SettingsPersistence.isPrivacyActivationPending()) return
+        privacyRetryInFlight = true
         privacyCoverReasonState = PrivacyCoverReason.SAVING
         privacyModeActive = true
         applyPrivacyWindowProtection(true)
@@ -2184,6 +2221,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun leavePrivacyModeOff() {
+        if (privacyRetryInFlight || SettingsPersistence.isPrivacyActivationPending()) return
         SettingsPersistence.clearPrivacyActivationFailure()
         EarlyPrivacyModeReader.clearPrivacyMarkerIfSettingsAllowUncovered(filesDir)
         syncFailureStateFromPersistence()
@@ -2434,7 +2472,12 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     val isLatest = synchronized(reloadLock) { seq == sleepTimesRequestSeq }
-                    if (isLatest && showSleepTimesSheet && !privacyModeActive) {
+                    if (isLatest && showSleepTimesSheet) {
+                        // Round 4 Point 1: Re-check disk + persistence before accepting a late
+                        // sleep times result; if covered, drop it, close sheet, and secure window.
+                        if (refreshPrivacyProtectionFromDiskAndMemory()) {
+                            return@runOnUiThread
+                        }
                         sleepTimesLoading = false
                         when (res) {
                             is EngineResult.Success -> {
@@ -2453,7 +2496,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun saveSleepTimes(startIso: String, endIso: String) {
-        if (sleepTimesSaving || privacyModeActive) return
+        if (sleepTimesSaving || refreshPrivacyProtectionFromDiskAndMemory()) return
         val dayIso = sleepTimesDayIso ?: return
         val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
         val storageDir = filesDir.absolutePath
@@ -2483,7 +2526,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun useRingsSleepTimes() {
-        if (sleepTimesSaving || privacyModeActive) return
+        if (sleepTimesSaving || refreshPrivacyProtectionFromDiskAndMemory()) return
         val dayIso = sleepTimesDayIso ?: return
         val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
         val storageDir = filesDir.absolutePath
@@ -2511,10 +2554,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applySleepTimesPersistenceOutcome(outcome: SleepTimesPersistence.Outcome) {
+        val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
         val matchesPending = pendingSleepTimesSaveSeq == outcome.seq
         if (matchesPending) {
             pendingSleepTimesSaveSeq = -1L
             sleepTimesSaving = false
+        }
+        if (coveredNow) {
+            closeSleepTimesSheet()
+            if (outcome.result is EngineResult.Success && outcome.result.data.saved) {
+                enqueueTodayReload()
+                if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                    enqueueTrendsReload()
+                }
+            }
+            return
         }
         when (val res = outcome.result) {
             is EngineResult.Success -> {

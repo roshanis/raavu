@@ -3,6 +3,7 @@ package local.example.raavu
 import local.example.raavu.engine.EarlyPrivacyModeReader
 import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.EngineResult
+import local.example.raavu.engine.PrivacyCoverInfo
 import local.example.raavu.engine.PrivacyCoverReason
 import local.example.raavu.engine.SettingsJsonParser
 import local.example.raavu.engine.SettingsSnapshot
@@ -11,6 +12,7 @@ import local.example.raavu.engine.SleepTimeCorrectionResult
 import local.example.raavu.engine.SleepTimeOption
 import local.example.raavu.ui.SettingsPersistence
 import local.example.raavu.ui.SleepTimesPersistence
+import local.example.raavu.ui.resolvePrivacyCover
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -747,6 +749,116 @@ class SettingsAndPrivacyUnitTest {
         assertTrue(info.earlierLost)
         assertEquals("Nothing", info.footerFor(0, 0))
         assertNotNull(info.currentStartIso)
+    }
+
+    @Test
+    fun resolvePrivacyCoverUsesCurrentReasonAndSettingsAheadOfOlderPageInBothDirections() {
+        // Round 4 Point 3 (Codex 3):
+        val baseSnapJson = """
+            {
+              "ok": true,
+              "data": {
+                "settingsTitle": "Settings", "settingsProblemCode": "damaged",
+                "settingsProblemMessage": "Damaged", "canSaveSettings": false,
+                "privacyMode": true, "compactDashboard": false, "foldCards": true,
+                "sameOrderAllDay": false, "hideStress": false, "hideCalories": false,
+                "effectiveUnits": "metric", "effectiveLook": "ambient", "wakeMinute": 450,
+                "ownSleepNeedMinutes": null, "tourSeen": true,
+                "mornings": {
+                  "title": "Mornings", "wakeTitle": "Wake-up time", "wakeMinute": 450,
+                  "wakeValueLabel": "07:30", "wakeNote": "note", "wakeChoices": [],
+                  "sleepNeedTitle": "Sleep need", "sleepNeedMinutes": null,
+                  "sleepNeedValueLabel": "Default", "sleepNeedFooter": "footer", "sleepNeedChoices": []
+                },
+                "display": {
+                  "title": "Display", "unitsTitle": "Units", "effectiveUnits": "metric", "unitsChoices": [],
+                  "lookTitle": "Look", "effectiveLook": "ambient", "lookNote": "note", "lookChoices": [],
+                  "compactTitle": "Compact", "compactDashboard": false,
+                  "foldCardsTitle": "Fold", "foldCards": true,
+                  "sameOrderTitle": "Same order", "sameOrderNote": "note", "sameOrderAllDay": false,
+                  "hideStressTitle": "Hide stress", "hideStress": false,
+                  "hideCaloriesTitle": "Hide cal", "hideCalories": false,
+                  "privacyModeTitle": "Privacy", "privacyModeNote": "note", "privacyMode": true,
+                  "footer": "footer"
+                },
+                "about": { "title": "About", "versionLabel": "Version", "versionText": "0.7.5", "whatRaavuCanDoLabel": "What Raavu can do", "paragraphs": [] },
+                "setup": {
+                  "isShown": false, "step": null, "phase": "ready", "title": "", "promise": "",
+                  "notMedical": "", "question": "", "supported": "", "yesLabel": "", "noLabel": "",
+                  "backLabel": "", "laterLabel": "", "chooseAnotherLabel": "", "chooseAnotherTitle": "",
+                  "chooseAnotherNote": "", "keepSavedLabel": "", "pairedFirstNote": "", "steps": [],
+                  "beforeTheSearch": "", "changesTitle": "", "changes": [], "exactChangesLabel": "",
+                  "exactChangesLines": [], "onlyYours": "", "keepClose": "", "searchButtonLabel": null,
+                  "allowBluetoothTitle": "", "allowBluetoothHow": "", "openSettingsLabel": "",
+                  "bluetoothRefused": false, "ringSavedLabel": "", "firstSyncRunning": false,
+                  "firstSyncDone": false, "firstSyncOffersSync": false, "firstSyncReadInWhole": false,
+                  "firstSyncUnfinishedLine": "", "firstSyncDetailsLabel": "", "firstSyncResultLines": [],
+                  "firstSyncRunningNote": "", "firstSyncProblemText": null, "firstSyncNeedsSettingsButton": false,
+                  "nextLines": [], "goOnLabel": "", "syncAgainLabel": "", "doneLabel": "",
+                  "openWithoutRingLabel": "", "haveRingLabel": ""
+                },
+                "exampleMorning": {
+                  "title": "Example", "label": "Made up", "openLabel": "See", "readiness": 84,
+                  "readinessBand": "Good", "sleep": 88, "sleepBand": "Good", "activity": 32,
+                  "activityBand": "In progress", "comparedWithYou": "", "note": "", "nightTitle": "Last night",
+                  "night": [], "usual": ""
+                },
+                "tour": {
+                  "title": "Tour", "staysIn": "", "nextLabel": "Next", "skipLabel": "Skip",
+                  "newsTitle": "New", "seeAllLabel": "See all", "currentPage": 0, "positionLabel": "1 of 4",
+                  "pages": [], "unseenFeatures": []
+                },
+                "privacyCover": {
+                  "title": "Readings hidden",
+                  "detail": "Your settings file is missing while Privacy mode was on, so Raavu is keeping your readings hidden to be safe.",
+                  "symbol": "eye.slash"
+                }
+              }
+            }
+        """.trimIndent()
+        val damagedSnap = (SettingsJsonParser.parseSettingsSnapshot(baseSnapJson) as EngineResult.Success).data
+        val healthySnap = damagedSnap.copy(
+            settingsProblemCode = null,
+            canSaveSettings = true,
+            privacyCover = PrivacyCoverInfo()
+        )
+        val partialSnap = damagedSnap.copy(
+            canSaveSettings = true,
+            privacyCover = PrivacyCoverInfo(
+                title = "Readings hidden",
+                detail = "Privacy mode is on, and part of your settings file couldn't be read.",
+                symbol = "eye.slash"
+            )
+        )
+
+        // Direction A: FILE_UNREADABLE uses settings' file-problem text when present, and falls back
+        // to "couldn't be read" when settings still says "Privacy mode is on" or has no problem.
+        assertEquals(
+            damagedSnap.privacyCover.detail,
+            resolvePrivacyCover(PrivacyCoverReason.FILE_UNREADABLE, damagedSnap).detail
+        )
+        assertTrue(
+            resolvePrivacyCover(PrivacyCoverReason.FILE_UNREADABLE, healthySnap).detail.contains("couldn't be read")
+        )
+        assertTrue(
+            resolvePrivacyCover(PrivacyCoverReason.FILE_UNREADABLE, partialSnap).detail.contains("couldn't be read")
+        )
+
+        // Direction B: ENABLED and SAVING ALWAYS return the usual "Privacy mode is on." text even
+        // when settingsSnapshot still holds a stale file-missing cover!
+        assertEquals(
+            PrivacyCoverInfo().detail,
+            resolvePrivacyCover(PrivacyCoverReason.ENABLED, damagedSnap).detail
+        )
+        assertEquals(
+            PrivacyCoverInfo().detail,
+            resolvePrivacyCover(PrivacyCoverReason.SAVING, damagedSnap).detail
+        )
+
+        // SAVE_FAILED always explains saving failed.
+        assertTrue(
+            resolvePrivacyCover(PrivacyCoverReason.SAVE_FAILED, healthySnap).detail.contains("couldn't be saved")
+        )
     }
 
     @Test

@@ -899,7 +899,9 @@ public final class AndroidSyncController: @unchecked Sendable {
     }
 
     private static let wakeSyncStartupProblemText =
-        "Raavu couldn't update its ring settings file with your wake-up time just now. Your chosen wake-up time is still being used, and Raavu will try again next time it opens."
+        "Your chosen wake-up time is in use, but Raavu couldn't update its copy in the ring settings file just now and will try again at the next sync."
+    private static let syncStateWriteProblemText =
+        "Raavu couldn't update its ring settings file on this phone just now and will try again at the next sync."
 
     public func setWakeMinuteFromSettings(_ wakeMinute: Int) throws {
         let clamped = AutoSyncPolicy.forWake(wakeMinute).wakeMinute
@@ -1455,6 +1457,10 @@ public final class AndroidSyncController: @unchecked Sendable {
             }
 
             guard let result else {
+                if let liveWake = settingsWakeMinuteLocked(), stateStore.state.wakeMinute != liveWake {
+                    syncProblem = .interrupted
+                    customProblemText = Self.wakeSyncStartupProblemText
+                }
                 return buildSnapshotLocked()
             }
 
@@ -1477,93 +1483,105 @@ public final class AndroidSyncController: @unchecked Sendable {
             )
 
             let liveSettingsWake = settingsWakeMinuteLocked()
-            _ = try? stateStore.update { s in
-                if let liveSettingsWake {
-                    s.wakeMinute = liveSettingsWake
-                }
-                s.syncLog = s.syncLog.recording(
-                    outcome,
-                    full: full,
-                    startedAt: startedAt,
-                    heldBySystem: held,
-                    stepsRead: result.todaysStepsRead,
-                    yesterdaysStepsRead: result.yesterdaysStepsRead,
-                    stepsOnly: stepsOnly,
-                    openedEarly: openedEarly,
-                    night: nightReply,
-                    nightEndBefore: nightBefore.end
-                )
-                if outcome != .failed && !stepsOnly {
-                    let rows = result.rows.values.reduce(0, +)
-                    let batteryPercent = result.battery?.percent ?? s.lastSync?.battery
-                    let batteryAt: Double? = result.battery != nil
-                        ? startedAt.timeIntervalSince1970
-                        : (s.lastSync?.batteryAtUnixSeconds ?? s.lastSync?.atUnixSeconds)
-                    s.lastSync = StoredLastSync(
-                        atUnixSeconds: startedAt.timeIntervalSince1970,
-                        battery: batteryPercent,
-                        batteryAtUnixSeconds: batteryPercent == nil ? nil : batteryAt,
-                        rows: rows
+            var stateSaveFailed = false
+            do {
+                _ = try stateStore.update { s in
+                    if let liveSettingsWake {
+                        s.wakeMinute = liveSettingsWake
+                    }
+                    s.syncLog = s.syncLog.recording(
+                        outcome,
+                        full: full,
+                        startedAt: startedAt,
+                        heldBySystem: held,
+                        stepsRead: result.todaysStepsRead,
+                        yesterdaysStepsRead: result.yesterdaysStepsRead,
+                        stepsOnly: stepsOnly,
+                        openedEarly: openedEarly,
+                        night: nightReply,
+                        nightEndBefore: nightBefore.end
                     )
-                }
-                if !result.settings.isEmpty {
-                    let prefsChangedDuringSync = (s.loggingPrefs != requestedLoggingPrefs)
-                    let summaryForResult: () -> String = {
-                        if let writeProfile {
-                            return Self.loggingWords(
-                                for: writeProfile,
-                                reported: result.settings,
-                                drift: result.settingsDrift
-                            )
-                        }
-                        return Self.loggingWords(result.settings)
+                    if outcome != .failed && !stepsOnly {
+                        let rows = result.rows.values.reduce(0, +)
+                        let batteryPercent = result.battery?.percent ?? s.lastSync?.battery
+                        let batteryAt: Double? = result.battery != nil
+                            ? startedAt.timeIntervalSince1970
+                            : (s.lastSync?.batteryAtUnixSeconds ?? s.lastSync?.atUnixSeconds)
+                        s.lastSync = StoredLastSync(
+                            atUnixSeconds: startedAt.timeIntervalSince1970,
+                            battery: batteryPercent,
+                            batteryAtUnixSeconds: batteryPercent == nil ? nil : batteryAt,
+                            rows: rows
+                        )
                     }
-                    if prefsChangedDuringSync {
-                        // Round 3 Blocker 1: This sync started with `requestedLoggingPrefs`, not
-                        // the newer `s.loggingPrefs`, so it cannot confirm `s.loggingPrefs` (e.g.
-                        // when a lost write read-back falls back to the pre-write value in
-                        // SyncEngine and happens to equal a setting toggled back mid-sync). Keep
-                        // `loggingIsOn = false` so Apply stays offered and the next whole sync
-                        // sends `s.loggingPrefs`.
-                        // Round 4: When this sync was given a `writeProfile`, always build the
-                        // summary per setting of `writeProfile` (confirmed values + "<Setting> not
-                        // confirmed" for drift/missing) instead of keeping an outdated summary.
-                        if writeProfile != nil {
-                            s.loggingSummary = summaryForResult()
-                        } else {
-                            // Leftover #12: On a read-only sync with a simultaneous phone edit,
-                            // still update `s.loggingSummary` when the ring's reply contradicts
-                            // `requestedLoggingPrefs` or confirms all settings, while keeping a
-                            // prior confirmed line only if the read was cut short with no contrary
-                            // evidence.
-                            let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
-                            var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
-                            known.take(result.settings, for: requestedProfile)
-                            if known.confirmed != true || requestedProfile.unconfirmed(by: result.settings).isEmpty {
-                                s.loggingSummary = Self.loggingWords(result.settings)
+                    if !result.settings.isEmpty {
+                        let prefsChangedDuringSync = (s.loggingPrefs != requestedLoggingPrefs)
+                        let summaryForResult: () -> String = {
+                            if let writeProfile {
+                                return Self.loggingWords(
+                                    for: writeProfile,
+                                    reported: result.settings,
+                                    drift: result.settingsDrift
+                                )
                             }
+                            return Self.loggingWords(result.settings)
                         }
-                        s.loggingIsOn = false
-                        s.loggingUnread = false
-                    } else {
-                        let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
-                        var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
-                        known.take(result.settings, for: desired)
-                        let isOn = known.confirmed == true
-                        if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
-                            s.loggingSummary = summaryForResult()
+                        if prefsChangedDuringSync {
+                            // Round 3 Blocker 1: This sync started with `requestedLoggingPrefs`, not
+                            // the newer `s.loggingPrefs`, so it cannot confirm `s.loggingPrefs` (e.g.
+                            // when a lost write read-back falls back to the pre-write value in
+                            // SyncEngine and happens to equal a setting toggled back mid-sync). Keep
+                            // `loggingIsOn = false` so Apply stays offered and the next whole sync
+                            // sends `s.loggingPrefs`.
+                            // Round 4: When this sync was given a `writeProfile`, always build the
+                            // summary per setting of `writeProfile` (confirmed values + "<Setting> not
+                            // confirmed" for drift/missing) instead of keeping an outdated summary.
+                            if writeProfile != nil {
+                                s.loggingSummary = summaryForResult()
+                            } else {
+                                // Leftover #12: On a read-only sync with a simultaneous phone edit,
+                                // still update `s.loggingSummary` when the ring's reply contradicts
+                                // `requestedLoggingPrefs` or confirms all settings, while keeping a
+                                // prior confirmed line only if the read was cut short with no contrary
+                                // evidence.
+                                let requestedProfile = AndroidRingStore.loggingProfile(for: requestedLoggingPrefs)
+                                var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
+                                known.take(result.settings, for: requestedProfile)
+                                if known.confirmed != true || requestedProfile.unconfirmed(by: result.settings).isEmpty {
+                                    s.loggingSummary = Self.loggingWords(result.settings)
+                                }
+                            }
+                            s.loggingIsOn = false
+                            s.loggingUnread = false
+                        } else {
+                            let desired = AndroidRingStore.loggingProfile(for: s.loggingPrefs)
+                            var known = SettingsKnown(confirmed: s.loggingIsOn, unread: s.loggingUnread)
+                            known.take(result.settings, for: desired)
+                            let isOn = known.confirmed == true
+                            if !isOn || desired.unconfirmed(by: result.settings).isEmpty {
+                                s.loggingSummary = summaryForResult()
+                            }
+                            s.loggingIsOn = isOn
+                            s.loggingUnread = known.unread
                         }
-                        s.loggingIsOn = isOn
-                        s.loggingUnread = known.unread
+                    }
+                    if hasDataNow {
+                        s.phoneHasData = true
                     }
                 }
-                if hasDataNow {
-                    s.phoneHasData = true
-                }
+            } catch {
+                stateSaveFailed = true
             }
 
-            syncProblem = problem
-            customProblemText = customText
+            if stateSaveFailed, problem == nil {
+                syncProblem = .interrupted
+                customProblemText = (liveSettingsWake != nil && stateStore.state.wakeMinute != liveSettingsWake)
+                    ? Self.wakeSyncStartupProblemText
+                    : Self.syncStateWriteProblemText
+            } else {
+                syncProblem = problem
+                customProblemText = customText
+            }
 
             if loggingAsked {
                 // Judge & word the Apply confirmation against the preferences THIS sync started

@@ -1400,12 +1400,16 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         XCTAssertFalse(resetFailSync.ok, "Reset must NOT silently hide a failed sync wake-up update via try?")
         XCTAssertEqual(resetFailSync.error?.code, "wake_sync_save_failed")
         XCTAssertTrue(
-            resetFailSync.error?.message.contains("Raavu will try again next time it opens.") == true,
+            resetFailSync.error?.message.contains("will try again at the next sync.") == true,
             "Unexpected wake-sync failure wording: \(resetFailSync.error?.message ?? "nil")"
         )
+        XCTAssertTrue(
+            resetFailSync.error?.message.contains("is in use.") == true,
+            "Expected message to state default wake-up time is in use: \(resetFailSync.error?.message ?? "nil")"
+        )
         XCTAssertFalse(
-            resetFailSync.error?.message.contains("line them up again") == true,
-            "Wording must not claim a guaranteed fix on next open"
+            resetFailSync.error?.message.contains("next time it opens") == true,
+            "Wording must state the actual trigger (at the next sync)"
         )
         XCTAssertEqual(
             AndroidSettingsStore.read(storageDir: dirB.path).effectiveSettings.wakeMinute,
@@ -1458,9 +1462,10 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         XCTAssertEqual(ctrlD.todaySyncContext().wakeMinute, 540, "todaySyncContext must report authoritative 09:00 wake-up time")
         let statusD = ctrlD.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
         XCTAssertTrue(
-            statusD.syncProblemText?.contains("Raavu will try again next time it opens.") == true,
+            statusD.syncProblemText?.contains("will try again at the next sync.") == true,
             "Continuing sync-state write failure must surface instead of being hidden by try?: \(statusD.syncProblemText ?? "nil")"
         )
+        XCTAssertTrue(statusD.syncProblemText?.contains("is in use") == true)
         // Unlocking directory and retrying setWakeMinuteFromSettings(540) persists 540 and clears startup problem!
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dirD.path)
         try ctrlD.setWakeMinuteFromSettings(540)
@@ -1494,7 +1499,8 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         )
         XCTAssertFalse(liveFail.ok)
         XCTAssertEqual(liveFail.error?.code, "wake_sync_save_failed")
-        XCTAssertTrue(liveFail.error?.message.contains("Raavu will try again next time it opens.") == true)
+        XCTAssertTrue(liveFail.error?.message.contains("will try again at the next sync.") == true)
+        XCTAssertTrue(liveFail.error?.message.contains("saved and is in use.") == true)
         XCTAssertEqual(ctrlE.effectiveWakeMinute, 600, "Live sync controller must use newly saved 10:00 wake-up time immediately")
         XCTAssertEqual(ctrlE.todaySyncContext().wakeMinute, 600)
 
@@ -1553,20 +1559,35 @@ final class SetupAndSettingsBridgeTests: XCTestCase {
         XCTAssertEqual(ctrlF.stateStore.state.wakeMinute, 540, "Sync's own copy still holds stale 09:00")
         XCTAssertEqual(ctrlF.effectiveWakeMinute, 390, "Live read from raavu-settings.json returns new 06:30")
 
-        // Remove the blocking directory (WITHOUT re-initializing ctrlF — same controller in memory
-        // whose stateStore.state.wakeMinute is STILL 540!) and run a real sync at 08:00:
+        // Round 4 Point 4 (Codex 4): First run a sync while raavu-sync-state.json is STILL blocked!
+        // `finishSync` must NOT swallow the failed write with `try?`: the problem message stays in
+        // view until a later sync writes cleanly!
+        _ = ctrlF.startSync(timeZone: tz)
+        await ctrlF.waitForIdle()
+        let statusWhileStillBlocked = ctrlF.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US"))
+        XCTAssertTrue(
+            statusWhileStillBlocked.syncProblemText?.contains("will try again at the next sync.") == true,
+            "Sync finishing with a still-blocked sync-state file must keep the write error visible: \(statusWhileStillBlocked.syncProblemText ?? "nil")"
+        )
+        XCTAssertEqual(ctrlF.stateStore.state.wakeMinute, 540, "Blocked sync-state copy still holds old 09:00")
+
+        // Now remove the blocking directory (WITHOUT re-initializing ctrlF — same controller in
+        // memory!) and run a second sync at 08:00: write works again, message clears, lastFullSync
+        // advances to 08:00 (proving `.full` scope from live 06:30), and the copy updates to 390!
         try FileManager.default.removeItem(at: syncURLF)
         _ = ctrlF.startSync(timeZone: tz)
         await ctrlF.waitForIdle()
-        // Under stale 09:00, AutoSyncPolicy.scope at 08:00 would be .todayAndYesterday (lastFullSync
-        // stays yesterday 20:00). Reading 06:30 live from raavu-settings.json selects .full, advancing
-        // lastFullSync to today 08:00 and healing stateStore.state.wakeMinute to 390!
+        XCTAssertNil(
+            ctrlF.statusSnapshot(timeZone: tz, use24HourClock: false, locale: Locale(identifier: "en-US")).syncProblemText,
+            "Write succeeded on second sync so the wake-sync error message must clear"
+        )
         XCTAssertEqual(
             ctrlF.stateStore.state.syncLog.lastFullSync,
             morning8am,
             "Sync must use live 06:30 wakeMinute from raavu-settings.json and run a full morning pull at 08:00"
         )
         XCTAssertEqual(ctrlF.stateStore.state.wakeMinute, 390)
+        XCTAssertEqual(try AndroidStateStore(storageDir: dirF.path).state.wakeMinute, 390)
         #endif
     }
 }
