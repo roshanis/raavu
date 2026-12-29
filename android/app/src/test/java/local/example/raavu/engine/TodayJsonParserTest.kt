@@ -36,6 +36,7 @@ class TodayJsonParserTest {
                 "emptyActionLabel": null,
                 "sqliteVersion": "3.55.0",
                 "calibrating": false,
+                "readinessNights": 14,
                 "use24HourClock": true,
                 "momentSleepNeedMinutes": 480,
                 "todayIso": "2026-11-16",
@@ -211,6 +212,8 @@ class TodayJsonParserTest {
         assertEquals("Good morning", snap.headerTitle)
         assertEquals("morning", snap.moment)
         assertEquals(2, snap.availableDays.size)
+        assertEquals(14, snap.readinessNights)
+        assertEquals(14, snap.toDayScores().nights)
         assertEquals(2, snap.slots.size)
         assertNotNull(snap.hero)
         assertEquals(99, snap.hero!!.scores[0].score)

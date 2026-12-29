@@ -37,16 +37,15 @@ import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 
 /**
- * Top-level tab model matching iOS `AppTab`.
- * Trends is declared here for Part 3b and hidden in Part 3a so there is never an empty tab.
+ * Top-level tab model matching iOS `AppTab` (Today, Trends, Ring).
  */
 enum class AppTab(val label: String, val symbol: String, val tag: String) {
     TODAY("Today", "sun.max", "tab_today"),
-    TRENDS("Trends", "waveform.path", "tab_trends"),
+    TRENDS("Trends", "chart.line.uptrend.xyaxis", "tab_trends"),
     RING("Ring", "ring", "tab_ring");
 
     companion object {
-        val visibleInPart3a: List<AppTab> = listOf(TODAY, RING)
+        val allTabs: List<AppTab> = listOf(TODAY, TRENDS, RING)
     }
 }
 
@@ -56,6 +55,7 @@ fun RaavuApp(
     onSelectTab: (AppTab) -> Unit,
     todaySnapshot: TodayPageSnapshot?,
     todayLoadError: EngineError?,
+    staleReadWarning: String? = null,
     isRefreshingToday: Boolean,
     isLoadingDifferentDay: Boolean,
     nightNumbersDay: String?,
@@ -66,8 +66,19 @@ fun RaavuApp(
     onSelectDay: (String) -> Unit,
     onMoveDay: (Int) -> Unit,
     onToggleCardFold: (String) -> Unit,
+    trendsSnapshot: local.example.raavu.engine.TrendsPageSnapshot? = null,
+    trendsLoadError: EngineError? = null,
+    trendsStaleReadWarning: String? = null,
+    trendsRangeDays: Int = 7,
+    onSelectTrendsRange: (Int) -> Unit = {},
+    isRefreshingTrends: Boolean = false,
+    onRefreshTrends: () -> Unit = {},
+    onMarkWeekSeen: (String) -> Unit = {},
     syncStatus: SyncStatus?,
     syncInitError: EngineError?,
+    ringBattery: local.example.raavu.engine.RingBatteryInfo? = null,
+    isRefreshingRing: Boolean = false,
+    onRefreshRing: () -> Unit = {},
     onSetTestMode: (Boolean) -> Unit,
     onSearch: () -> Unit,
     onSync: () -> Unit,
@@ -75,6 +86,8 @@ fun RaavuApp(
     onForget: () -> Unit,
     onChooseCandidate: (String, Boolean) -> Unit,
     onCancelChoosing: () -> Unit,
+    onSetLoggingPreferences: (Int?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
+    onTurnOnLogging: () -> Unit = {},
     forceDarkOverride: Boolean? = null
 ) {
     val showingNightPage = selectedTab == AppTab.TODAY &&
@@ -125,7 +138,7 @@ fun RaavuApp(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            for (tab in AppTab.visibleInPart3a) {
+                            for (tab in AppTab.allTabs) {
                                 val isSelected = (selectedTab == tab)
                                 val activeTint = if (showingNightPage) colors.nightAmber else colors.readinessInk
                                 val inactiveTint = if (showingNightPage) colors.nightAmberDim else colors.inkSecondary
@@ -146,7 +159,7 @@ fun RaavuApp(
                                             }
                                         }
                                         .semantics(mergeDescendants = true) { selected = isSelected }
-                                        .padding(vertical = 6.dp, horizontal = RaavuSpace.s)
+                                        .padding(vertical = 6.dp, horizontal = 2.dp)
                                         .testTag(tab.tag),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -187,10 +200,11 @@ fun RaavuApp(
                     .padding(innerPadding)
             ) {
                 when (selectedTab) {
-                    AppTab.TODAY, AppTab.TRENDS -> {
+                    AppTab.TODAY -> {
                         TodayScreen(
                             snapshot = todaySnapshot,
                             loadError = todayLoadError,
+                            staleReadWarning = staleReadWarning,
                             liveSyncStatus = syncStatus,
                             isRefreshing = isRefreshingToday,
                             isLoadingDifferentDay = isLoadingDifferentDay,
@@ -205,17 +219,35 @@ fun RaavuApp(
                             onNavigateToRing = { onSelectTab(AppTab.RING) }
                         )
                     }
+                    AppTab.TRENDS -> {
+                        TrendsScreen(
+                            snapshot = trendsSnapshot,
+                            loadError = trendsLoadError,
+                            staleReadWarning = trendsStaleReadWarning,
+                            liveSyncStatus = syncStatus,
+                            rangeDays = trendsRangeDays,
+                            onSelectRange = onSelectTrendsRange,
+                            isRefreshing = isRefreshingTrends,
+                            onRefresh = onRefreshTrends,
+                            onMarkWeekSeen = onMarkWeekSeen
+                        )
+                    }
                     AppTab.RING -> {
                         RingTabScreen(
                             status = syncStatus,
                             initError = syncInitError,
+                            ringBattery = ringBattery,
+                            isRefreshing = isRefreshingRing,
+                            onRefresh = onRefreshRing,
                             onSetTestMode = onSetTestMode,
                             onSearch = onSearch,
                             onSync = onSync,
                             onCancel = onCancel,
                             onForget = onForget,
                             onChooseCandidate = onChooseCandidate,
-                            onCancelChoosing = onCancelChoosing
+                            onCancelChoosing = onCancelChoosing,
+                            onSetLoggingPreferences = onSetLoggingPreferences,
+                            onTurnOnLogging = onTurnOnLogging
                         )
                     }
                 }

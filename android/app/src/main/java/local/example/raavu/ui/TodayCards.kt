@@ -192,18 +192,23 @@ fun ModuleHeaderRow(
     } else {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RaavuSpace.s)
         ) {
-            Text(
-                text = title,
-                style = RaavuType.moduleTitle,
-                color = colors.inkPrimary,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            if (onInfoTap != null) {
-                InfoIconButton(label = infoLabel, onClick = onInfoTap)
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = RaavuType.moduleTitle,
+                    color = colors.inkPrimary,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (onInfoTap != null) {
+                    InfoIconButton(label = infoLabel, onClick = onInfoTap)
+                }
             }
-            Spacer(modifier = Modifier.weight(1f))
             if (!value.isNullOrBlank()) {
                 Text(
                     text = value,
@@ -752,6 +757,7 @@ fun ScoreHeroCard(
                     .background(colors.track)
                     .padding(horizontal = RaavuSpace.m, vertical = RaavuSpace.s)
                     .semantics { contentDescription = hero.calibratingFull ?: hero.calibratingShort }
+                    .testTag("hero_calibrating_banner")
             ) {
                 Text(text = hero.calibratingShort, style = RaavuType.footnote, color = colors.inkSecondary)
             }
@@ -1613,7 +1619,7 @@ fun LastNightSectionCard(
             lastNight.hasNight && lastNight.hypnogram != null -> {
                 ModuleHeaderRow(
                     title = "Sleep stages",
-                    onInfoTap = { onOpenExplainer(lastNight.hypnogram.explainerId, null) },
+                    onInfoTap = { onOpenExplainer(lastNight.hypnogram.explainerId, "last_night_stages") },
                     infoLabel = "About Sleep stages"
                 )
                 SleepHypnogramCanvas(hypnogram = lastNight.hypnogram)
@@ -1710,7 +1716,7 @@ fun LastNightSectionCard(
             title = hr.title,
             value = hr.valueText,
             valueColor = colors.heartRateInk,
-            onInfoTap = { onOpenExplainer(hr.explainerId, hr.valueText) },
+            onInfoTap = { onOpenExplainer(hr.explainerId, "last_night_hr") },
             infoLabel = "About Resting heart rate"
         )
         if (hr.points.isEmpty()) {
@@ -2143,7 +2149,9 @@ fun ScorePointsBottomSheet(
                         text = "${points.title} ${points.score}",
                         style = RaavuType.cardTitle,
                         color = colors.inkPrimary,
-                        modifier = Modifier.semantics { heading() }
+                        modifier = Modifier
+                            .semantics { heading() }
+                            .testTag("points_sheet_title")
                     )
                 }
                 TextButton(onClick = onDismiss, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)) {
@@ -2261,7 +2269,9 @@ fun MetricExplainerBottomSheet(
                         text = explainer.title,
                         style = RaavuType.cardTitle,
                         color = colors.inkPrimary,
-                        modifier = Modifier.semantics { heading() }
+                        modifier = Modifier
+                            .semantics { heading() }
+                            .testTag("explainer_sheet_title")
                     )
                 }
                 TextButton(onClick = onDismiss, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)) {

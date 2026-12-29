@@ -18,6 +18,7 @@ public struct TodayPageSnapshot: Codable, Equatable, Sendable {
 
     public let sqliteVersion: String
     public let calibrating: Bool
+    public let readinessNights: Int
     public let use24HourClock: Bool
     public let momentSleepNeedMinutes: Int?
 
@@ -61,6 +62,7 @@ public struct TodayPageSnapshot: Codable, Equatable, Sendable {
     public let vitals: TodayVitalsPayload?
     public let activity: TodayActivityPayload?
     public let throughTheDay: TodayThroughTheDayPayload?
+    public let ringBattery: RingBatteryPayload?
     public let explainers: [String: TodayExplainerPayload]
     public let footerLines: [String]
 }

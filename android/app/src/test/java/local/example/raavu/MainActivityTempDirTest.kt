@@ -71,8 +71,26 @@ class MainActivityTempDirTest {
     fun formatsSyncInitializationFailureAndGuardsOlderRevisions() {
         val err = EngineError("state_store_error", "State store could not be decoded.")
         val text = MainActivity.formatSyncInitError(err)
-        assertTrue(text.contains("state_store_error"))
-        assertTrue(text.contains("State store could not be decoded."))
+        assertFalse("Plain Ring startup error must not expose raw code", text.contains("state_store_error"))
+        assertFalse("Plain Ring startup error must not expose raw exception text", text.contains("could not be decoded"))
+        assertTrue(text.contains("Pull down to try again."))
+        assertFalse("Ring startup error must not restrict pull-to-refresh to Today", text.contains("Pull down on Today"))
+
+        val newer = MainActivity.formatSyncInitError(EngineError("newer_format", "schema 99"))
+        assertTrue(newer.contains("newer version of Raavu"))
+        assertFalse(newer.contains("newer_format"))
+
+        val storage = MainActivity.formatSyncInitError(EngineError("storage_unwritable", "EACCES"))
+        assertTrue(storage.contains("storage folder"))
+        assertTrue(storage.contains("Pull down to try again."))
+        assertFalse(storage.contains("Pull down on Today"))
+        assertFalse(storage.contains("EACCES"))
+
+        assertEquals(MainActivity.PendingAction.SEARCH, MainActivity.parsePendingPermissionAction("SEARCH"))
+        assertEquals(MainActivity.PendingAction.SYNC, MainActivity.parsePendingPermissionAction("SYNC"))
+        assertEquals(MainActivity.PendingAction.TURN_ON_LOGGING, MainActivity.parsePendingPermissionAction("TURN_ON_LOGGING"))
+        assertEquals(MainActivity.PendingAction.NONE, MainActivity.parsePendingPermissionAction("UNKNOWN"))
+        assertEquals(MainActivity.PendingAction.NONE, MainActivity.parsePendingPermissionAction(null))
 
         assertTrue(MainActivity.shouldApplyStatus(-1L, 1L))
         assertFalse(MainActivity.shouldApplyStatus(5L, 4L))

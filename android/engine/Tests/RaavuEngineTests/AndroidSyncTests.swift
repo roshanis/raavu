@@ -1,6 +1,6 @@
 import Foundation
-import RaavuEngine
-import RaavuEngineJNI
+@testable import RaavuEngine
+@testable import RaavuEngineJNI
 import RingDiaryCore
 import RingGuard
 import RingKit
@@ -2620,6 +2620,552 @@ final class AndroidSyncTests: XCTestCase {
             XCTAssertTrue(radio.writes.isEmpty, "Point 5: Cancel must NEVER write any command to ring B")
             XCTAssertFalse(radio.disconnectCalls.isEmpty, "Point 5: Connection #1 to ring B must be disconnected")
         }
+    }
+
+    func testRetiredControllerCallbacksAreIgnoredAfterForcedReconfigure() async throws {
+        // Round 4 follow-up: A retiring controller emitting late callbacks after AndroidSyncRuntime
+        // replaces or resets it must NEVER invoke the previous caller's state callback.
+        let dir1 = tempDir.appendingPathComponent("retire-1", isDirectory: true)
+        let dir2 = tempDir.appendingPathComponent("retire-2", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
+        let db1 = dir1.appendingPathComponent("r1.db").path
+        let db2 = dir2.appendingPathComponent("r2.db").path
+
+        final class RetireTracker: @unchecked Sendable {
+            private let lock = NSLock()
+            private var retired = false
+            private var leaked = 0
+            func markRetired() { lock.withLock { retired = true } }
+            func recordCallback() { lock.withLock { if retired { leaked += 1 } } }
+            func leakedCount() -> Int { lock.withLock { leaked } }
+        }
+        let tracker = RetireTracker()
+        let radio1 = MockAndroidRadio()
+        let radio2 = MockAndroidRadio()
+
+        defer { AndroidSyncRuntime.resetForTests() }
+
+        let cfg1 = AndroidSyncRuntime.configure(
+            storageDir: dir1.path,
+            dbPath: db1,
+            timeZoneID: "America/Chicago",
+            radio: radio1,
+            onStateChanged: { _ in tracker.recordCallback() }
+        )
+        XCTAssertTrue(cfg1.contains("\"ok\":true"), "Expected initial configure to succeed: \(cfg1)")
+
+        // Start a search on controller 1 so it has an active async task that will emit on cancel/exit.
+        _ = AndroidSyncRuntime.startSearchJSON(timeZoneID: "America/Chicago")
+        try await Task.sleep(nanoseconds: 30_000_000)
+
+        // Mark retired right before reconfiguring to controller 2; any late callback from controller 1
+        // must be dropped by AndroidSyncRuntime's runtimeGeneration guard.
+        tracker.markRetired()
+        let cfg2 = AndroidSyncRuntime.configure(
+            storageDir: dir2.path,
+            dbPath: db2,
+            timeZoneID: "America/Chicago",
+            radio: radio2,
+            onStateChanged: { _ in }
+        )
+        XCTAssertTrue(cfg2.contains("\"ok\":true"), "Expected reconfigure to succeed: \(cfg2)")
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(tracker.leakedCount(), 0, "Retired controller must emit 0 callbacks after forced reconfiguration")
+    }
+
+    func testApplyEarlyTodayDisplayFailureRestoresPreviousInFlightStepsReadAt() async throws {
+        // Small S4: If `store.showStoredSoFar()` returns false while a sync is running,
+        // `inFlightStepsReadAt` must be restored to its previous value instead of keeping the
+        // new sync's start time without advancing the WAL snapshot.
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let dbPath = tempDir.appendingPathComponent("early-fail-restore.db").path
+        let priorStepsReadAt = Date(timeIntervalSince1970: 1_794_800_000)
+        let syncNow = Date(timeIntervalSince1970: 1_794_810_000)
+
+        let radio = MockAndroidRadio(phoneBindingTag: "phone-a")
+        radio.onStartScan = { _, _ in nil } // Hold sync open during scan so `isSyncing == true`.
+        let controller = try AndroidSyncController(
+            storageDir: tempDir.path,
+            dbPath: dbPath,
+            timeZone: zone,
+            radio: radio,
+            searchDuration: .milliseconds(80),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(40),
+            now: { syncNow }
+        )
+        radio.controller = controller
+        try controller.stateStore.savePinnedRing(
+            RingPin(address: nil, peripheralID: UUID()),
+            phoneBindingTag: "phone-a",
+            ringName: "R09 Test"
+        )
+        try controller.stateStore.update { s in
+            s.syncLog = PhoneSyncLog(
+                lastGoodSync: priorStepsReadAt,
+                lastFullSync: priorStepsReadAt,
+                stepsReadAt: priorStepsReadAt,
+                yesterdaysStepsReadAt: priorStepsReadAt
+            )
+        }
+
+        // Start a real sync so `isSyncing == true` and `activeSyncStartedAt == syncNow`.
+        _ = controller.startSync(timeZone: zone)
+        XCTAssertTrue(controller.statusSnapshot().isSyncing)
+        let gen = controller.currentOpGeneration
+        let dataGenBefore = controller.currentDataGeneration()
+
+        // Create a non-syncing AndroidRingStore whose `showStoredSoFar()` returns false.
+        let nonSyncingStore = try AndroidRingStore(dbPath: tempDir.appendingPathComponent("idle-store.db").path)
+        await controller.applyEarlyTodayDisplay(gen: gen, store: nonSyncingStore)
+
+        // Because showStoredSoFar() returned false, inFlightStepsReadAt must revert to nil (leaving
+        // the persisted priorStepsReadAt intact) and dataGeneration must not advance.
+        XCTAssertEqual(controller.todaySyncContext().syncLog.stepsReadAt, priorStepsReadAt)
+        XCTAssertEqual(controller.trendsSyncContext().syncLog.stepsReadAt, priorStepsReadAt)
+        XCTAssertEqual(controller.currentDataGeneration(), dataGenBefore)
+
+        _ = controller.cancelSync()
+        await controller.waitForIdle()
+    }
+
+    /// Helper for Round 3 Blocker 1: runs an Apply where the user toggles a setting back to its
+    /// pre-write value mid-sync while ONLY the post-write verification read-back is lost. Verifies
+    /// `loggingIsOn` stays `false` (Apply remains offered) and the next ordinary whole sync writes
+    /// the user's restored setting back to the ring and confirms it.
+    private func verifyApplyToggledBackWithLostReadBack(
+        name: String,
+        applyEdit: (AndroidSyncController) -> Void,
+        midSyncRevert: @escaping @Sendable (AndroidSyncController) -> Void,
+        isTargetWrite: @escaping @Sendable ([UInt8]) -> Bool,
+        isTargetRead: @escaping @Sendable ([UInt8]) -> Bool,
+        isRestoringWrite: @escaping @Sendable ([UInt8]) -> Bool,
+        expectedSummarySubstring: String
+    ) async throws {
+        let subDir = tempDir.appendingPathComponent("blocker1-\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let dbPath = subDir.appendingPathComponent("ring.db").path
+        let day = try XCTUnwrap(RingDay(iso: "2026-11-16"))
+        let address = try XCTUnwrap(RingAddress(bytes: [0x02, 0x00, 0xFF, 0x00, 0xFF, 0x00]))
+        let peripheralID = UUID()
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let fixedInstant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-16T14:30:00Z"))
+
+        let fake = FakeRing(today: day)
+        let radio = MockAndroidRadio(phoneBindingTag: "phone-a-tag")
+        wireFakeRing(fake, radio: radio, peripheralID: peripheralID, address: address)
+
+        let fastTimeouts = SyncTimeouts(
+            connect: .seconds(2),
+            discovery: .seconds(2),
+            firstReply: .milliseconds(250),
+            stall: .milliseconds(200),
+            request: .milliseconds(250),
+            bigDataRequest: .seconds(2),
+            optionalReply: .milliseconds(50),
+            endMarkerGrace: .milliseconds(50),
+            bigDataFrameGap: .milliseconds(50),
+            settle: .milliseconds(20)
+        )
+        let controller = try AndroidSyncController(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            timeZone: zone,
+            radio: radio,
+            timeouts: fastTimeouts,
+            searchDuration: .milliseconds(80),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(40),
+            now: { fixedInstant }
+        )
+        radio.controller = controller
+
+        // 1. Pair and complete initial full sync so standard profile (HR 30 min, SpO2 on) is confirmed.
+        _ = controller.startSearch(timeZone: zone)
+        await controller.waitForIdle()
+        _ = controller.chooseRing(peripheralID: peripheralID, confirmed: false, timeZone: zone)
+        await controller.waitForIdle()
+        XCTAssertEqual(controller.statusSnapshot().loggingIsOn, true)
+
+        // 2. Apply the changed setting; when the write hits the ring, toggle the setting back
+        //    mid-sync and drop ONLY the subsequent verification read-back reply.
+        applyEdit(controller)
+        XCTAssertEqual(controller.statusSnapshot().loggingIsOn, false)
+
+        let baseOnWrite = try XCTUnwrap(radio.onWrite)
+        let interceptLock = NSLock()
+        var sawWrite = false
+        var sawDroppedReadBack = false
+        radio.onWrite = { call, r in
+            if isTargetWrite(call.bytes) {
+                interceptLock.withLock { sawWrite = true }
+                // Toggle setting back during sync while the fake ring accepts the write.
+                midSyncRevert(controller)
+                return baseOnWrite(call, r)
+            }
+            let shouldDrop = interceptLock.withLock { () -> Bool in
+                if sawWrite && !sawDroppedReadBack && isTargetRead(call.bytes) {
+                    sawDroppedReadBack = true
+                    return true
+                }
+                return false
+            }
+            if shouldDrop {
+                DispatchQueue.global().async {
+                    r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                }
+                return nil
+            }
+            return baseOnWrite(call, r)
+        }
+
+        _ = controller.turnOnLogging(timeZone: zone)
+        await controller.waitForIdle()
+
+        XCTAssertTrue(interceptLock.withLock { sawWrite }, "Expected Apply write to reach the fake ring (\(name))")
+        XCTAssertTrue(interceptLock.withLock { sawDroppedReadBack }, "Expected post-write read-back to be dropped (\(name))")
+
+        let afterApply = controller.statusSnapshot()
+        XCTAssertFalse(afterApply.isSyncing)
+        XCTAssertEqual(
+            afterApply.loggingIsOn,
+            false,
+            "Round 3 Blocker 1: lost read-back after mid-sync revert must NOT mark loggingIsOn=true (\(name))"
+        )
+        XCTAssertEqual(
+            afterApply.message,
+            "The ring didn't confirm every setting. Keep the ring close to the phone and try again."
+        )
+
+        // 3. Restore all ring replies and run an ordinary whole sync: because loggingIsOn stayed
+        //    false, this sync MUST send the profile and write the reverted setting back to the ring!
+        let nextSyncWritesLock = NSLock()
+        var nextSyncWrites: [[UInt8]] = []
+        radio.onWrite = { call, r in
+            nextSyncWritesLock.withLock { nextSyncWrites.append(call.bytes) }
+            return baseOnWrite(call, r)
+        }
+
+        _ = controller.startSync(timeZone: zone)
+        await controller.waitForIdle()
+
+        let recordedWrites = nextSyncWritesLock.withLock { nextSyncWrites }
+        XCTAssertTrue(
+            recordedWrites.contains(where: isRestoringWrite),
+            "Next ordinary whole sync must write the reverted setting back to the ring (\(name))"
+        )
+        let afterNext = controller.statusSnapshot()
+        XCTAssertEqual(afterNext.loggingIsOn, true)
+        XCTAssertTrue(
+            afterNext.loggingSummary?.contains(expectedSummarySubstring) == true,
+            "Expected confirmed summary containing '\(expectedSummarySubstring)', got: \(String(describing: afterNext.loggingSummary))"
+        )
+    }
+
+    func testApplySpO2OffToggledBackOnMidSyncWithLostReadBackKeepsApplyAndNextSyncWritesSpO2On() async throws {
+        try await verifyApplyToggledBackWithLostReadBack(
+            name: "spo2",
+            applyEdit: { ctrl in
+                _ = ctrl.setLoggingPreferences(hrIntervalMinutes: nil, spo2Enabled: false, stressEnabled: nil)
+            },
+            midSyncRevert: { ctrl in
+                _ = ctrl.setLoggingPreferences(hrIntervalMinutes: nil, spo2Enabled: true, stressEnabled: nil)
+            },
+            isTargetWrite: { $0.count == 16 && $0[0] == 0x2C && $0[1] == 0x02 && $0[2] == 0x00 },
+            isTargetRead: { $0.count == 16 && $0[0] == 0x2C && $0[1] == 0x01 },
+            isRestoringWrite: { $0.count == 16 && $0[0] == 0x2C && $0[1] == 0x02 && $0[2] == 0x01 },
+            expectedSummarySubstring: "SpO2 on"
+        )
+    }
+
+    func testApplyHeartRate5ToggledBackTo30MidSyncWithLostReadBackKeepsApplyAndNextSyncWritesHR30() async throws {
+        try await verifyApplyToggledBackWithLostReadBack(
+            name: "hr30",
+            applyEdit: { ctrl in
+                _ = ctrl.setLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: nil, stressEnabled: nil)
+            },
+            midSyncRevert: { ctrl in
+                _ = ctrl.setLoggingPreferences(hrIntervalMinutes: 30, spo2Enabled: nil, stressEnabled: nil)
+            },
+            isTargetWrite: { $0.count == 16 && $0[0] == 0x16 && $0[1] == 0x02 && $0[2] == 0x01 && $0[3] == 5 },
+            isTargetRead: { $0.count == 16 && $0[0] == 0x16 && $0[1] == 0x01 },
+            isRestoringWrite: { $0.count == 16 && $0[0] == 0x16 && $0[1] == 0x02 && $0[2] == 0x01 && $0[3] == 30 },
+            expectedSummarySubstring: "Heart rate every 30 min"
+        )
+    }
+
+    // MARK: - Round 4: Overnight logging summary on mixed Apply outcomes
+
+    private enum StressFaultMode {
+        /// Ring accepts HR 5 and SpO2 off, but refuses Stress off and explicitly returns Stress on.
+        case refuseStressWrite
+        /// Ring accepts HR 5, SpO2 off, and Stress off, but ONLY the post-write Stress read-back is lost.
+        case dropStressReadBack
+        /// Initial Stress read is dropped (missing from `result.settings`); ring accepts HR 5 and SpO2 off.
+        case dropInitialStressRead
+    }
+
+    private func verifyMixedApplyOvernightLoggingSummary(
+        name: String,
+        fault: StressFaultMode,
+        editIntervalTo15MidSync: Bool,
+        expectedNextSyncWritesHR15: Bool,
+        expectedNextSyncWritesStressOff: Bool,
+        expectedFinalSummary: String
+    ) async throws {
+        let subDir = tempDir.appendingPathComponent("round4-\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let dbPath = subDir.appendingPathComponent("ring.db").path
+        let day = try XCTUnwrap(RingDay(iso: "2026-11-16"))
+        let address = try XCTUnwrap(RingAddress(bytes: [0x02, 0x00, 0xFF, 0xFF, 0x00, 0x00]))
+        let peripheralID = UUID()
+        let zone = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
+        let fixedInstant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-16T14:30:00Z"))
+
+        let fake = FakeRing(today: day)
+        let radio = MockAndroidRadio(phoneBindingTag: "phone-a-tag")
+        wireFakeRing(fake, radio: radio, peripheralID: peripheralID, address: address)
+
+        let fastTimeouts = SyncTimeouts(
+            connect: .seconds(2),
+            discovery: .seconds(2),
+            firstReply: .milliseconds(250),
+            stall: .milliseconds(200),
+            request: .milliseconds(250),
+            bigDataRequest: .seconds(2),
+            optionalReply: .milliseconds(50),
+            endMarkerGrace: .milliseconds(50),
+            bigDataFrameGap: .milliseconds(50),
+            settle: .milliseconds(20)
+        )
+        let controller = try AndroidSyncController(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            timeZone: zone,
+            radio: radio,
+            timeouts: fastTimeouts,
+            searchDuration: .milliseconds(80),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(40),
+            now: { fixedInstant }
+        )
+        radio.controller = controller
+
+        // 1. Start with a confirmed standard profile: 30 min, SpO2 on, stress on, HRV on, Temp on.
+        _ = controller.startSearch(timeZone: zone)
+        await controller.waitForIdle()
+        _ = controller.chooseRing(peripheralID: peripheralID, confirmed: false, timeZone: zone)
+        await controller.waitForIdle()
+        XCTAssertEqual(controller.statusSnapshot().loggingIsOn, true)
+        XCTAssertEqual(
+            controller.statusSnapshot().loggingSummary,
+            "Heart rate every 30 min · SpO2 on · Stress on · HRV on · Temperature on"
+        )
+
+        // 2. Apply 5 min, SpO2 off, stress off.
+        _ = controller.setLoggingPreferences(hrIntervalMinutes: 5, spo2Enabled: false, stressEnabled: false)
+        let baseOnWrite = try XCTUnwrap(radio.onWrite)
+        let interceptLock = NSLock()
+        var editedMidSync = false
+        var sawStressWrite = false
+        var triggeredFault = false
+
+        radio.onWrite = { call, r in
+            let isHR5Write = call.bytes.count == 16 && call.bytes[0] == 0x16 && call.bytes[1] == 0x02 && call.bytes[2] == 0x01 && call.bytes[3] == 5
+            let isStressOffWrite = call.bytes.count == 16 && call.bytes[0] == 0x36 && call.bytes[1] == 0x02 && call.bytes[2] == 0x00
+            let isStressRead = call.bytes.count == 16 && call.bytes[0] == 0x36 && call.bytes[1] == 0x01
+
+            if editIntervalTo15MidSync && isHR5Write {
+                let shouldEdit = interceptLock.withLock { () -> Bool in
+                    guard !editedMidSync else { return false }
+                    editedMidSync = true
+                    return true
+                }
+                if shouldEdit {
+                    _ = controller.setLoggingPreferences(hrIntervalMinutes: 15, spo2Enabled: nil, stressEnabled: nil)
+                }
+            }
+
+            switch fault {
+            case .refuseStressWrite:
+                if isStressOffWrite {
+                    interceptLock.withLock {
+                        sawStressWrite = true
+                        triggeredFault = true
+                    }
+                    // Refuse the write: acknowledge the write packet without mutating FakeRing,
+                    // so the subsequent Stress read-back explicitly returns Stress on.
+                    DispatchQueue.global().async {
+                        r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                        r.emitPacket(
+                            connGen: call.connGen,
+                            channel: .uart,
+                            bytes: SyntheticRing.settingsWriteAck(.stress)
+                        )
+                    }
+                    return nil
+                }
+            case .dropStressReadBack:
+                if isStressOffWrite {
+                    interceptLock.withLock { sawStressWrite = true }
+                    return baseOnWrite(call, r)
+                }
+                let shouldDrop = interceptLock.withLock { () -> Bool in
+                    if sawStressWrite && !triggeredFault && isStressRead {
+                        triggeredFault = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldDrop {
+                    DispatchQueue.global().async {
+                        r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                    }
+                    return nil
+                }
+            case .dropInitialStressRead:
+                let shouldDrop = interceptLock.withLock { () -> Bool in
+                    if !triggeredFault && isStressRead {
+                        triggeredFault = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldDrop {
+                    DispatchQueue.global().async {
+                        r.emit(.writeCompleted(connGen: call.connGen, opID: call.opID, error: nil))
+                    }
+                    return nil
+                }
+            }
+
+            return baseOnWrite(call, r)
+        }
+
+        _ = controller.turnOnLogging(timeZone: zone)
+        await controller.waitForIdle()
+
+        XCTAssertTrue(interceptLock.withLock { triggeredFault }, "Expected fault \(fault) to fire (\(name))")
+        if editIntervalTo15MidSync {
+            XCTAssertTrue(interceptLock.withLock { editedMidSync }, "Expected mid-sync edit to 15 min (\(name))")
+        }
+
+        let expectedMixedSummary =
+            "Heart rate every 5 min · SpO2 off · Stress not confirmed · HRV on · Temperature on"
+        let afterApply = controller.statusSnapshot()
+        XCTAssertFalse(afterApply.isSyncing)
+        XCTAssertEqual(afterApply.loggingSummary, expectedMixedSummary, "Unexpected summary right after Apply (\(name))")
+        XCTAssertEqual(afterApply.loggingIsOn, false, "Apply must remain offered after mixed outcome (\(name))")
+        XCTAssertEqual(
+            afterApply.loggingPrefs,
+            RingLoggingPreferences(
+                hrIntervalMinutes: editIntervalTo15MidSync ? 15 : 5,
+                spo2Enabled: false,
+                stressEnabled: false
+            )
+        )
+
+        // 3. Reopen a brand-new controller on the same storageDir + dbPath and confirm the exact
+        //    same summary and pending Apply state persisted to disk!
+        let reopenedRadio = MockAndroidRadio(phoneBindingTag: "phone-a-tag")
+        wireFakeRing(fake, radio: reopenedRadio, peripheralID: peripheralID, address: address)
+        let reopened = try AndroidSyncController(
+            storageDir: subDir.path,
+            dbPath: dbPath,
+            timeZone: zone,
+            radio: reopenedRadio,
+            timeouts: fastTimeouts,
+            searchDuration: .milliseconds(80),
+            systemHoldDelay: .zero,
+            bondedScanWindow: .milliseconds(40),
+            now: { fixedInstant }
+        )
+        reopenedRadio.controller = reopened
+
+        let reopenedInitial = reopened.statusSnapshot()
+        XCTAssertEqual(reopenedInitial.loggingSummary, expectedMixedSummary, "Reopened controller must show the exact persisted summary (\(name))")
+        XCTAssertEqual(reopenedInitial.loggingIsOn, false, "Reopened controller must still offer Apply (\(name))")
+
+        // 4. Next ordinary whole sync (with all ring replies working) writes ONLY the actual
+        //    remaining differences and updates the line to the fully confirmed settings!
+        let reopenedBaseWrite = try XCTUnwrap(reopenedRadio.onWrite)
+        let nextWritesLock = NSLock()
+        var nextSettingWrites: [[UInt8]] = []
+        reopenedRadio.onWrite = { call, r in
+            let isSettingWrite = call.bytes.count == 16 && (
+                ((call.bytes[0] == 0x16 || call.bytes[0] == 0x2C || call.bytes[0] == 0x36 || call.bytes[0] == 0x38) && call.bytes[1] == 0x02) ||
+                (call.bytes[0] == 0x3A && call.bytes[1] == 0x03 && call.bytes[2] == 0x02)
+            )
+            if isSettingWrite {
+                nextWritesLock.withLock { nextSettingWrites.append(call.bytes) }
+            }
+            return reopenedBaseWrite(call, r)
+        }
+
+        _ = reopened.startSync(timeZone: zone)
+        await reopened.waitForIdle()
+
+        let writes = nextWritesLock.withLock { nextSettingWrites }
+        let expectedWriteCount = (expectedNextSyncWritesHR15 ? 1 : 0) + (expectedNextSyncWritesStressOff ? 1 : 0)
+        XCTAssertEqual(writes.count, expectedWriteCount, "Next sync must write only actual differences (\(name)), got \(writes)")
+        XCTAssertEqual(
+            writes.contains { $0[0] == 0x16 && $0[1] == 0x02 && $0[2] == 0x01 && $0[3] == 15 },
+            expectedNextSyncWritesHR15
+        )
+        XCTAssertEqual(
+            writes.contains { $0[0] == 0x36 && $0[1] == 0x02 && $0[2] == 0x00 },
+            expectedNextSyncWritesStressOff
+        )
+
+        let afterNext = reopened.statusSnapshot()
+        XCTAssertEqual(afterNext.loggingIsOn, true)
+        XCTAssertEqual(afterNext.loggingSummary, expectedFinalSummary)
+    }
+
+    func testApplyMixedRefusalWithMidSyncEditShowsConfirmedAndNotConfirmedAndPersistsAcrossReopen() async throws {
+        try await verifyMixedApplyOvernightLoggingSummary(
+            name: "refusal-mid-edit",
+            fault: .refuseStressWrite,
+            editIntervalTo15MidSync: true,
+            expectedNextSyncWritesHR15: true,
+            expectedNextSyncWritesStressOff: true,
+            expectedFinalSummary: "Heart rate every 15 min · SpO2 off · Stress off · HRV on · Temperature on"
+        )
+    }
+
+    func testApplyLostStressReadBackWithMidSyncEditShowsNotConfirmedAndNextSyncWritesOnlyHR15() async throws {
+        try await verifyMixedApplyOvernightLoggingSummary(
+            name: "lost-readback-mid-edit",
+            fault: .dropStressReadBack,
+            editIntervalTo15MidSync: true,
+            expectedNextSyncWritesHR15: true,
+            expectedNextSyncWritesStressOff: false,
+            expectedFinalSummary: "Heart rate every 15 min · SpO2 off · Stress off · HRV on · Temperature on"
+        )
+    }
+
+    func testApplyMissingInitialStressReadWithMidSyncEditShowsNotConfirmedAndNextSyncWritesHR15AndStressOff() async throws {
+        try await verifyMixedApplyOvernightLoggingSummary(
+            name: "missing-initial-read-mid-edit",
+            fault: .dropInitialStressRead,
+            editIntervalTo15MidSync: true,
+            expectedNextSyncWritesHR15: true,
+            expectedNextSyncWritesStressOff: true,
+            expectedFinalSummary: "Heart rate every 15 min · SpO2 off · Stress off · HRV on · Temperature on"
+        )
+    }
+
+    func testApplyWithoutMidSyncEditAndLostReadBackShowsNotConfirmedInsteadOfPreWriteValue() async throws {
+        try await verifyMixedApplyOvernightLoggingSummary(
+            name: "lost-readback-no-edit",
+            fault: .dropStressReadBack,
+            editIntervalTo15MidSync: false,
+            expectedNextSyncWritesHR15: false,
+            expectedNextSyncWritesStressOff: false,
+            expectedFinalSummary: "Heart rate every 5 min · SpO2 off · Stress off · HRV on · Temperature on"
+        )
     }
     #endif
 }

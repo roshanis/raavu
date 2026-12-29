@@ -74,12 +74,16 @@ public final class ReleaseArtifactVerifier {
         "data_extraction_rules.xml"
     );
 
-    // Exact 14 JNI exports permitted in Release libRaavuEngineJNI.so.
+    // Exact 18 JNI exports permitted in Release libRaavuEngineJNI.so.
     public static final Set<String> ALLOWED_RELEASE_JNI_EXPORTS = Set.of(
         "Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
         "Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
         "Java_local_example_raavu_engine_NativeEngine_nativeTodayPage",
         "Java_local_example_raavu_engine_NativeEngine_nativeToggleCardFold",
+        "Java_local_example_raavu_engine_NativeEngine_nativeTrendsPage",
+        "Java_local_example_raavu_engine_NativeEngine_nativeMarkWeekSeen",
+        "Java_local_example_raavu_engine_NativeEngine_nativeSetLoggingPreferences",
+        "Java_local_example_raavu_engine_NativeEngine_nativeTurnOnLogging",
         "Java_local_example_raavu_engine_NativeEngine_nativeConfigureSync",
         "Java_local_example_raavu_engine_NativeEngine_nativeSyncStatus",
         "Java_local_example_raavu_engine_NativeEngine_nativeStartSearch",

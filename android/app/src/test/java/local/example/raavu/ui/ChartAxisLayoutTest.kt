@@ -138,10 +138,140 @@ class ChartAxisLayoutTest {
     }
 
     @Test
-    fun scrubClockFormats12HourAnd24HourCleanly() {
+    fun scrubClockFormats12HourAnd24HourCleanlyAndTruncatesSeconds() {
         assertEquals("00:00", ChartAxisLayout.formatScrubClock(0.0, use24HourClock = true))
         assertEquals("14:30", ChartAxisLayout.formatScrubClock(14.5, use24HourClock = true))
+        // Round 2 follow-up: 14:30:40 must truncate to 14:30 (not round up to 14:31).
+        val fourteenThirtyForty = 14.0 + (30.0 / 60.0) + (40.0 / 3600.0)
+        assertEquals("14:30", ChartAxisLayout.formatScrubClock(fourteenThirtyForty, use24HourClock = true))
+        assertEquals("2:30 PM", ChartAxisLayout.formatScrubClock(fourteenThirtyForty, use24HourClock = false))
         assertEquals("12:00 AM", ChartAxisLayout.formatScrubClock(0.0, use24HourClock = false))
         assertEquals("2:30 PM", ChartAxisLayout.formatScrubClock(14.5, use24HourClock = false))
+    }
+
+    @Test
+    fun yAxisDropsOverlappingIntermediateTicksAt200PercentTextHeight() {
+        // Round 2 follow-up: At 200% fontScale (tall labelHeightPx), intermediate Y ticks that
+        // would collide vertically are dropped while top & bottom bounds stay anchored.
+        val ticks = listOf(
+            TodayAxisTick(40.0, "40"),
+            TodayAxisTick(50.0, "50"),
+            TodayAxisTick(60.0, "60"),
+            TodayAxisTick(70.0, "70"),
+            TodayAxisTick(80.0, "80")
+        )
+        val placed = ChartAxisLayout.placeYTicks(
+            ticks = ticks,
+            yMin = 40.0,
+            yMax = 80.0,
+            totalHeightPx = 120f,
+            topPadPx = 0f,
+            botPadPx = 0f,
+            labelHeightPx = 36f,
+            minGapPx = 2f
+        )
+        assertEquals("80", placed.first().label)
+        assertEquals("40", placed.last().label)
+        for (i in 1 until placed.size) {
+            val prevBottom = placed[i - 1].positionPx + 36f
+            assertTrue(
+                "Adjacent placed Y ticks must not overlap (${placed[i - 1]} vs ${placed[i]})",
+                placed[i].positionPx >= prevBottom + 2f - 0.01f
+            )
+        }
+    }
+
+    @Test
+    fun trendsDayAxisThinsCleanlyWithoutOverlapOnNarrowAnd30DayCharts() {
+        val labels7 = listOf("10 Nov", "11 Nov", "12 Nov", "13 Nov", "14 Nov", "15 Nov", "16 Nov")
+        val narrow200Pct = TrendsAxisLayout.placeDayLabels(
+            labels = labels7,
+            labelWidthsPx = List(7) { 82f },
+            plotWidthPx = 220f,
+            gapPx = 8f
+        )
+        assertTrue("Expected at least 2 day labels on 220px plot", narrow200Pct.size >= 2)
+        assertEquals(0, narrow200Pct.first().index)
+        assertEquals(6, narrow200Pct.last().index)
+        for (i in 1 until narrow200Pct.size) {
+            val prevRight = narrow200Pct[i - 1].leftPx + 82f
+            assertTrue(
+                "Adjacent Trends day labels must never overlap",
+                narrow200Pct[i].leftPx >= prevRight + 8f - 0.01f
+            )
+        }
+
+        val labels30 = (1..30).map { "$it Nov" }
+        val placed30 = TrendsAxisLayout.placeDayLabels(
+            labels = labels30,
+            labelWidthsPx = List(30) { 42f },
+            plotWidthPx = 300f,
+            gapPx = 8f
+        )
+        assertTrue("30-day axis must thin to <= 5 labels", placed30.size in 2..5)
+        assertEquals(0, placed30.first().index)
+        assertEquals(29, placed30.last().index)
+    }
+
+    @Test
+    fun trendsBarTouchMapsLeftMiddleAndRightOfEveryBarExactly() {
+        // Blocking 1: Bar charts divide width into `n` slots (`slotW = width / n`).
+        // Left edge, middle, and right edge of EVERY bar must map to that exact bar index.
+        for (plotWidth in listOf(280f, 180f)) {
+            for (dayCount in listOf(7, 30)) {
+                val slotW = plotWidth / dayCount.toFloat()
+                val barW = (slotW * 0.6f).coerceAtLeast(2f).coerceAtMost(slotW)
+                for (i in 0 until dayCount) {
+                    val left = i * slotW + (slotW - barW) / 2f
+                    val mid = left + barW / 2f
+                    val right = (left + barW) - 0.01f
+                    assertEquals(
+                        "Bar left edge failed (n=$dayCount, w=$plotWidth, i=$i, x=$left)",
+                        i,
+                        TrendsAxisLayout.barIndexForTouchX(left, plotWidth, dayCount)
+                    )
+                    assertEquals(
+                        "Bar middle failed (n=$dayCount, w=$plotWidth, i=$i, x=$mid)",
+                        i,
+                        TrendsAxisLayout.barIndexForTouchX(mid, plotWidth, dayCount)
+                    )
+                    assertEquals(
+                        "Bar right edge failed (n=$dayCount, w=$plotWidth, i=$i, x=$right)",
+                        i,
+                        TrendsAxisLayout.barIndexForTouchX(right, plotWidth, dayCount)
+                    )
+                }
+            }
+        }
+        // Concrete regression check from Codex review (n=7, width=280 -> slotW=40, bar 0=[8,32], bar 6=[248,272]).
+        assertEquals(0, TrendsAxisLayout.barIndexForTouchX(26f, 280f, 7))
+        assertEquals(6, TrendsAxisLayout.barIndexForTouchX(254f, 280f, 7))
+        assertEquals(0, TrendsAxisLayout.barIndexForTouchX(0f, 280f, 7))
+        assertEquals(6, TrendsAxisLayout.barIndexForTouchX(280f, 280f, 7))
+    }
+
+    @Test
+    fun trendsLineTouchMapsEveryDrawnPointIncludingFirstAndLastWithHorizontalInset() {
+        // Blocking 1: Line charts draw with 4 dp horizontal inset (`hPadPx`), so touching any drawn
+        // point (especially first and last on 7-day and 30-day narrow plots) must map back to it.
+        for (plotWidth in listOf(280f, 180f)) {
+            for (hPad in listOf(12f, 16f)) {
+                for (dayCount in listOf(7, 30)) {
+                    for (i in 0 until dayCount) {
+                        val x = TrendsAxisLayout.linePointX(i, plotWidth, dayCount, hPad)
+                        assertEquals(
+                            "Drawn point failed (n=$dayCount, w=$plotWidth, pad=$hPad, i=$i, x=$x)",
+                            i,
+                            TrendsAxisLayout.lineIndexForTouchX(x, plotWidth, dayCount, hPad)
+                        )
+                    }
+                    // Outer inset gutters clamp cleanly to first and last day.
+                    assertEquals(0, TrendsAxisLayout.lineIndexForTouchX(0f, plotWidth, dayCount, hPad))
+                    assertEquals(0, TrendsAxisLayout.lineIndexForTouchX(hPad * 0.5f, plotWidth, dayCount, hPad))
+                    assertEquals(dayCount - 1, TrendsAxisLayout.lineIndexForTouchX(plotWidth - hPad * 0.5f, plotWidth, dayCount, hPad))
+                    assertEquals(dayCount - 1, TrendsAxisLayout.lineIndexForTouchX(plotWidth, plotWidth, dayCount, hPad))
+                }
+            }
+        }
     }
 }
