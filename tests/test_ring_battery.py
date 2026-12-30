@@ -24,3 +24,13 @@ def test_the_header_keeps_the_level_the_drain_and_the_time_left():
         assert header.count(kept) >= 1, kept
     # The newest of the last sync's reading and the log's last one, each with its own time.
     assert "loggedPercent: battery?.latest?.percent," in header and "loggedISO: battery?.latest?.time.iso" in header
+
+
+def test_the_level_keeps_the_time_it_was_measured():
+    """A sync that got no battery reading leaves the old level with its own time, never the new sync's."""
+    model = (APP / "RingSyncModel.swift").read_text(encoding="utf-8")
+    assert "let batteryAt: Date? = result.battery != nil ? startedAt : (lastSync?.batteryAt ?? lastSync?.at)" in model
+    assert "batteryAt: batteryPercent == nil ? nil : batteryAt, rows: rows)" in model
+    # BatteryReadingDisplay picks the reading and its time (BatteryFreshnessTests).
+    level = RING[RING.index("var level: BatteryReadingDisplay? {"):RING.index("func whenLine(")]
+    assert "BatteryReadingDisplay.choose(" in level and "syncBatteryAt: ring.lastSync?.batteryAt," in level

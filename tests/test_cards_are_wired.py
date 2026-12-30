@@ -210,6 +210,37 @@ def test_a_tag_that_was_tapped_can_be_undone():
     assert "DayTagUndo(day: day, before: previous, after: log)" in card and 'Button("Undo")' in card
 
 
+def test_a_score_that_changed_is_kept_and_said_on_its_day():
+    """The note must still be there after Raavu was closed: read once, saved when a score changed."""
+    model = _code(APP / "DashboardModel.swift")
+    record = _body(model, "func recordRevision(")
+    assert record.index("ScoreRevisionFile.read(url)") < record.index("log.record(snap)") \
+        < record.index("ScoreRevisionFile.save(log, to: url, was: was)")
+    # Shown both as read from the file and as just changed.
+    assert record.count("revisions = Dictionary(uniqueKeysWithValues: log.revisions.map { ($0.day, $0) })") == 2
+    notice = TODAY[TODAY.index("let rev = dash.revisions[page.iso]"):]
+    assert notice.index("ScoreRevisionNoticeCard(revision: rev)") < 60
+
+
+def test_the_reminders_that_are_due_are_drawn_on_today():
+    cards = _body(TODAY, "func dayCards(")
+    slot = cards[cards.index("case .nudges:"):cards.index("case .drift:")]
+    assert "if live, isToday, !ring.isDemo {" in slot and "let nudges = SmartNudgePolicy.evaluate(" in slot
+    assert re.search(r"ForEach\(nudges\) \{ nudge in\s+SmartNudgeRow\(nudge: nudge\)", slot)
+
+
+def test_every_tab_says_what_a_running_sync_is_doing():
+    model = _code(APP / "RingSyncModel.swift")
+    assert "syncStageLabel = SyncStageKind.progressLabel(Self.stageKind(for: progress.stage)," in _body(model, "func show(_ progress: SyncProgress)")
+    for screen in (TODAY, TRENDS):
+        assert re.search(r"if ring\.isSyncing\b[^{]*, let stage = ring\.syncStageLabel \{", screen)
+    assert "Text(ring.syncStageLabel ??" in _code(APP / "RingScreen.swift")
+
+
+def test_the_way_back_to_today_has_a_name_for_voiceover():
+    assert '.accessibilityLabel("Return to today")' in _body(CARDS, "struct DayHeader")
+
+
 def test_no_em_dash_is_shown():
     # The one in AskQuestions.swift is a character a typed question may hold.
     for folder in (APP, CORE):

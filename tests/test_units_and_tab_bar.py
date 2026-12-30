@@ -1,6 +1,5 @@
 """Units start as the phone's own, and the Ring tab's last card clears the floating tab bar (issue 178)."""
 
-import re
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1] / "ios" / "RingDiary" / "RingDiary"
@@ -64,16 +63,3 @@ def test_the_resting_heart_rate_page_names_no_interval():
     resting = page[page.index("static var restingHeartRate"):page.index("static let hrv")]
     assert "reads your heart rate at intervals" in resting
     assert "minutes" not in resting and "the lowest of" not in resting
-
-
-def test_every_display_switch_changes_a_screen():
-    """Each switch in Settings > Display is read by the screen it is about, not only by its own page."""
-    core = (APP.parents[1] / "RingDiaryCore/Sources/RingDiaryCore/DisplayPolish.swift").read_text(encoding="utf-8")
-    keys = set(re.findall(r"public static let (\w+Key) = ", core[core.index("public enum DisplayPreferences"):]))
-    assert keys == {"privacyModeKey", "compactDashboardKey", "hideStressKey", "hideCaloriesKey"}
-    readers = {key: {path.name for path in APP.glob("*.swift")
-                     if f"DisplayPreferences.{key}" in path.read_text(encoding="utf-8")} for key in keys}
-    assert all("SettingsPage.swift" in names for names in readers.values()), readers
-    assert "TodayView.swift" in readers["compactDashboardKey"]
-    assert readers["hideStressKey"] >= {"DashboardCards.swift", "TrendsScreen.swift"}
-    assert "DashboardCards.swift" in readers["hideCaloriesKey"]

@@ -89,8 +89,9 @@ seed 7; `tests/test_protocol_golden.py` checks it is current).
 - `RingSetting` and `SettingsProfile`: the §5 settings, their read and write payloads, read-reply
   decoding and the read-back comparison (`unconfirmed(by:)`). `SettingsKnown`: what the phone keeps of them
   between syncs, and whether the next sync gets the profile.
-- `RingBLE` and `RingCharacteristic`: service and characteristic UUIDs (protocol constants) and the
-  services to discover (never all of them).
+- `RingBLE` and `RingCharacteristic`: service and characteristic UUIDs (protocol constants).
+  `CoreBluetoothLink.serviceUUIDs` in RingSync lists the two services to discover, UART and V2 (never all
+  of them).
 - `BatteryStatus`, `LiveReading`, `DeviceEvent`: the battery reply, live readings and unsolicited
   packets.
 
