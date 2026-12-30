@@ -85,7 +85,8 @@ def test_the_view_does_what_the_rules_say():
     # Noted when they know where to go, so an app that ends in the middle doesn't play it again.
     noted = play.index("arriving.played = moment.noted(played: arriving.played)")
     assert play.index("flight.aim(at: places,") < noted < play.index("arriving.landing.land()")
-    assert "if now.number != nil, places.isEmpty { return arriving.finish(moment) }" in play
+    # With nowhere to go to, the number is there at once and never waits for a flight that doesn't come.
+    assert "if arrival == .starlings ? score == nil : now.number != nil && places.isEmpty { return arriving.finish(moment) }" in play
     sees = _body(VIEW, "fileprivate func sees(")
     assert sees.index("next.sees(") < sees.index("if orders.end { flight = nil }") < sees.index("if orders.begin,")
 
@@ -145,10 +146,13 @@ def test_words_stay_readable_where_something_flies():
     clear = _body(VIEW, "func staysClear(of flight: SwarmFlight?)")
     assert "if flight != nil {" in clear and ".blendMode(.destinationOut)" in clear
     number = _body(MOMENTS, "private struct MomentNumber")
+    assert number.count(".staysClear(of: arriving.flight)") == 2
+    assert number.rindex(".staysClear(") < number.index(".compositingGroup()")
+    # The morning's starlings keep to the ring's own room, where there are no words but the number, which waits for them.
     lead = _body(CARDS, "private func leadColumn(")
-    for place, words in ((number, 2), (lead, 1)):
-        assert place.count(".staysClear(of: arriving.flight)") == words
-        assert place.rindex(".staysClear(") < place.index(".compositingGroup()")
+    assert "case .starlings: StandingFlock.height" in _body(VIEW, "static func height(of arrival: Arrival)")
+    assert "let room = ringed != nil || landing?.reading == true ? StandingFlock.height : nil" in lead
+    assert ".frame(maxWidth: .infinity, minHeight: room, maxHeight: room)" in lead
     # The word under the evening's number is one of them.
     assert 'unit: stepsReadAt == nil ? nil : page.steps == 1 ? "step" : "steps", arrival: arrival)' in _body(MOMENTS, "struct YourDayCard")
     # Around the step bar: every line of the card's text.
@@ -156,6 +160,38 @@ def test_words_stay_readable_where_something_flies():
     text = card[card.index("VStack(alignment: .leading, spacing: Space.s)"):card.index(".accessibilityElement(children: .combine)")]
     assert text.count(".staysClear(of: birds)") == 6 and "wellPastLine.staysClear(of: birds)" in text
     assert text.rindex(".staysClear(") < text.index(".compositingGroup()")
+
+
+def test_the_mornings_starlings_stay_as_a_ring_around_readiness():
+    # Issue 290. The flight ends where the standing ring is, bird by bird (testTheStarlingsMakeARingAroundTheNumberAndStay),
+    # if the two have the same birds, shape, colour, size and middle.
+    lead = _body(CARDS, "private func leadColumn(")
+    flock = _code(APP / "FlockView.swift")
+    ring = _body(flock, "struct StandingFlock")
+    flight = _body(VIEW, "static func arriving(")
+    assert "Flock.standing(around: score).birds, colors: [color]" in ring and ".frame(width: Self.height, height: Self.height)" in ring
+    assert "Flock(count: Flock.aroundScore," in flight and ".ring, colors: [Metric.readiness]" in flight
+    assert "flock.aim(at: .ring(score: score))" in _body(VIEW, "func aim(at places")
+    assert "StandingFlock(score: ringed, color: s.color).opacity(arriving.flight == nil ? 1 : 0)" in lead
+    assert 'HeroScore(title: "Readiness", score: page.readiness.score, color: Metric.readiness,' in TODAY
+    wide, behind = lead.index(".frame(maxWidth: .infinity, minHeight: room"), lead.index(".background {")
+    assert wide < behind < lead.index(".arrives(landing, arriving,")
+    # It hides with the number while they are on their way, and a sync's other score is flown around, not the old one.
+    assert 'number: s.score.map(String.init) ?? "–", around: ringed)' in lead
+    # One picture without a clock: a ring that stands there all day costs nothing.
+    assert "Canvas {" in ring and "TimelineView" not in ring and "@State" not in ring
+    # VoiceOver has the score's own words, and a tap goes to the score.
+    assert ".accessibilityHidden(true)" in ring and ".allowsHitTesting(false)" in ring
+    # "Why this score?" has the same ring.
+    sheet = _code(APP / "ScorePointsSheet.swift")
+    assert "count: Flock.aroundScore)" in sheet and ".frame(height: StandingFlock.height)" in sheet
+
+
+def test_P2_a_covered_score_has_no_ring():
+    # How tight it is tells the score.
+    ringed = _body(CARDS, "private func ringed(")
+    assert "redactionReasons.contains(.placeholder) ? nil : s.score" in ringed
+    assert CARDS.count("StandingFlock(") == 1
 
 
 def test_a_page_hears_of_every_sheet_that_a_card_opens():
@@ -208,6 +244,10 @@ def test_the_guides_say_what_flies():
     for word in ("starlings", "butterflies", "water", "fireflies", "about 5 seconds", "at a tap", "VoiceOver", "Reduce Motion",
                  "Low Power Mode", "Privacy mode", "Same order all day"):
         assert word in section, word
+    # The ring that stays, in the user's words and in the guides.
+    assert "The starlings stay: their ring stands around Readiness" in section
+    assert "A ring of starlings stands around the number" in (HERE / "docs" / "IPHONE.md").read_text(encoding="utf-8")
+    assert "a ring of starlings stands around Readiness, tighter for a higher score" in (HERE / "README.md").read_text(encoding="utf-8")
     assert "that had its flight into the first number on Today, or skipped it" in (HERE / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
     assert (CORE / "Arrival.swift").exists()
 

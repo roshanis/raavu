@@ -671,18 +671,37 @@ final class ArrivalTests: XCTestCase {
         XCTAssertEqual(Set((0..<400).map { SwarmPlace.one(of: places, for: $0).y }).count, 55)
     }
 
-    func testTheStarlingsLandOnTheNumber() {
-        let unit = 80.0, flight = Flock.Flight.number
-        var flock = Flock(count: 400, shape: .places(places.map { SwarmPlace(x: $0.x / unit, y: $0.y / unit) }), wide: 2)
-        var elapsed = 0.0
-        while elapsed < flight.lands {
-            flock.fly(1.0 / 30, gathering: flight.gathers(at: elapsed))
-            elapsed += 1.0 / 30
+    /// The morning's ring: the page takes the flight away and puts the standing one in its place, and nobody may see that.
+    /// `unit`: half the picture's height, in points.
+    func testTheStarlingsMakeARingAroundTheNumberAndStay() {
+        let unit = 110.0, flight = Flock.Flight.ring
+        XCTAssertEqual(Arrival.starlings.lands, flight.lands)
+        XCTAssertEqual(Arrival.starlings.seconds, flight.seconds)
+        // Right away, and after a while in the air, as long as last night was being read.
+        for (score, waited) in [(82, 0.0), (100, 11.3), (40, 47)] {
+            var flock = Flock(count: Flock.aroundScore, shape: .places([]), wide: 1.5), elapsed = 0.0
+            for _ in 0..<Int(waited * 30) { flock.fly(1.0 / 30, gathering: false) }
+            flock.aim(at: .ring(score: score))
+            var inTheNumber = 0
+            while elapsed < flight.seconds {
+                flock.fly(1.0 / 30, gathering: flight.gathers(at: elapsed))
+                elapsed += 1.0 / 30
+                if elapsed >= flight.lands { inTheNumber = max(inTheNumber, flock.birds.filter { hypot($0.x, $0.y) < 0.4 }.count) }
+            }
+            XCTAssertLessThan(inTheNumber, 24, "the number shows once there is room for it")
+            let stands = Flock.standing(around: score)
+            XCTAssertEqual(stands.birds.count, flock.birds.count)
+            let off = zip(flock.birds, stands.birds).map { hypot($0.x - $1.x, $0.y - $1.y) * unit }
+            XCTAssertLessThan(off.max() ?? .infinity, 1, "points")
+            XCTAssertLessThan(off.reduce(0, +) / Double(off.count), 0.1, "points")
+            XCTAssertEqual(flock.birds.map(\.look), stands.birds.map(\.look))
+            XCTAssertEqual(flock.birds.map(\.tint), stands.birds.map(\.tint))
+            XCTAssertTrue(stands.birds.allSatisfy { $0.vx == 0 && $0.vy == 0 })
         }
-        let landed = flock.birds.filter { distance($0.x * unit, $0.y * unit) < 3 }.count
-        XCTAssertGreaterThan(landed, 390)
+        XCTAssertEqual(Flock.standing(around: 82).birds, Flock.standing(around: 82).birds)
         XCTAssertEqual(flight.strength(at: flight.lands, flown: flight.lands), 1)
-        XCTAssertEqual(flight.strength(at: flight.seconds, flown: flight.seconds), 0)
+        XCTAssertEqual(flight.strength(at: flight.seconds + 60, flown: flight.seconds + 60), 1, "they don't fade away")
+        XCTAssertEqual(Flock.Flight.steps.strength(at: Flock.Flight.steps.seconds, flown: 20), 0, "over the step bar they do")
     }
 
     func testTheButterfliesSettleBeforeTheNumberShows() {

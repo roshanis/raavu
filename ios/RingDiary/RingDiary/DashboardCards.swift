@@ -178,8 +178,8 @@ struct HeroScore: Identifiable {
     }
 }
 
-/// The top of Today: the first score (Readiness) as one large, calm number with "Compared with you: 5 above
-/// your usual" under it (`UsualComparison`: the person's own last 28 days, never other people), the other
+/// The top of Today: the first score (Readiness) as one large, calm number inside a ring of starlings, with
+/// "Compared with you: 5 above your usual" under it (`UsualComparison`: the person's own last 28 days, never other people), the other
 /// scores (Sleep, Activity) smaller in one row below, the vitals strip (this phone's own days only), the
 /// morning note's first sentence, and the calibrating pill. Nothing was removed from the three-ring hero:
 /// the same three scores, bands, taps and long presses. Tapping a score, or a column of the strip, opens
@@ -215,7 +215,7 @@ struct ScoreHero: View {
     var minuteOfDay: Int? = nil
     /// The day's steps, for the evening recap.
     var daySteps: Int? = nil
-    /// The morning's starlings (`Arrival`): the first score and its words show once they have landed on it, or at a tap.
+    /// The morning's starlings (`Arrival`): the first score and its words show once they have gathered around it, or at a tap.
     var arrival: Arrival.Moment? = nil
     @State private var arriving = Arriving()
     @AppStorage(AmbientLook.key) private var lookRaw = AmbientLook.defaultLook.rawValue
@@ -267,8 +267,8 @@ struct ScoreHero: View {
                                 minuteOfDay: minuteOfDay)
     }
 
-    /// The first score is the person's highest of the 28 days before (words in both looks, a ring around the sun
-    /// in Ambient). Never while covered, in progress, or for a day whose window was not read.
+    /// The first score is the person's highest of the 28 days before. Never while covered, in progress, or for a
+    /// day whose window was not read.
     private var isBest: Bool {
         guard !redactionReasons.contains(.placeholder), let dayISO, usualWindowLoaded,
               let lead = scores.first, !lead.inProgress else { return false }
@@ -364,7 +364,7 @@ struct ScoreHero: View {
         .background {
             ZStack {
                 Surface.card
-                if let mood { AmbientBackdrop(mood: mood, glow: isBest) }
+                if let mood { AmbientBackdrop(mood: mood) }
             }
             .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         }
@@ -470,24 +470,34 @@ struct ScoreHero: View {
         }
     }
 
-    /// The first score: its name, one large number, the band word and the line against the person's usual.
-    /// The line's place is always kept (the learning line, or an empty line), so the layout never shifts.
+    /// The score the starlings stand around. None while the page is covered (Privacy mode, the check-in wait): how tight the
+    /// ring is would give the score away.
+    private func ringed(_ s: HeroScore) -> Int? { redactionReasons.contains(.placeholder) ? nil : s.score }
+
+    /// The first score: its name, one large number with the starlings' ring around it, the band word and the line against the
+    /// person's usual. The line's place is always kept (the learning line, or an empty line), so the layout never shifts, and
+    /// so is the ring's while last night is read.
     private func leadColumn(_ s: HeroScore) -> some View {
-        let lines = usualLines(s)
+        let lines = usualLines(s), ringed = ringed(s)
         let line = lines.line ?? " "
+        let room = ringed != nil || landing?.reading == true ? StandingFlock.height : nil
         return VStack(spacing: Space.xs) {
             Text(s.title.uppercased())
                 .font(.footnote.weight(.medium))
                 .tracking(1.4)
                 .foregroundStyle(Ink.secondary)
-                .staysClear(of: arriving.flight)
             Text(s.score.map(String.init) ?? "–")
                 .font(DashFont.leadNumber)
                 .foregroundStyle(s.score == nil ? Ink.secondary : Ink.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .contentTransition(.numericText())
-                .arrives(landing, arriving, number: s.score.map(String.init) ?? "–")
+                .frame(maxWidth: .infinity, minHeight: room, maxHeight: room)
+                .background {
+                    // Not beside the ones in the air: when they have landed, it takes their place.
+                    if let ringed { StandingFlock(score: ringed, color: s.color).opacity(arriving.flight == nil ? 1 : 0) }
+                }
+                .arrives(landing, arriving, number: s.score.map(String.init) ?? "–", around: ringed)
             VStack(spacing: Space.xs) {
                 bandLine(s)
                 Text(line)
@@ -510,7 +520,6 @@ struct ScoreHero: View {
             .waits(landing, with: arriving)
         }
         .frame(maxWidth: .infinity)
-        .compositingGroup()   // for `staysClear`
         .contentShape(Rectangle())
     }
 

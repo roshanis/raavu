@@ -16,11 +16,15 @@ def test_the_backdrop_is_decoration_only():
         assert line in BACKDROP, line
     for word in ["withAnimation", ".animation(", "TimelineView", "Text("]:
         assert word not in BACKDROP, word
+    # A tint and nothing else: the sun, its line and the ring around it on a best day are gone (issue 290).
+    assert BACKDROP.count("LinearGradient(") == 1
+    for shape in ["Circle(", "Rectangle(", "Capsule(", "Path", "Canvas"]:
+        assert shape not in BACKDROP, shape
     # Behind the text: inside the card's own background, between its fill and its content, clipped to the
     # card, and only when the Core rule gives a mood. Never an overlay over the labels.
     body = _body(HERO, "var body: some View")
     back = _body(body, ".background ")
-    assert "Surface.card" in back and "if let mood { AmbientBackdrop(mood: mood, glow: isBest) }" in back
+    assert "Surface.card" in back and "if let mood { AmbientBackdrop(mood: mood) }" in back
     assert ".clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))" in back
     assert HERO.count("AmbientBackdrop(") == 1 and ".overlay {" not in body
     # The hero keeps the card style's padding and hairline.
@@ -80,14 +84,11 @@ def _over(top, alpha, bottom):
 
 
 def test_V3_grey_text_keeps_its_contrast_over_the_backdrop_in_both_modes():
-    # The strongest the backdrop can be anywhere: the gradient's top with one shape on it. No opacity is
-    # written anywhere else in the file, and the shapes never sit on each other.
-    top = float(re.search(r"static let gradientTop = ([\d.]+)", BACKDROP).group(1))
-    shape = float(re.search(r"static let shape = ([\d.]+)", BACKDROP).group(1))
+    # The strongest the backdrop can be anywhere: the gradient's top. No opacity is written anywhere else in the file.
+    strongest = float(re.search(r"static let gradientTop = ([\d.]+)", BACKDROP).group(1))
     others = [float(v) for v in re.findall(r"\.opacity\(([\d.]+)\)", BACKDROP)]
-    assert others and max(others) <= top, others
-    assert set(re.findall(r"\.opacity\((Self\.\w+)\)", BACKDROP)) == {"Self.gradientTop", "Self.shape"}
-    strongest = 1 - (1 - top) * (1 - shape)
+    assert others and max(others) <= strongest, others
+    assert set(re.findall(r"\.opacity\((Self\.\w+)\)", BACKDROP)) == {"Self.gradientTop"}
     palette = (HERE / "ios" / "RingDiary" / "Shared" / "Palette.swift").read_text()
     card = re.search(r"static let card = Color\(light: 0x(\w{6}), dark: 0x(\w{6})\)", palette).groups()
     grey = re.search(r"static let secondary = Color\(light: 0x(\w{6}), dark: 0x(\w{6})\)", palette).groups()
