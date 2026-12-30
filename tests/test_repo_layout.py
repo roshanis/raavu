@@ -129,3 +129,9 @@ def test_the_documents_say_where_things_are():
     architecture = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
     assert "`reference/ring_guard.py`" in architecture and "`scripts/backup_db.sh`" in architecture
     assert "`reference/`" in (ROOT / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
+
+
+def test_the_license_names_the_company():
+    text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert text.startswith("MIT License\n")
+    assert "Copyright (c) 2026 Mission Theory LLC\n" in text
