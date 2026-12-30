@@ -504,11 +504,11 @@ public enum TagComparison {
 
     // MARK: wording
 
-    /// "Tap what happened on Thu 19 Nov, or Nothing to tag. Once you tap, the tags you leave out count as no, also those
+    /// "Tap what happened on Thu 19 Nov, or Nothing to tag. Once one is on, the tags you leave out count as no, also those
     /// under More. The day is compared with the night after it."
     public static func prompt(day: String, locale: Locale = .current) -> String {
         "Tap what happened on \(DashboardWording.longDay(day, locale: locale)), or \(DayTagLog.nothingLabel). "
-            + "Once you tap, the tags you leave out count as no, also those under More. "
+            + "Once one is on, the tags you leave out count as no, also those under More. "
             + "The day is compared with the night after it."
     }
 

@@ -2026,7 +2026,7 @@ struct DailyTagsCard: View {
                         ChartCaption(note)
                     }
                     let asks = ExperimentAsk.all(experiments, on: day)
-                    let short = TagShortList.tags(log, on: day, always: tapped.union(asks.map(\.tag)))
+                    let short = TagShortList.tags(log, on: day, today: today, always: tapped.union(asks.map(\.tag)))
                     TagFlow(spacing: Space.s) {
                         ForEach(more ? TagKind.allCases : short, id: \.self) { tag in
                             TagButton(label: tag.label, symbol: tag.symbol, isOn: log.tags(on: day).contains(tag)) {
@@ -2036,9 +2036,10 @@ struct DailyTagsCard: View {
                         TagButton(label: DayTagLog.nothingLabel, symbol: "minus.circle", isOn: log.isNothing(on: day)) {
                             change { $0.toggleNothing(on: day) }
                         }
-                        // With every tag on the card and a comparison under them, it would have nothing to show.
+                        // With every tag on the card and a comparison under them, it would have nothing to show. "Less" stays
+                        // until it is tapped, so it doesn't vanish when the last of the tags is tapped.
                         let hidesTags = short.count < TagKind.allCases.count
-                        if hidesTags || rows.isEmpty {
+                        if more || hidesTags || rows.isEmpty {
                             MoreTagsButton(isOpen: $more, hidesTags: hidesTags)
                         }
                     }

@@ -576,7 +576,7 @@ final class DailyTagsTests: XCTestCase {
         let gb = Locale(identifier: "en_GB")
         XCTAssertEqual(TagComparison.prompt(day: "2026-11-19", locale: gb),
                        "Tap what happened on " + DashboardWording.longDay("2026-11-19", locale: gb)
-                           + ", or Nothing to tag. Once you tap, the tags you leave out count as no, also those under More. "
+                           + ", or Nothing to tag. Once one is on, the tags you leave out count as no, also those under More. "
                            + "The day is compared with the night after it.")
         XCTAssertTrue(DashboardWording.longDay("2026-11-19", locale: gb).contains("19 Nov"))
         let start = "Comparisons use the nights of the last 30 days. Only days with a tap count (a tag, or Nothing to "

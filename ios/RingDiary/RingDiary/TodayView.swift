@@ -987,7 +987,7 @@ struct TodayView: View {
             showExperiments = true
         }
         guard model.isDemo, let screen = model.demoScreen,
-              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-birds", "workouts", "day", "timeline", "end", "evening-tags", "all-tags",
+              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-birds", "workouts", "day", "timeline", "tags", "end", "evening-tags", "all-tags",
                "chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]
                   .contains(screen)
         else { return }
@@ -1024,7 +1024,8 @@ struct TodayView: View {
         }
         // The large-text shots (08f): each chart from its title down. The cards above are laid out lazily and
         // grow at large text sizes once they are measured, so the first scroll can stop short: scroll again.
-        if screen.hasPrefix("chart-") {
+        // Daily tags (10a2) the same way.
+        if screen.hasPrefix("chart-") || screen == "tags" {
             try? await Task.sleep(for: .milliseconds(600))
             proxy.scrollTo(screen, anchor: .top)
         }

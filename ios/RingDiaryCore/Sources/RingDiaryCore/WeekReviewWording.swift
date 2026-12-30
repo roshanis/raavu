@@ -194,7 +194,7 @@ public enum WeekReviewWording {
             if learning > 0 && scored >= WeekReview.minWeekDays {
                 return Row(id: id, title: title, value: "–",
                            caption: "Readiness was still calibrating or learning your usual range on "
-                               + "\(learning) of \(WeekReview.weekDays) days, so it has no weekly "
+                               + "\(learning) of \(scored) days with a score, so it has no weekly "
                                + "average yet.",
                            missing: "still learning your usual on \(learning) of \(scored) days with a score")
             }

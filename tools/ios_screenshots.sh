@@ -298,7 +298,7 @@ for look in light dark; do
   shot "08h3-experiments-largest-$look" experiments
   shot "08g2-dream-diary-largest-$look" dream-diary
   shot "04c2-dream-question-largest-$look" dream-question
-  shot "10a2-tags-largest-$look" end       # the tags tapped most and "More", wrapped
+  shot "10a2-tags-largest-$look" tags      # Daily tags from its title down: the prompt and the first tags
   shot "13c-ask-largest-$look" ask                     # Ask Raavu: the ready questions, wrapped (issue 183)
   shot "13d-ask-declined-largest-$look" ask-declined   # a question off the list: the suggestion and the examples
   shot "13e-ask-numbers-largest-$look" ask-numbers     # a comparison with its numbers open (issue 151)

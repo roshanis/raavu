@@ -474,21 +474,22 @@ final class WeekReviewRuleTests: XCTestCase {
         XCTAssertEqual(r.readinessLeftOut, 4)
         let row = WeekReviewWording.mainRows(r)[0]
         XCTAssertEqual(row.value, "–")
-        XCTAssertEqual(row.caption, "Readiness was still calibrating or learning your usual range on 4 of 7 days, "
+        XCTAssertEqual(row.caption, "Readiness was still calibrating or learning your usual range on 4 of 7 days with a score, "
                        + "so it has no weekly average yet.")
         // 3 counting days are too few; with the learning 85s, there would be a highest and a lowest.
         XCTAssertNil(r.highestReadiness)
         XCTAssertNil(r.lowestReadiness)
     }
 
-    /// Every mix of days that count, days with a score while Readiness was calibrating or learning, and days without one:
+    /// Every mix of days that count, days with a score while Readiness was calibrating or learning, and days without one
+    /// (every second of those was learning as well, which says nothing about a score that isn't there):
     /// learning is named only when it is why there is no value, so when those days would have made up the 4.
     func testLearningIsTheReasonOnlyWhenThoseDaysWouldHaveBeenEnough() {
         for counted in 0...7 {
             for learning in 0...(7 - counted) {
                 let r = review((0..<7).map { b in
                     day(b) {
-                        if b < counted + learning { $0.readiness = 80 }
+                        if b < counted + learning { $0.readiness = 80 } else { $0.readinessLearning = b % 2 == 0 }
                         if b >= counted && b < counted + learning {
                             if b % 2 == 0 { $0.readinessLearning = true } else { $0.readinessCalibrating = true }
                         }
@@ -500,7 +501,8 @@ final class WeekReviewRuleTests: XCTestCase {
                     XCTAssertNil(row.missing, mix)
                 } else if scored >= 4 {
                     XCTAssertEqual(row.missing, "still learning your usual on \(learning) of \(scored) days with a score", mix)
-                    XCTAssertTrue(row.caption.hasPrefix("Readiness was still calibrating or learning"), mix)
+                    XCTAssertEqual(row.caption, "Readiness was still calibrating or learning your usual range on \(learning) of "
+                                   + "\(scored) days with a score, so it has no weekly average yet.", mix)
                 } else {
                     XCTAssertEqual(row.missing, "\(scored) of the 4 needed days with a score", mix)
                     XCTAssertEqual(row.caption, "Only \(scored) of 7 days with a score last week. An average needs 4.", mix)
@@ -527,7 +529,7 @@ final class WeekReviewRuleTests: XCTestCase {
                        + (4..<7).map { day($0) })
         XCTAssertEqual(r.readinessLeftOut, 2)
         XCTAssertEqual(WeekReviewWording.mainRows(r)[0].caption,
-                       "Readiness was still calibrating or learning your usual range on 2 of 7 days, "
+                       "Readiness was still calibrating or learning your usual range on 2 of 4 days with a score, "
                        + "so it has no weekly average yet.")
     }
 

@@ -10,14 +10,17 @@ public enum TagShortList {
     /// The short list of someone who hasn't tapped any yet. After that these fill the places that are left.
     static let start: [TagKind] = [.lateMeal, .lateCaffeine, .alcohol, .workout, .travel, .highStress]
 
-    /// The tags to show for `day`, in the card's own order: the `count` tapped on the most other days since `windowDays`
-    /// days before it, each one that is on for `day`, and `always` (the tags of a running experiment, and those tapped while the card is on the screen). The
-    /// day itself doesn't count, so a tap never moves the other tags.
-    public static func tags(_ log: DayTagLog, on day: String, always: Set<TagKind> = []) -> [TagKind] {
+    /// The tags to show for `day`, in the card's own order: the `count` tapped on the most of the `windowDays` days up to
+    /// `today`, each one that is on for `day`, and `always` (the tags of an experiment on that day, and those tapped while
+    /// the card is on the screen). The window is the same on the page of a past day, so what someone started to use since is
+    /// there to add. `day` itself doesn't count, so a tap never takes another tag off the card.
+    public static func tags(_ log: DayTagLog, on day: String, today: String, always: Set<TagKind> = []) -> [TagKind] {
         var days: [TagKind: Int] = [:]
-        let first = IsoDay.days(day).map { $0 - windowDays } ?? .min
-        for other in log.days.keys where other != day && (IsoDay.days(other) ?? .min) >= first {
-            for tag in log.tags(on: other) { days[tag, default: 0] += 1 }
+        if let last = IsoDay.days(today) {
+            for (other, _) in log.days where other != day {
+                guard let d = IsoDay.days(other), (last - windowDays + 1...last).contains(d) else { continue }
+                for tag in log.tags(on: other) { days[tag, default: 0] += 1 }
+            }
         }
         // Equally often: those of `start` first, then the card's order.
         let order = start + TagKind.allCases.filter { !start.contains($0) }

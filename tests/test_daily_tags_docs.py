@@ -153,7 +153,7 @@ def test_the_tags_before_more():
     assert len(first) == count
     listed = ", ".join(first[:-1]) + " and " + first[-1]
     scores = _section("SCORES.md", "Daily tags")
-    assert f"First the {count} tags tapped on the most other days, counted from {window} days before the day shown" in scores
+    assert f"First the {count} tags tapped on the most of the last {window} days" in scores
     assert f"While fewer than {count} different tags were tapped in that time, {listed} fill the places that are left" in scores
     assert f'"More" shows all {len(_labels())} tags' in scores
     iphone = _flat((ROOT / "docs" / "IPHONE.md").read_text())
@@ -162,15 +162,20 @@ def test_the_tags_before_more():
     tour = re.search(r'Feature\(id: "your-tags".+?line: "([^"]+)"', (CORE / "FeatureTour.swift").read_text(), re.S).group(1)
     assert "under More" in tour and not [label for label in _labels() if label.lower() in tour.lower()]
     card = _flat(_card())
-    assert "let short = TagShortList.tags(log, on: day, always: tapped.union(asks.map(\\.tag)))" in card
+    assert "let short = TagShortList.tags(log, on: day, today: today, always: tapped.union(asks.map(\\.tag)))" in card
     # A tag that isn't tapped counts as not happened, so the card says that the ones behind "More" do too.
-    assert "Once you tap, the tags you leave out count as no, also those under More. " in TAGS.read_text()
+    assert "Once one is on, the tags you leave out count as no, also those under More. " in TAGS.read_text()
     assert 'the tags you leave out count as no, also those behind "More", and the card says so' in iphone
     # "More" stays away when it has neither tags nor the rule to show.
-    assert "if hidesTags || rows.isEmpty { MoreTagsButton(isOpen: $more, hidesTags: hidesTags) }" in card
+    assert "if more || hidesTags || rows.isEmpty { MoreTagsButton(isOpen: $more, hidesTags: hidesTags) }" in card
     # What was tapped here stays on the card until its day changes.
     assert "tapped.formUnion(previous.tags(on: day).union(log.tags(on: day)))" in card
     assert ".onChange(of: day) { _, _ in saveFailed = false undo = nil tapped = [] }" in card
+    # Its pictures: every tag with "More" open, and the card from its title down at the largest text size.
+    shots = (ROOT / "tools" / "ios_screenshots.sh").read_text()
+    assert 'shot "10a-all-tags-$look" all-tags ' in shots and 'shot "10a2-tags-largest-$look" tags ' in shots
+    today = (APP / "TodayView.swift").read_text()
+    assert '"tags", "end", "evening-tags", "all-tags",' in today and 'screen == "tags"' in today
 
 
 def test_the_tags_are_kept_in_their_own_file_next_to_ring_db():

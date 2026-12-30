@@ -41,7 +41,7 @@ final class SummaryModel: ObservableObject {
     /// Debug Simulator builds read the sample file named by RING_DIARY_DEMO_FILE instead of a
     /// folder, and never save anything. Phone builds don't contain this code.
     private(set) var isDemo = false
-    /// "end" scrolls the Today tab to the bottom, "note" to the Sleep card; "sleep-need" to Sleep debt and the last 14 nights; "drift" to the early-warning card (when the sample data has one); "scores", "night", "vitals", "activity", "day" and "timeline" scroll it
+    /// "end" scrolls the Today tab to the bottom, "note" to the Sleep card; "sleep-need" to Sleep debt and the last 14 nights; "drift" to the early-warning card (when the sample data has one); "scores", "night", "vitals", "activity", "day", "timeline" and "tags" scroll it
     /// to that card ("activity", "day" and "timeline" on yesterday, a whole day); "workouts" scrolls to two made-up Apple Watch workouts on yesterday's Activity card (with the switch on); "evening-tags" is "end" at 20:30, when a running experiment asks how much; "all-tags" is "end" with "More" open on Daily tags; "activity-today" scrolls to today's
     /// Activity card at 10:15 ("As of 07:42", the hours since then shaded as not synced yet); "activity-birds" is "activity" with the starlings over the step bar; "why-readiness" opens "Why this score?"; "chart-stages",
     /// "chart-overnight-hr", "chart-steps" (yesterday) and "chart-sleep-need" (the last 14 nights against the need) scroll to that chart's top, for the
