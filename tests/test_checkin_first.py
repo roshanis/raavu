@@ -72,12 +72,13 @@ def test_whether_the_score_was_seen_first_goes_by_all_that_can_show_it():
             "            if !Task.isCancelled { widget = placed }\n") in card
     placed = _body(_code(APP / "WidgetPublisher.swift"), "func exists()")
     assert "getCurrentConfigurations" in placed and "(try? found.get())?.isEmpty != true" in placed
-    # Today's page with its numbers open, another day's page, and Ask Raavu (`CheckInFirst.openDay`).
+    # Today's page with its numbers open, another day's page, Ask Raavu, and Settings with its report (`CheckInFirst.openDay`).
     today = _body(TODAY, "struct TodayView")
     noted = "scoresOpenDay = CheckInFirst.noted(day, was: scoresOpenDay)"
     assert ".onChange(of: openDay, initial: true) { _, day in\n                if let day, !ring.isDemo { " + noted in today
     asked = _body(today, "private var openDay: String?")
-    for part in ["today: dash.index?.today, selected: dash.selected, asking: asking, summary: ring.phoneSummary != nil",
+    for part in ["today: dash.index?.today, selected: dash.selected, asking: asking || showingSettings,",
+                 "summary: ring.phoneSummary != nil,",
                  "waits: { checkInWaits(day: $0, isToday: true) }"]:
         assert part in asked, part
     # Every other tab, also when it was open since the day before.

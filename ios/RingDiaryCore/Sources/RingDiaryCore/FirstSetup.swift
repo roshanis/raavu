@@ -43,6 +43,14 @@ public enum FirstSetup {
             case .saved: return "Your ring is ready"   // only when it is: `savedTitle`
             }
         }
+        /// Over the title: how far along setting up the ring is. The first question comes before it and the tour after it.
+        public var position: String {
+            switch self {
+            case .ready: return "Step 1 of 3"
+            case .looking, .nothingFound, .found, .connecting: return "Step 2 of 3"
+            case .saved: return "Step 3 of 3"
+            }
+        }
         /// The button that starts the search; nil while it runs, and once a ring is saved.
         public var search: String? {
             switch self {
@@ -102,7 +110,7 @@ public enum FirstSetup {
     public static let chooseAnotherTitle = "Choose another ring?"
     public static let chooseAnotherNote =
         "What Raavu has read from the ring saved now stays on this iPhone and counts as yours. If that ring is yours too, that's fine. "
-        + "If it's someone else's, delete it first: tap Cancel, finish this setup, then open Ring tab > Settings > Delete all my data. "
+        + "If it's someone else's, delete it first: tap Cancel, finish this setup, then open Raavu's Settings > Delete all my data. "
         + "Raavu then starts from the beginning, and you can choose your own ring."
     /// Above the list while a ring paired to this iPhone stands first in it, ahead of nearer ones.
     public static let pairedFirst = "The first ring is already paired to this iPhone. Check that it's yours."
@@ -136,12 +144,27 @@ public enum FirstSetup {
 
     /// While the tapped ring is connected to, and while its first sync runs on a ring iOS hasn't paired yet.
     public static let pairing = "If your iPhone asks to pair the ring, tap Pair."
+    /// While the tapped ring is connected to: lets it go and brings the list back. Letting go can take a few seconds.
+    public static let cancel = "Cancel"
+    public static let stopping = "Stopping…"
     /// The title in place of "Get your ring ready" while Raavu isn't allowed to use Bluetooth.
     public static let allowBluetooth = "Allow Bluetooth first"
     /// Under that title, over the button that opens Raavu's page there. Short, so the button is near at the largest text size.
     public static let allowBluetoothHow = "Turn on Bluetooth for Raavu in iPhone Settings."
     /// iPhone Settings, on Raavu's own page, where Bluetooth can be allowed.
     public static let openSettings = "Open iPhone Settings"
+
+    // MARK: how to wear the ring
+
+    /// A card under the saved ring, and a page of its own on the Ring tab.
+    public static let wearTitle = "How to wear your ring"
+    /// What the ring's maker advises for its rings, in our words. Nothing on how exact the readings get.
+    public static let wearing = [
+        "Charge it fully before the first night.",
+        "Your index finger is a good first choice. The middle or ring finger works too.",
+        "Turn it so that the sensors inside are on the palm side of your hand.",
+        "Wear it at the base of the finger, snug but comfortable. If it slides around or feels tight, try another finger.",
+    ]
 
     // MARK: the first sync
 

@@ -12,7 +12,7 @@ public enum AllDaysWording {
         "The file is made on this iPhone and leaves it only when you share it.",
     ]
     public static let button = "Share the file"
-    public static let privacyFooter = "Privacy mode is on. Turn it off in Ring tab > Settings > Display to make the file."
+    public static let privacyFooter = "Privacy mode is on. Turn it off in Raavu's Settings > Display to make the file."
     public static let making = "Making the file\u{2026}"
     public static let busy = "Your ring is syncing. Try again when the sync ends."
     public static let empty = "There are no readings on this iPhone yet."

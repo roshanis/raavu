@@ -259,7 +259,7 @@ Today's page on the phone asks "How did you feel this morning?" with four faces:
 
 **Before or after the score.** Since 0.7.1 an answer also keeps whether it came before or after Raavu showed that morning's Readiness (`CheckInFirst.order`, first part of [#150](https://github.com/roshanis/raavu/issues/150)). Nothing on screen uses it yet, it is in no export, and it changes no score.
 
-- **Before**: the numbers were covered while you answered, and nothing of Raavu's on this iPhone can have shown them that day: no page of Today with its numbers open (an earlier day's counts too), no Ask Raavu, no look at Trends or the Ring tab, and no Raavu widget. The day a page was last open is kept for this, the later one when a flight west brings the same day again. Until there is one, on the first day with 0.7.1, no answer is "before".
+- **Before**: the numbers were covered while you answered, and nothing of Raavu's on this iPhone can have shown them that day: no page of Today with its numbers open (an earlier day's counts too), no Ask Raavu, no look at Trends, the Ring tab or Settings, and no Raavu widget. The day a page was last open is kept for this, the later one when a flight west brings the same day again. Until there is one, on the first day with 0.7.1, no answer is "before".
 - **After**: the page that asked also showed that day's Readiness.
 - **Not known**: anything else, and every answer from before 0.7.1. Raavu can't see what another phone or the Mac showed.
 - A changed answer gets its own, so after the numbers were open it is never "before". A cleared one has none. A restored backup brings it along for the answers it adds.

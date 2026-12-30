@@ -7,7 +7,16 @@ final class SettingsLayoutTests: XCTestCase {
     func testTheOrderOfThePage() {
         XCTAssertEqual(SettingsLayout.Part.allCases,
                        [.mornings, .notifications, .dreams, .display, .health, .allDays, .doctorReport, .yourBackups,
-                        .setupCheck, .deleteAll, .about])
+                        .help, .deleteAll, .about])
+    }
+
+    /// Both addresses are the company's public ones. The links carry nothing about the person or their data.
+    func testHelpNamesWhereToWriteAndSendsNothingByItself() {
+        XCTAssertEqual(HelpWording.emailLink.absoluteString, "mailto:info@missiontheorylabs.com?subject=Raavu")
+        XCTAssertEqual(HelpWording.websiteLink.absoluteString, "https://missiontheorylabs.com")
+        for words in ["Check setup", "no readings, names or ids", "Raavu itself sends nothing", "TestFlight"] {
+            XCTAssertTrue(HelpWording.footer.contains(words), words)
+        }
     }
 
     func testTheNotesFollowTheWakeTime() {

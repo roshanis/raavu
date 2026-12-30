@@ -10,6 +10,8 @@ struct TrendsScreen: View {
     @EnvironmentObject var model: SummaryModel
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var dash: DashboardModel
+    /// The Settings page, opened by the gear.
+    @Binding var showingSettings: Bool
     /// This tab is the one in front, with no sheet over it.
     var inFront = true
     @Environment(\.scenePhase) private var scenePhase
@@ -73,7 +75,7 @@ struct TrendsScreen: View {
                             .pickerStyle(.segmented)
                             content(index)
                                 .privacyCover(privacyMode)
-                                .environment(\.pageInFront, inFront && !showDreams && !showExperiments && !sheetOpen)
+                                .environment(\.pageInFront, inFront && !showDreams && !showExperiments && !showingSettings && !sheetOpen)
                         } else if ring.syncProblem == .dataFromNewerVersion {
                             // The banner above already says why and what to do; nothing loads, so no card.
                             EmptyView()
@@ -152,6 +154,10 @@ struct TrendsScreen: View {
                 DreamDiaryPage(trends: dash.index?.trends ?? [], sample: model.isDemo)
             }
             .navigationDestination(isPresented: $showExperiments) { ExperimentsPage(dash: dash) }
+            .navigationDestination(isPresented: $showingSettings) { SettingsPage() }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { SettingsButton { showingSettings = true } }
+            }
             .task {
                 // Sample mode only: the diary with two made-up dreams, for a screenshot.
                 guard showsSampleDreams else { return }

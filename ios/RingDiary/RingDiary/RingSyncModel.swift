@@ -90,6 +90,8 @@ final class RingSyncModel: ObservableObject {
     /// The tapped ring that is being connected to for the first time; `isFinding` stays true meanwhile, so
     /// nothing else uses the link.
     @Published private(set) var connectingTo: RingCandidate?
+    /// Cancel was tapped while `connectingTo` is connected to; true until that ring is let go.
+    @Published private(set) var stopsConnecting = false
     /// A page holds the ring's link for itself (a Ring nearby session), from its start until its run has
     /// let the ring go (`endExclusiveUse`). While it is true no sync, pending connect, search for rings or
     /// test starts. Not behind any build flag.
@@ -406,7 +408,7 @@ final class RingSyncModel: ObservableObject {
         if let paired = link.pinnedRingIsPairedToThisPhone { pairedToThisPhone = paired }
     }
 
-    /// Ring tab > Settings > Setup check (#129): the check's lines, from what the app already holds and the
+    /// Check setup in Settings (#129): the check's lines, from what the app already holds and the
     /// database's integrity check. Reads no readings, sends nothing to the ring, starts no sync.
     func setupCheck(now: Date) async -> [SetupCheck.Line] {
         if !isDemo { openStoreIfNeeded() }
@@ -742,8 +744,11 @@ final class RingSyncModel: ObservableObject {
                 keep(candidate)
             }
             if end != .reached {
+                let wasCancelled = stopsConnecting
                 tryoutEnded()
-                choiceMessage = Self.tryoutMessage(end, bluetooth: bluetoothProblem, name: candidate.name, keeping: ringName)
+                if !wasCancelled {   // the person's own tap needs no explanation
+                    choiceMessage = Self.tryoutMessage(end, bluetooth: bluetoothProblem, name: candidate.name, keeping: ringName)
+                }
                 refreshPairing()
                 planAutomaticSync()
             }
@@ -751,10 +756,20 @@ final class RingSyncModel: ObservableObject {
         }
     }
 
+    /// Cancel while the tapped ring is connected to. The try lets the ring go by itself (`RingTryout`): it is not kept, no
+    /// request was sent to it, the ring chosen before stays, and the rings that were found are there again. A ring that
+    /// answered just before the tap is kept already, and its first sync goes on.
+    func stopConnecting() {
+        guard let tryoutTask else { return }
+        stopsConnecting = true
+        tryoutTask.cancel()
+    }
+
     private func tryoutEnded() {
         tryoutTask = nil
         isFinding = false
         connectingTo = nil
+        stopsConnecting = false
     }
 
     /// The tapped ring answered: it is now the chosen ring, and its first sync takes the open connection over.
@@ -2134,7 +2149,7 @@ final class RingSyncModel: ObservableObject {
         switch screen {
         case "ready": break
         case "example": setupStep = .example
-        case "tour", "tour-2", "tour-3", "tour-4":
+        case "tour", "tour-2", "tour-3", "tour-4", "tour-5":
             setupStep = .tour
             tourPage = (Int(screen.suffix(1)) ?? 1) - 1
         case "today-no-ring":   // the tabs, after "Open Raavu without a ring"

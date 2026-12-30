@@ -29,6 +29,21 @@ struct RingCandidateLabel: View {
     }
 }
 
+/// How to wear the ring, from its row on the Ring tab. The first setup shows the same lines under the saved ring.
+struct WearingPage: View {
+    var body: some View {
+        List {
+            Section {
+                ForEach(Array(FirstSetup.wearing.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
+            }
+            .listRowBackground(Surface.card)
+        }
+        .groupedPage()
+        .navigationTitle(FirstSetup.wearTitle)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 /// The question before a ring that may not be the one chosen before is tried ("Use this ring?"): on the Ring tab, and in
 /// the first setup after "Choose another ring".
 private struct AnotherRingQuestion: ViewModifier {
@@ -52,7 +67,7 @@ extension View {
     func asksBeforeAnotherRing() -> some View { modifier(AnotherRingQuestion()) }
 }
 
-/// The Ring tab's section for the ring itself: choosing it (Choose my ring), Ring nearby and what it records.
+/// The Ring tab's section for the ring itself: choosing it (Choose my ring), Ring nearby, how to wear it and what it records.
 /// Rings are listed by name only; a
 /// ring iOS has paired to this phone is marked "Paired to this iPhone", which is normal. Once a ring is chosen,
 /// each row says whether it is that ring; one that may not be is asked about first. Only the
@@ -98,6 +113,11 @@ struct RingSettingsSection: View {
                 } label: {
                     Label(NearbyWording.entry, systemImage: "wave.3.right")
                 }
+                NavigationLink {
+                    WearingPage()
+                } label: {
+                    Label(FirstSetup.wearTitle, systemImage: "hand.point.up.left")
+                }
             }
             if ring.isFinding {
                 HStack(spacing: Space.s) {
@@ -109,6 +129,10 @@ struct RingSettingsSection: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
+                if ring.connectingTo != nil {
+                    Button(ring.stopsConnecting ? FirstSetup.stopping : FirstSetup.cancel) { ring.stopConnecting() }
+                        .disabled(ring.stopsConnecting)
+                }
             }
             // Above the first ring, so it is read before one can be tapped, by eye and with VoiceOver.
             if !ring.candidates.isEmpty && ring.connectingTo == nil {

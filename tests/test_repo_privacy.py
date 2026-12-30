@@ -26,6 +26,8 @@ FORBIDDEN_NAMES = [
 HOME_PATH = re.compile(r"/Users/(?!<|\$|Shared\b|\{)[A-Za-z0-9._-]+")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 EMAIL_OK = re.compile(r"(?i)(noreply|no-reply)@|@users\.noreply\.github\.com$|@example\.(com|org|net)$")
+# The company's public address, which Help and feedback in the app shows to everyone (#242). No other address, and no person's.
+PUBLIC_CONTACT = "info@missiontheorylabs.com"
 MAC = re.compile(r"\b[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}\b")
 # Made-up addresses that name no device: all zeros or all F.
 MAC_OK = re.compile(r"^(?:00|[Ff]{2})(?:[:-](?:00|[Ff]{2})){5}$")
@@ -113,7 +115,7 @@ def test_no_private_details_in_tracked_text():
             if found:
                 problems.append(f"{name}: {what}")
         for found in EMAIL.finditer(text):
-            if not EMAIL_OK.search(found.group(0)):
+            if not EMAIL_OK.search(found.group(0)) and found.group(0) != PUBLIC_CONTACT:
                 problems.append(f"{name}: email address")
         if not name.startswith("tests/") and TEAM_SETTING.search(text):
             problems.append(f"{name}: an Apple team id in a build setting")

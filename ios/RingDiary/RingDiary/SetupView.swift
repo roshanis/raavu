@@ -149,7 +149,10 @@ private struct SetupRing: View {
         // From the tap on the ring to its first sync the page is deep green, also on a phone in light mode.
         let dark = phase == .connecting || phase == .saved
         SetupPage(back: saved || ring.isFinding ? nil : { ring.backToQuestion() }) {
-            SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync) : refused ? FirstSetup.allowBluetooth : phase.title)
+            VStack(alignment: .leading, spacing: Space.s) {
+                SetupNote(phase.position)
+                SetupTitle(phase == .saved ? FirstSetup.savedTitle(ring.firstSync) : refused ? FirstSetup.allowBluetooth : phase.title)
+            }
             if let problem = ring.choiceMessage { SetupProblem(refused ? FirstSetup.allowBluetoothHow : problem) }
             if phase == .saved, let settings { Button(FirstSetup.openSettings) { UIApplication.shared.open(settings) } }
             if let birds = FirstSetup.birds(phase, sync: ring.firstSync) {
@@ -189,6 +192,9 @@ private struct SetupRing: View {
                 } else {
                     SetupMainButton(search) { ring.findRing() }
                 }
+            } else if phase == .connecting {
+                SetupSecondButton(ring.stopsConnecting ? FirstSetup.stopping : FirstSetup.cancel) { ring.stopConnecting() }
+                    .disabled(ring.stopsConnecting)
             }
             if phase == .saved {
                 // A sync has the ring until it ends; the search would not start before that.
@@ -303,6 +309,8 @@ private struct SetupSaved: View {
     var body: some View {
         if ring.firstSync.isRunning, !ring.pairedToThisPhone { SetupPairing() }
         SetupFirstSync()
+        // Something to read while the first sync runs. Not while one is missing: that sync is the thing to do (`nextLines`).
+        if !ring.firstSync.offersSync { SetupWearing() }
         if !ring.firstSync.isRunning {
             VStack(alignment: .leading, spacing: Space.xl) {
                 ForEach(FirstSetup.nextLines(ring.firstSync)) { line in
@@ -315,6 +323,20 @@ private struct SetupSaved: View {
             }
             .dashCard()
         }
+    }
+}
+
+/// How to wear the ring, which stays on the Ring tab (`WearingPage`).
+private struct SetupWearing: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.l) {
+            Text(FirstSetup.wearTitle)
+                .font(DashFont.cardTitle)
+                .foregroundStyle(Ink.primary)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(Array(FirstSetup.wearing.enumerated()), id: \.offset) { SetupStepRow(number: $0.offset + 1, text: $0.element) }
+        }
+        .dashCard()
     }
 }
 
@@ -537,8 +559,8 @@ private struct SetupNote: View {
 }
 
 /// One numbered line: its number in a small disc, then the words. No symbol as well: the number is the one
-/// marker, and every line's words start at the same place.
-private struct SetupStepRow: View {
+/// marker, and every line's words start at the same place. Also on How to wear your ring.
+struct SetupStepRow: View {
     let number: Int
     let text: String
     @ScaledMetric(relativeTo: .footnote) private var badge: CGFloat = 26

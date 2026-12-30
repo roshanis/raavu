@@ -1,6 +1,7 @@
 // RingDiaryCore: which parts the Settings page shows and in which order, its short notes, and About's words.
 // The Ring tab holds the ring only (status, battery, choosing it, Ring nearby, what it records); since 0.6.0
-// everything else is on this page, behind the Settings button at the top of the Ring tab.
+// everything else is on this page, behind a gear at the top of the Ring tab and, since 0.7.6, of Today and Trends.
+// Texts call it "Raavu's Settings" and the other one "iPhone Settings": both have Notifications and Display.
 // Nothing here is about a Mac: "Your Mac" went in 0.7.6, and About says nothing about a Mac or Xcode builds.
 import Foundation
 
@@ -13,7 +14,9 @@ public enum SettingsLayout {
         case mornings, notifications, dreams, display, health, allDays, doctorReport
         /// This phone's own backups and Restore from a backup: for everyone.
         case yourBackups
-        case setupCheck, deleteAll, about
+        /// Check setup, and how to reach us (`HelpWording`).
+        case help
+        case deleteAll, about
     }
 
     /// Under "Wake-up time": when the morning's automatic sync reads the night, and that a lie-in is read again.

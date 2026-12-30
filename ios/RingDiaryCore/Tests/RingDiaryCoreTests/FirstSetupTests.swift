@@ -50,6 +50,23 @@ final class FirstSetupTests: XCTestCase {
         for phase in [FirstSetup.RingPhase.nothingFound, .found] { XCTAssertEqual(phase.search, "Look again") }
     }
 
+    /// Three steps, never back to an earlier one on the way to a saved ring.
+    func testTheSignSaysHowFarAlongSetupIs() {
+        let way: [FirstSetup.RingPhase] = [.ready, .looking, .nothingFound, .looking, .found, .connecting, .saved]
+        XCTAssertEqual(way.map(\.position), ["Step 1 of 3"] + Array(repeating: "Step 2 of 3", count: 5) + ["Step 3 of 3"])
+        XCTAssertEqual(Set(way), Set(FirstSetup.RingPhase.allCases))
+    }
+
+    /// Which finger, which way round, how snug, and charged first (#238). General advice: it promises nothing about the readings.
+    func testHowToWearTheRing() {
+        let words = FirstSetup.wearing.joined(separator: " ")
+        for part in ["Charge it fully before the first night", "index finger", "palm side", "snug but comfortable"] {
+            XCTAssertTrue(words.contains(part), part)
+        }
+        for promise in ["accura", "precis", "reading", "better", "correct"] { XCTAssertFalse(words.lowercased().contains(promise), promise) }
+        for line in FirstSetup.wearing { XCTAssertLessThanOrEqual(line.count, 115, line) }
+    }
+
     /// The short words name everything the ring is set to record, and nothing that is turned off.
     func testTheChangesNameWhatTheRingWillRecord() {
         for stress in [true, false] {
@@ -239,7 +256,7 @@ final class FirstSetupTests: XCTestCase {
             XCTAssertEqual(here.prefix(100), usual.prefix(100))
         }
         // Somebody else's ring may have been read already: its readings don't go by themselves.
-        for words in ["stays on this iPhone and counts as yours", "someone else's", "Ring tab > Settings > Delete all my data"] {
+        for words in ["stays on this iPhone and counts as yours", "someone else's", "Raavu's Settings > Delete all my data"] {
             XCTAssertTrue(FirstSetup.chooseAnotherNote.contains(words), words)
         }
         // An answer is missing, but not necessarily one with history.

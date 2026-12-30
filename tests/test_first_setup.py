@@ -62,6 +62,43 @@ def test_the_pairing_request_is_announced_while_ios_may_ask():
     assert "Text(FirstSetup.pairing)" in _view("SetupPairing")
 
 
+def test_connecting_can_be_cancelled_and_keeps_nothing():
+    """That a stopped try keeps nothing and sends nothing is RingTryoutTests' (Swift)."""
+    ring = _view("SetupRing")
+    buttons = ring[ring.index("} buttons: {"):]
+    cancel = "(ring.stopsConnecting ? FirstSetup.stopping : FirstSetup.cancel) { ring.stopConnecting() }"
+    assert "} else if phase == .connecting {\n                SetupSecondButton" + cancel in buttons
+    # Also on the Ring tab, where a ring can be tapped too.
+    section = (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
+    assert re.search(r"if ring\.connectingTo != nil \{\n\s+Button" + re.escape(cancel), section)
+    stop = _func("func stopConnecting()")
+    assert stop.index("guard let tryoutTask else { return }") < stop.index("tryoutTask.cancel()")
+    for other in ("keep", "pinStore", "trialPins", "candidates", "searched", "connectingTo", "isFinding"):
+        assert other not in stop, other
+    # Only the person's own Cancel is without a message; iOS ending the wait still says why.
+    choose = _func("func choose(_ candidate")
+    order = [choose.index("let wasCancelled = stopsConnecting"), choose.rindex("tryoutEnded()"), choose.index("if !wasCancelled {"),
+             choose.index("choiceMessage = Self.tryoutMessage(")]
+    assert order == sorted(order)
+    assert "stopsConnecting = false" in _func("private func tryoutEnded()")
+    assert MODEL.count("stopsConnecting = true") == 1
+
+
+def test_every_screen_of_the_ring_says_how_far_along_it_is():
+    ring = _view("SetupRing")
+    assert ring.index("SetupNote(phase.position)") < ring.index("SetupTitle(")
+
+
+def test_how_to_wear_the_ring_is_in_setup_and_stays_on_the_ring_tab():
+    saved = _view("SetupSaved")
+    # While the first sync runs and after it; not while one is missing, which is the one thing to do then.
+    assert saved.index("SetupFirstSync()") < saved.index("if !ring.firstSync.offersSync { SetupWearing() }") < saved.index("FirstSetup.nextLines(")
+    section = (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
+    assert re.search(r"NavigationLink \{\n\s+WearingPage\(\)\n\s+\} label: \{\n\s+Label\(FirstSetup\.wearTitle,", section)
+    for view in (_view("SetupWearing"), section[section.index("struct WearingPage"):section.index("private struct AnotherRingQuestion")]):
+        assert "FirstSetup.wearing.enumerated()" in view and "FirstSetup.wearTitle" in view
+
+
 def test_bluetooth_refused_has_a_way_to_iphone_settings():
     ring = _view("SetupRing")
     assert "let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil" in ring
@@ -215,7 +252,7 @@ def test_the_flock_stops_when_nobody_sees_it_and_is_hidden_from_voiceover():
 def test_every_setup_screen_has_a_picture():
     shots = (ROOT / "tools/ios_screenshots.sh").read_text(encoding="utf-8")
     pages = "ready looking nothing refused ring another lookalikes connecting failed syncing unfinished clock-pending " \
-            "settings-pending synced example tour tour-2 tour-3 tour-4 today-no-ring today-first-day"
+            "settings-pending synced example tour tour-2 tour-3 tour-4 tour-5 today-no-ring today-first-day"
     assert f"for page in {pages}; do" in shots
     demo = MODEL[MODEL.index("private func loadDemoSetup("):]
     for page in pages.split():

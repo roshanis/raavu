@@ -44,9 +44,9 @@ def test_this_phones_own_backups_are_for_everyone():
     screen = _code(APP / "SettingsPage.swift")
     call = "BackupSection(backups: ring.backups, choosing: $pickingBackups, restoring: $pickingRestoreFile)"
     assert screen.count(call) == 1
-    # Not inside any `if`: the line sits at the List's own depth, like SetupCheckSection().
+    # Not inside any `if`: the line sits at the List's own depth, like HelpSection().
     line = next(l for l in screen.splitlines() if call in l)
-    check = next(l for l in screen.splitlines() if "SetupCheckSection()" in l)
+    check = next(l for l in screen.splitlines() if "HelpSection()" in l)
     assert len(line) - len(line.lstrip()) == len(check) - len(check.lstrip())
 
 

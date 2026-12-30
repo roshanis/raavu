@@ -65,7 +65,7 @@ public enum RingTryoutEnd: Equatable, Sendable {
     case reached
     /// It could not be connected to, or it is not a ring of this kind. It was let go and the try dropped.
     case notReached(RingLinkError)
-    /// Stopped by the app. It was let go and the try dropped.
+    /// Stopped: the person tapped Cancel, or the background time ran out. It was let go and the try dropped.
     case cancelled
 }
 

@@ -290,6 +290,7 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
     assert ("        .onChange(of: ring.requestedTab, initial: true) { _, requested in\n"
             "            guard let requested else { return }\n"
             "            if requested == .today { showExperiments = false }\n"
+            "            if requested == settingsTab { settingsTab = nil }\n"
             "            tab = requested\n"
             "            ring.requestedTab = nil\n"
             "        }\n" in main)
