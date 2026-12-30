@@ -1977,8 +1977,9 @@ enum DayTagStore {
     }
 }
 
-/// The Daily tags card (docs/SCORES.md "Daily tags"): the tags for `day`, then each tag with enough nights
-/// next to the other nights, or, before any has enough, how far along it is. A running experiment on a tag has a row
+/// The Daily tags card (docs/SCORES.md "Daily tags"): the tags for `day`, those tapped most often with the rest behind
+/// "More" (`TagShortList`), then each tag with enough nights next to the other nights, or, before any has enough, how
+/// far along they are: in one sentence, and with the whole rule once "More" is open. A running experiment on a tag has a row
 /// under the tags that asks how much or how late (docs/SCORES.md "Personal experiments"). The tags are read from
 /// day-tags.json when the card appears (not with `readsFile` false: sample mode) and written after each tap.
 /// With `saves` false (sample mode, and the dimmed copy of the previous day) a tap changes the screen only.
@@ -1999,16 +2000,23 @@ struct DailyTagsCard: View {
     let evening: Bool
     /// Goes up when a restored backup added entries, so that the card reads them.
     let version: Int
+    /// Starts with every tag on the card, for a screenshot in sample mode.
+    var opensMore = false
     /// Nil until the file is read.
     @State private var contents: DayTagFile.Contents? = nil
     @State private var experiments = ExperimentLog()
     @State private var saveFailed = false
     /// This day before the last tap on it, for one-tap undo.
     @State private var undo: DayTagUndo? = nil
+    /// Whether every tag is on the card, with the whole rule of the comparisons under them. Kept nowhere.
+    @State private var more = false
+    /// The tags tapped for `day` while the card is on the screen: one that is tapped off again stays where it is.
+    @State private var tapped: Set<TagKind> = []
 
     var body: some View {
         DashCard(title: "Daily tags") {
             if let contents, let log = contents.shownLog {
+                let rows = TagComparison.rows(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
                 VStack(alignment: .leading, spacing: Space.m) {
                     if let notice = contents.notice {
                         ChartCaption(notice)
@@ -2017,8 +2025,10 @@ struct DailyTagsCard: View {
                     if let note {
                         ChartCaption(note)
                     }
+                    let asks = ExperimentAsk.all(experiments, on: day)
+                    let short = TagShortList.tags(log, on: day, today: today, always: tapped.union(asks.map(\.tag)))
                     TagFlow(spacing: Space.s) {
-                        ForEach(TagKind.allCases, id: \.self) { tag in
+                        ForEach(more ? TagKind.allCases : short, id: \.self) { tag in
                             TagButton(label: tag.label, symbol: tag.symbol, isOn: log.tags(on: day).contains(tag)) {
                                 change { $0.toggle(tag, on: day) }
                             }
@@ -2026,8 +2036,14 @@ struct DailyTagsCard: View {
                         TagButton(label: DayTagLog.nothingLabel, symbol: "minus.circle", isOn: log.isNothing(on: day)) {
                             change { $0.toggleNothing(on: day) }
                         }
+                        // With every tag on the card and a comparison under them, it would have nothing to show. "Less" stays
+                        // until it is tapped, so it doesn't vanish when the last of the tags is tapped.
+                        let hidesTags = short.count < TagKind.allCases.count
+                        if more || hidesTags || rows.isEmpty {
+                            MoreTagsButton(isOpen: $more, hidesTags: hidesTags)
+                        }
                     }
-                    ForEach(ExperimentAsk.all(experiments, on: day)) { ask in
+                    ForEach(asks) { ask in
                         ExperimentAskRow(ask: ask, answer: log.answer(for: ask.tag, on: day),
                                          isOpen: ask.isOpen(log, on: day, evening: evening)) { answer in
                             change { $0.pick(answer, for: ask.tag, on: day) }
@@ -2052,7 +2068,7 @@ struct DailyTagsCard: View {
                         }
                     }
                 }
-                comparisons(log)
+                comparisons(rows, log)
             } else if contents == .unreadable {
                 VStack(spacing: Space.s) {
                     EmptyState(TagComparison.unreadable, symbol: "tag", context: "Daily tags")
@@ -2066,11 +2082,15 @@ struct DailyTagsCard: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .onAppear { load() }
+        .onAppear {
+            load()
+            if opensMore { more = true }
+        }
         .onChange(of: version) { _, _ in load() }
         .onChange(of: day) { _, _ in
             saveFailed = false
             undo = nil
+            tapped = []
         }
     }
 
@@ -2090,16 +2110,17 @@ struct DailyTagsCard: View {
         experiments = ExperimentStore.read().shownLog ?? ExperimentLog()
     }
 
+    private var nights: [TagComparison.Night] {
+        trends.map { TagComparison.Night(day: $0.iso, inBedMinutes: $0.nightMinutes, restingHR: $0.restingHR) }
+    }
+
     /// Each tag with enough nights, one sentence for each measure, then the footer; before that, the line
     /// that says how far along the tags are.
-    @ViewBuilder private func comparisons(_ log: DayTagLog) -> some View {
-        let nights = trends.map {
-            TagComparison.Night(day: $0.iso, inBedMinutes: $0.nightMinutes, restingHR: $0.restingHR)
-        }
-        let rows = TagComparison.rows(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
+    @ViewBuilder private func comparisons(_ rows: [TagComparison.Row], _ log: DayTagLog) -> some View {
         if rows.isEmpty {
             let progress = TagComparison.progress(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
-            ChartCaption(TagComparison.progressLine(days: progress.days, tags: progress.tags, later: progress.later))
+            ChartCaption(more ? TagComparison.progressLine(days: progress.days, tags: progress.tags, later: progress.later)
+                         : TagComparison.progressShort(days: progress.days))
         } else {
             VStack(alignment: .leading, spacing: Space.l) {
                 ForEach(rows, id: \.tag) { row in
@@ -2132,6 +2153,7 @@ struct DailyTagsCard: View {
             return
         }
         let next = recordUndo ? DayTagUndo(day: day, before: previous, after: log) : nil
+        tapped.formUnion(previous.tags(on: day).union(log.tags(on: day)))
         guard saves else {
             (contents, undo) = (.log(log), next)
             return
@@ -2213,6 +2235,30 @@ struct TagButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// "More" at the end of the tags, and "Less" once everything is there. It has no outline, so it doesn't look like one more tag.
+private struct MoreTagsButton: View {
+    @Binding var isOpen: Bool
+    /// Whether there are tags behind it, or only the rule of the comparisons.
+    let hidesTags: Bool
+
+    var body: some View {
+        Button { isOpen.toggle() } label: {
+            HStack(spacing: Space.xs) {
+                Text(isOpen ? "Less" : "More")
+                Image(systemName: isOpen ? "chevron.up" : "chevron.down").imageScale(.small).accessibilityHidden(true)
+            }
+            .font(DashFont.body)
+            .foregroundStyle(Ink.secondary)
+            .padding(.horizontal, Space.m)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isOpen ? "Less, Daily tags" : "More, Daily tags")
+        .accessibilityHint(isOpen ? "" : hidesTags ? "Shows the rest of the tags, before this button" : "Shows how the comparisons work")
     }
 }
 

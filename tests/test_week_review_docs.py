@@ -183,6 +183,7 @@ def test_the_last_week_card_has_its_screenshot():
             '                }\n'
             '                .tint(Ink.secondary)\n'
             '                .id("trends-week-more")\n'
+            '                missing(main)\n'
             '                ChartCaption(WeekReviewWording.caption)\n') in card
     assert card.index("DisclosureGroup(isExpanded: $more)") < card.index('.id("trends-week-more")') \
         < card.index("ChartCaption(WeekReviewWording.caption)")
@@ -193,6 +194,19 @@ def test_the_last_week_card_has_its_screenshot():
     for doc in ("IPHONE.md", "APP-DESIGN.md"):
         text = (ROOT / "docs" / doc).read_text()
         assert "`trends-week`" in text and "`trends-week-more`" in text, doc
+
+
+def test_a_row_without_a_value_is_one_line():
+    """The card draws only the rows that have a value, and one line for the others after each of its two lists."""
+    card = " ".join(_code(CARD).split())
+    assert "let shown = list.filter { $0.missing == nil }" in card
+    assert "if let line = WeekReviewWording.missingLine(list) { ChartCaption(line) }" in card
+    assert card.count("rows(main)") == card.count("missing(main)") == 1
+    assert card.count("rows(others) missing(others)") == 1
+    assert "–" not in card
+    line = "Readiness (still learning your usual on 7 of 7 days with a score)"
+    for doc in ("SCORES.md", "IPHONE.md"):
+        assert f"No value for last week: {line}" in (ROOT / "docs" / doc).read_text(), doc
 
 
 def test_the_weekly_notification_has_no_numbers():

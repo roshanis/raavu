@@ -504,10 +504,12 @@ public enum TagComparison {
 
     // MARK: wording
 
-    /// "Tap what happened on Thu 19 Nov, or Nothing to tag. It is compared with the night after it."
+    /// "Tap what happened on Thu 19 Nov, or Nothing to tag. Once one is on, the tags you leave out count as no, also those
+    /// under More. The day is compared with the night after it."
     public static func prompt(day: String, locale: Locale = .current) -> String {
         "Tap what happened on \(DashboardWording.longDay(day, locale: locale)), or \(DayTagLog.nothingLabel). "
-            + "It is compared with the night after it."
+            + "Once one is on, the tags you leave out count as no, also those under More. "
+            + "The day is compared with the night after it."
     }
 
     public static let footer = "These compare your own nights of the last \(windowDays) days. Days differ for many "
@@ -563,6 +565,18 @@ public enum TagComparison {
             + "\(shown(c.other)) on \(c.otherNights) other nights."
         if c.direction == .notClear { return line + " " + chance }
         return c.dayType?.basis.map { line + " " + $0 } ?? line
+    }
+
+    /// `progressLine` in short, while the rest of the tags and the whole rule are behind "More": "Comparisons need
+    /// at least 21 of the last 30 days with a tap and a night after them. So far: 9." From 21 such days on it says what
+    /// one tag needs: with 21 days of the same tag it is the days without it that are missing.
+    public static func progressShort(days: Int) -> String {
+        let least = minTagged + minOther
+        guard days < least else {
+            return "A comparison needs \(minTagged) days with a tag and \(minOther) without it. No tag has both yet."
+        }
+        return "Comparisons need at least \(least) of the last \(windowDays) days with a tap and a night after them."
+            + (days > 0 ? " So far: \(days)." : "")
     }
 
     /// Why there are fewer other days for a tag that 0.7.0 didn't offer.

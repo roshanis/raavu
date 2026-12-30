@@ -821,7 +821,8 @@ struct TodayView: View {
                     DailyTagsCard(day: tags.day, note: tags.note, today: clockDay, lastNightIn: ring.lastNightIn(at: now),
                                   trends: dash.index?.trends ?? [], saves: live && !ring.isDemo, readsFile: !ring.isDemo,
                                   evening: ExperimentAsk.asks(day: tags.day, today: clockDay, minuteOfDay: minute),
-                                  version: ring.entriesVersion)
+                                  version: ring.entriesVersion,
+                                  opensMore: ring.isDemo && model.demoScreen == "all-tags")
                 }
                 .id("tags")
             case .stepsNow:
@@ -986,14 +987,14 @@ struct TodayView: View {
             showExperiments = true
         }
         guard model.isDemo, let screen = model.demoScreen,
-              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-birds", "workouts", "day", "end", "evening-tags",
+              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-birds", "workouts", "day", "timeline", "tags", "end", "evening-tags", "all-tags",
                "chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]
                   .contains(screen)
         else { return }
         for _ in 0..<30 where dash.page == nil {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        if ["activity", "activity-birds", "workouts", "day", "chart-steps"].contains(screen) {
+        if ["activity", "activity-birds", "workouts", "day", "timeline", "chart-steps"].contains(screen) {
             // A whole day: yesterday. This morning's today has only begun (the sample sync is at 07:42),
             // as it would on a real phone at that hour.
             let today = dash.page?.iso
@@ -1004,7 +1005,7 @@ struct TodayView: View {
         }
         try? await Task.sleep(for: .milliseconds(400))
         switch screen {
-        case "end", "evening-tags": proxy.scrollTo("end", anchor: .bottom)
+        case "end", "evening-tags", "all-tags": proxy.scrollTo("end", anchor: .bottom)
         // The score cards from the Readiness card down (the hero, now with the vitals strip, is too tall
         // to keep in view as well).
         case "scores", "folded": proxy.scrollTo("Readiness", anchor: .top)
@@ -1023,7 +1024,8 @@ struct TodayView: View {
         }
         // The large-text shots (08f): each chart from its title down. The cards above are laid out lazily and
         // grow at large text sizes once they are measured, so the first scroll can stop short: scroll again.
-        if screen.hasPrefix("chart-") {
+        // Daily tags (10a2) the same way.
+        if screen.hasPrefix("chart-") || screen == "tags" {
             try? await Task.sleep(for: .milliseconds(600))
             proxy.scrollTo(screen, anchor: .top)
         }

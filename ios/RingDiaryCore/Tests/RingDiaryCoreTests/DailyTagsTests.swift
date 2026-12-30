@@ -576,7 +576,8 @@ final class DailyTagsTests: XCTestCase {
         let gb = Locale(identifier: "en_GB")
         XCTAssertEqual(TagComparison.prompt(day: "2026-11-19", locale: gb),
                        "Tap what happened on " + DashboardWording.longDay("2026-11-19", locale: gb)
-                           + ", or Nothing to tag. It is compared with the night after it.")
+                           + ", or Nothing to tag. Once one is on, the tags you leave out count as no, also those under More. "
+                           + "The day is compared with the night after it.")
         XCTAssertTrue(DashboardWording.longDay("2026-11-19", locale: gb).contains("19 Nov"))
         let start = "Comparisons use the nights of the last 30 days. Only days with a tap count (a tag, or Nothing to "
             + "tag). They start once a tag has 7 such days with a night after them, and there are 14 other such days."
@@ -584,6 +585,19 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual(TagComparison.progressLine(days: 5, tags: [(.lateMeal, 1), (.travel, 3)]),
                        start + " There are 5 such days now: Late meal 1, Travel 3.")
         XCTAssertEqual(TagComparison.progressLine(days: 1, tags: []), start + " There is 1 such day now.")
+        // The same in one sentence, while the rule is behind "More": 7 days with a tag and 14 others are at least 21.
+        // Only the last 30 days count, so the number can stand still or fall.
+        XCTAssertEqual(TagComparison.progressShort(days: 0),
+                       "Comparisons need at least 21 of the last 30 days with a tap and a night after them.")
+        XCTAssertEqual(TagComparison.progressShort(days: 1),
+                       "Comparisons need at least 21 of the last 30 days with a tap and a night after them. So far: 1.")
+        XCTAssertEqual(TagComparison.progressShort(days: 20),
+                       "Comparisons need at least 21 of the last 30 days with a tap and a night after them. So far: 20.")
+        // From 21 on it can be either kind of day that is missing.
+        for days in [21, 29] {
+            XCTAssertEqual(TagComparison.progressShort(days: days),
+                           "A comparison needs 7 days with a tag and 14 without it. No tag has both yet.")
+        }
         XCTAssertEqual(TagComparison.footer, "These compare your own nights of the last 30 days. Days differ for many "
                            + "reasons, so this does not show what a tag does.")
         XCTAssertEqual(TagComparison.unknownLine(1), "This day also has 1 tag from another version of the app.")
@@ -594,6 +608,7 @@ final class DailyTagsTests: XCTestCase {
     func testWellnessWordingOnly() {
         var texts = [TagComparison.prompt(day: "2026-11-19"), TagComparison.footer, DayTagLog.nothingLabel,
                      TagComparison.progressLine(days: 5, tags: [(.travel, 3)]), TagComparison.damagedNotice,
+                     TagComparison.progressShort(days: 5), TagComparison.progressShort(days: 25),
                      TagComparison.unreadable, TagComparison.saveFailed, TagComparison.unknownLine(2),
                      TagComparison.tagDay(page: "2026-11-21", today: "2026-11-21", minuteOfDay: 0,
                                           wakeMinute: 450).note ?? ""]

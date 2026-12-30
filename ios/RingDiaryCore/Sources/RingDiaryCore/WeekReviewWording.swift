@@ -83,12 +83,16 @@ public enum WeekReviewWording {
         public var value: String               // "–" without a week value, "" for the extremes row
         public var caption: String
         public var spoken: String
+        /// Why there is no week value, in a few words for `missingLine`: "3 of the 4 needed nights". Nil for a row that
+        /// has one, and for the extremes row, which has no value to miss.
+        public var missing: String?
 
-        init(id: String, title: String, value: String, caption: String) {
+        init(id: String, title: String, value: String, caption: String, missing: String? = nil) {
             self.id = id
             self.title = title
             self.value = value
             self.caption = caption
+            self.missing = missing
             // "{title}, {value or "no average"}. {caption}"; the extremes row has no value to read.
             let shown = value == "–" ? "no average" : value
             let head = shown.isEmpty ? title + "." : "\(title), \(shown)."
@@ -112,6 +116,14 @@ public enum WeekReviewWording {
                                 + "Lowest \(DashboardWording.longDay(low.iso, locale: locale)) (\(low.value))."))
         }
         return rows
+    }
+
+    /// The rows without a week value in one line, for the end of a list that draws only the others (the iPhone's card):
+    /// "No value for last week: Readiness (still learning your usual on 7 of 7 days with a score) and Activity (3 of the
+    /// 4 needed days with steps and a score)." Nil when every row has a value.
+    public static func missingLine(_ rows: [Row]) -> String? {
+        let without = rows.compactMap { row in row.missing.map { "\(row.title) (\($0))" } }
+        return without.isEmpty ? nil : "No value for last week: \(list(without))."
     }
 
     // MARK: the parts
@@ -176,15 +188,20 @@ public enum WeekReviewWording {
         let f = fact(r, kind)
         let id = kind.rawValue, title = name(kind)
         guard let w = f.week else {
-            if kind == .readiness && r.readinessLeftOut > 0 {
+            // Days left out while Readiness was learning are the reason only when they would have made enough days. With
+            // fewer it is short of days with a score, like any other, whether it was learning or not.
+            let learning = kind == .readiness ? r.readinessLeftOut : 0, scored = f.weekCount + learning
+            if learning > 0 && scored >= WeekReview.minWeekDays {
                 return Row(id: id, title: title, value: "–",
                            caption: "Readiness was still calibrating or learning your usual range on "
-                               + "\(r.readinessLeftOut) of \(WeekReview.weekDays) days, so it has no weekly "
-                               + "average yet.")
+                               + "\(learning) of \(scored) days with a score, so it has no weekly "
+                               + "average yet.",
+                           missing: "still learning your usual on \(learning) of \(scored) days with a score")
             }
             return Row(id: id, title: title, value: "–",
-                       caption: "Only \(f.weekCount) of \(WeekReview.weekDays) \(nouns(kind)) last week. "
-                           + "An average needs \(WeekReview.minWeekDays).")
+                       caption: "Only \(scored) of \(WeekReview.weekDays) \(nouns(kind)) last week. "
+                           + "An average needs \(WeekReview.minWeekDays).",
+                       missing: "\(scored) of the \(WeekReview.minWeekDays) needed \(nouns(kind))")
         }
         var caption: String
         if let b = f.before, let dir = f.direction {
@@ -227,7 +244,8 @@ public enum WeekReviewWording {
         guard let value = SleepBalanceWording.regularityValue(r.regularity) else {
             return Row(id: "regularity", title: title, value: "–",
                        caption: "Only \(r.regularityNights) of \(WeekReview.weekDays) nights last week. "
-                           + "Regularity needs \(WeekReview.minWeekDays).")
+                           + "Regularity needs \(WeekReview.minWeekDays).",
+                       missing: "\(r.regularityNights) of the \(WeekReview.minWeekDays) needed nights")
         }
         var caption = ""
         if let bed = r.bedtimeMinute, let wake = r.wakeTimeMinute {

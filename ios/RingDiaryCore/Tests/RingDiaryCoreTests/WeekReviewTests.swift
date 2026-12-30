@@ -474,11 +474,41 @@ final class WeekReviewRuleTests: XCTestCase {
         XCTAssertEqual(r.readinessLeftOut, 4)
         let row = WeekReviewWording.mainRows(r)[0]
         XCTAssertEqual(row.value, "–")
-        XCTAssertEqual(row.caption, "Readiness was still calibrating or learning your usual range on 4 of 7 days, "
+        XCTAssertEqual(row.caption, "Readiness was still calibrating or learning your usual range on 4 of 7 days with a score, "
                        + "so it has no weekly average yet.")
         // 3 counting days are too few; with the learning 85s, there would be a highest and a lowest.
         XCTAssertNil(r.highestReadiness)
         XCTAssertNil(r.lowestReadiness)
+    }
+
+    /// Every mix of days that count, days with a score while Readiness was calibrating or learning, and days without one
+    /// (every second of those was learning as well, which says nothing about a score that isn't there):
+    /// learning is named only when it is why there is no value, so when those days would have made up the 4.
+    func testLearningIsTheReasonOnlyWhenThoseDaysWouldHaveBeenEnough() {
+        for counted in 0...7 {
+            for learning in 0...(7 - counted) {
+                let r = review((0..<7).map { b in
+                    day(b) {
+                        if b < counted + learning { $0.readiness = 80 } else { $0.readinessLearning = b % 2 == 0 }
+                        if b >= counted && b < counted + learning {
+                            if b % 2 == 0 { $0.readinessLearning = true } else { $0.readinessCalibrating = true }
+                        }
+                    }
+                })
+                let row = WeekReviewWording.mainRows(r)[0], mix = "\(counted) counted, \(learning) learning"
+                let scored = counted + learning
+                if counted >= 4 {
+                    XCTAssertNil(row.missing, mix)
+                } else if scored >= 4 {
+                    XCTAssertEqual(row.missing, "still learning your usual on \(learning) of \(scored) days with a score", mix)
+                    XCTAssertEqual(row.caption, "Readiness was still calibrating or learning your usual range on \(learning) of "
+                                   + "\(scored) days with a score, so it has no weekly average yet.", mix)
+                } else {
+                    XCTAssertEqual(row.missing, "\(scored) of the 4 needed days with a score", mix)
+                    XCTAssertEqual(row.caption, "Only \(scored) of 7 days with a score last week. An average needs 4.", mix)
+                }
+            }
+        }
     }
 
     func testOnlyLeftOutDaysWithAScoreAreCounted() {
@@ -499,7 +529,7 @@ final class WeekReviewRuleTests: XCTestCase {
                        + (4..<7).map { day($0) })
         XCTAssertEqual(r.readinessLeftOut, 2)
         XCTAssertEqual(WeekReviewWording.mainRows(r)[0].caption,
-                       "Readiness was still calibrating or learning your usual range on 2 of 7 days, "
+                       "Readiness was still calibrating or learning your usual range on 2 of 4 days with a score, "
                        + "so it has no weekly average yet.")
     }
 
@@ -1129,6 +1159,42 @@ final class WeekReviewWordingTests: XCTestCase {
         XCTAssertEqual(e.spoken, "Readiness high and low. " + e.caption)
     }
 
+    /// What has no value is named in one line with its reason, and nothing else is.
+    func testMissingLine() {
+        var r = blank([.sleep: fact(94, 99, .lower, 5), .activity: fact(nil, weekCount: 3), .steps: fact(8400)])
+        r.readinessLeftOut = 7
+        XCTAssertEqual(WeekReviewWording.missingLine(WeekReviewWording.mainRows(r)),
+                       "No value for last week: Readiness (still learning your usual on 7 of 7 days with a score) and "
+                       + "Activity (3 of the 4 needed days with steps and a score).")
+        r.facts[.asleep] = fact(nil, weekCount: 2)
+        r.regularityNights = 2
+        r.facts[.restingHR] = fact(nil, weekCount: 1)
+        XCTAssertEqual(WeekReviewWording.missingLine(WeekReviewWording.moreRows(r)),
+                       "No value for last week: Time asleep (2 of the 4 needed nights), Bed and wake times (2 of the 4 needed "
+                       + "nights), Resting heart rate (1 of the 4 needed nights with a reading) and HRV (0 of the 4 needed "
+                       + "nights with a reading).")
+        // Readiness without a single day left out is short of days like any other.
+        r.readinessLeftOut = 0
+        r.facts[.readiness] = fact(nil, weekCount: 2)
+        r.facts[.activity] = fact(81, 80, .same, 1)
+        XCTAssertEqual(WeekReviewWording.missingLine(WeekReviewWording.mainRows(r)),
+                       "No value for last week: Readiness (2 of the 4 needed days with a score).")
+        // Once there is a value the row is back and the line is gone.
+        r.facts[.readiness] = fact(78, 71, .higher, 7)
+        XCTAssertNil(WeekReviewWording.missingLine(WeekReviewWording.mainRows(r)))
+        XCTAssertNil(WeekReviewWording.missingLine([]))
+    }
+
+    /// Exactly the rows that read "–" are missing: Readiness high and low has no value either, and stays.
+    func testOnlyARowWithoutItsValueIsMissing() {
+        var r = blank([.sleep: fact(94), .hrv: fact(42)])
+        r.highestReadiness = WeekExtreme(iso: "2026-11-12", value: 88)
+        r.lowestReadiness = WeekExtreme(iso: "2026-11-14", value: 61)
+        let rows = WeekReviewWording.mainRows(r) + WeekReviewWording.moreRows(r)
+        for row in rows { XCTAssertEqual(row.missing != nil, row.value == "–", row.id) }
+        XCTAssertEqual(rows.filter { $0.missing == nil }.map(\.id), ["sleep", "hrv", "extremes"])
+    }
+
     func testNoTextHasAnEmDashOrDoctorOrA12HourClock() throws {
         var g = SplitMix64(state: 1115)
         let clock = try NSRegularExpression(pattern: #"\d+:\d+"#)
@@ -1161,7 +1227,9 @@ final class WeekReviewWordingTests: XCTestCase {
                          WeekReviewWording.range(r), WeekReviewWording.headline(r), WeekReviewWording.coverage(r)]
             for row in WeekReviewWording.mainRows(r) + WeekReviewWording.moreRows(r) {
                 texts += [row.title, row.value, row.caption, row.spoken]
+                XCTAssertEqual(row.missing != nil, row.value == "–", row.id)
             }
+            texts += [WeekReviewWording.mainRows(r), WeekReviewWording.moreRows(r)].compactMap(WeekReviewWording.missingLine)
             for text in texts {
                 XCTAssertFalse(text.contains("\u{2014}"), text)
                 XCTAssertFalse(text.lowercased().contains("doctor"), text)

@@ -255,6 +255,7 @@ for look in light dark; do
   shot "06b-activity-today-$look" activity-today
   xcrun simctl status_bar "$UDID" override --time "8:15"
   shot "07-through-the-day-$look" day       # yesterday: stress, HRV, skin temperature
+  shot "07a-daily-timeline-$look" timeline   # yesterday: heart rate, steps and stress on one clock, then the events
   # Explainer cards, opened by the app itself 0.8 s after the hero appears; the sheet's ~0.4 s
   # animation is long done within shot's 6 s.
   shot "13-card-readiness-$look" card-readiness   # the Readiness card, as a tap on its ring opens it
@@ -264,6 +265,7 @@ for look in light dark; do
   # Nobody tapped it for 30 seconds: it has left, and the page has moved up. One look is enough to see that.
   if [ "$look" = light ]; then sleep 30; xcrun simctl io "$UDID" screenshot "$OUT/04c3-dream-question-left-$look.png"; fi
   shot "10-today-bottom-$look" end
+  shot "10a-all-tags-$look" all-tags        # Daily tags with "More" open: every tag, and the whole rule
   # The same at 20:30: a running experiment asks how much, or how late, under Daily tags from 18:00 on.
   bar_clock 20:30
   shot "10b-evening-tags-$look" evening-tags
@@ -296,6 +298,7 @@ for look in light dark; do
   shot "08h3-experiments-largest-$look" experiments
   shot "08g2-dream-diary-largest-$look" dream-diary
   shot "04c2-dream-question-largest-$look" dream-question
+  shot "10a2-tags-largest-$look" tags      # Daily tags from its title down: the prompt and the first tags
   shot "13c-ask-largest-$look" ask                     # Ask Raavu: the ready questions, wrapped (issue 183)
   shot "13d-ask-declined-largest-$look" ask-declined   # a question off the list: the suggestion and the examples
   shot "13e-ask-numbers-largest-$look" ask-numbers     # a comparison with its numbers open (issue 151)
