@@ -108,6 +108,30 @@ public enum SavedEntries {
         return none ? "" : String(mark, radix: 16)
     }
 
+    /// Whether a backup with the files `new` has every day (or experiment) that one with the files `earlier` has. A day that
+    /// is in both counts, also with another answer: the newer one is what the person said last. False when `earlier` has
+    /// anything that can't be read here, unless `new` has the very same file.
+    public static func holdsAll(of earlier: [String: Data], in new: [String: Data]) -> Bool {
+        earlier.allSatisfy { name, was in
+            guard let now = new[name] else { return false }
+            guard now != was else { return true }
+            switch Kind.allCases.first(where: { $0.fileName == name }) {
+            case .tags: return addsNothing(DayTagFile.parse(was), to: DayTagFile.parse(now)?.log) { $0.add($1) }
+            case .checkIns:
+                let read = MorningCheckInFile.parts(was).map { (log: $0.log, skipped: $0.whole ? $0.skipped : 1) }
+                return addsNothing(read, to: MorningCheckInFile.parse(now)?.log) { $0.add($1) }
+            case .experiments: return addsNothing(ExperimentFile.parse(was), to: ExperimentFile.parse(now)?.log) { $0.add($1) }
+            case nil: return false
+            }
+        }
+    }
+
+    private static func addsNothing<Log>(_ earlier: (log: Log, skipped: Int)?, to new: Log?,
+                                         with merge: (inout Log, Log) -> AddedEntries) -> Bool {
+        guard let earlier, earlier.skipped == 0, var log = new else { return false }
+        return merge(&log, earlier.log).new == 0
+    }
+
     /// Adds what `files`, from a backup, has and `folder` doesn't. A file with nothing new is not written, and one that
     /// can't be read here is left as it is. A backup from before 0.7.1 has no files, so there is nothing to say.
     public static func restore(_ files: [String: Data], to folder: URL) -> [Restored] {

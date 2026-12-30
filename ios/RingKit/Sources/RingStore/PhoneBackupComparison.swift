@@ -3,17 +3,16 @@
 // next sync brings back only the days the ring still holds (issue 282).
 //
 // Rules:
-// - The new copy may take the earlier one's place only when a restore of the earlier one would bring
-//   nothing back: tried with the same import a restore uses (`RingDatabase.importHistory`), into a
-//   throwaway copy of the new snapshot, never into the phone's own history. No row in any table may be
-//   added, and no night or sleep stage may differ. A reading with another value at the same time is not a
-//   loss: it is the ring's newer answer.
-// - An app file (`BackupFiles`) that the new copy doesn't hold at all counts as something lost.
-// - An earlier copy that can't be opened (its key is gone, it is damaged, the disk is full) proves nothing,
-//   so it isn't replaced either.
-// - Everything unpacked here lies in the snapshot's own temporary folder and is removed before returning.
+// - Both copies are unpacked and compared row by row. The new one may take the earlier one's place only when
+//   every value in the earlier one is in the new one too (`RingDatabase.holdsAll`), as the one shown or in
+//   the tables of past readings and nights. A value the ring replaced since is there, so an ordinary second
+//   backup of a day passes; the same key with another value and no trace of the first is a loss.
+// - What the app's own files hold (`BackupFiles`) is the app's to say (`filesHeld`).
+// - An earlier copy that can't be opened (its key is gone, it is damaged, the disk is full) or that has a
+//   table this version doesn't know proves nothing, so it isn't replaced either.
+// - Everything unpacked here lies in the snapshot's own temporary folder and is removed before returning. When
+//   the app is ended before that, the next launch removes that folder.
 import Foundation
-import RingTime
 
 /// What `PhoneBackupSave.save` needs to look into this install's own earlier copies.
 public struct PhoneBackupComparison {
@@ -23,36 +22,30 @@ public struct PhoneBackupComparison {
     /// Every key this phone holds, not only the newest: the earlier copy may be locked with another one.
     let keys: [Data]
     let sealer: BackupSealer
-    /// Now, for the ledger of the throwaway copy.
-    let now: WallMinute
+    /// Whether the app's files in the new copy hold everything that those in the earlier copy do.
+    let filesHeld: (_ earlier: [String: Data], _ new: [String: Data]) -> Bool
 
-    public init(snapshotPath: String, keys: [Data], sealer: BackupSealer, now: WallMinute) {
+    public init(snapshotPath: String, keys: [Data], sealer: BackupSealer,
+                filesHeld: @escaping (_ earlier: [String: Data], _ new: [String: Data]) -> Bool) {
         self.snapshotPath = snapshotPath
         self.keys = keys
         self.sealer = sealer
-        self.now = now
+        self.filesHeld = filesHeld
     }
 
     /// Whether the new snapshot holds everything that the folder's file `name` holds, while that file still
     /// has the SHA-256 `digest`. False whenever that can't be shown.
     func newCopyHoldsAll(of name: String, digest: String, in access: PhoneBackupFolderAccess) -> Bool {
-        (try? withEarlierCopy(name, digest: digest, in: access) { earlier, work in
-            guard let plain = try opened(earlier, in: work) else { return false }
-            let trialPath = work.appendingPathComponent("trial.db").path
-            if BackupGzip.isGzipFile(atPath: snapshotPath) {
-                try BackupGzip.decompress(from: snapshotPath, to: trialPath)
-            } else {
-                try FileManager.default.copyItem(atPath: snapshotPath, toPath: trialPath)
-            }
-            let trial = try RingDatabase(path: trialPath)
-            // A file the ledger names is not merged again, and here it has to be.
-            try trial.connection.executeScript(RingSchema.phoneImportsTable)
-            try trial.connection.execute("DELETE FROM phone_imports")
-            let kept = try BackupFiles.read(trial.connection)
-            let report = try trial.importHistory(fromBackupAt: plain, now: now, kind: HistoryImport.phoneBackupKind)
-            return !report.alreadyImported && report.rowsAdded == 0
-                && report.tables["sleep_sessions"]?.conflicts == 0 && report.tables["sleep_stages"]?.conflicts == 0
-                && report.files.keys.allSatisfy { kept[$0] != nil }
+        (try? withEarlierCopy(name, digest: digest, in: access) { file, work in
+            guard let plain = try opened(file, in: work) else { return false }
+            let earlierPath = work.appendingPathComponent("earlier.db").path
+            let newPath = work.appendingPathComponent("new.db").path
+            try Self.unpack(plain, to: earlierPath)
+            try Self.unpack(snapshotPath, to: newPath)
+            _ = try HistoryImport.checkSource(SQLiteConnection.openReadOnly(path: earlierPath))
+            let new = try RingDatabase(path: newPath), earlier = try RingDatabase(path: earlierPath)
+            return try filesHeld(BackupFiles.read(earlier.connection), BackupFiles.read(new.connection))
+                && new.holdsAll(of: earlier, itself: newPath)
         }) ?? false
     }
 
@@ -70,6 +63,14 @@ public struct PhoneBackupComparison {
         defer { try? file.close() }
         let start = try file.read(upToCount: BackupLockHeader.size) ?? Data()
         return BackupLock.isLocked(start) ? try BackupLockHeader.read(start).keyID : nil
+    }
+
+    private static func unpack(_ path: String, to database: String) throws {
+        if BackupGzip.isGzipFile(atPath: path) {
+            try BackupGzip.decompress(from: path, to: database)
+        } else {
+            try FileManager.default.copyItem(atPath: path, toPath: database)
+        }
     }
 
     /// The path of the earlier copy, unlocked if it was locked; nil when this phone has no key for it.
@@ -93,5 +94,78 @@ public struct PhoneBackupComparison {
         try access.copyOut(name, toNewFileAt: earlier.path)
         guard try PhoneBackupSave.fileDigest(at: earlier) == digest else { return false }
         return try body(earlier, work)
+    }
+}
+
+extension RingDatabase {
+    /// The tables `holdsAll` looks into, and the ledger of restored files, which is no history.
+    private static let comparedTables: Set<String> = [
+        "samples", "past_samples", "sleep_sessions", "sleep_stages", "past_sleep", "raw_packets", "sync_runs",
+        "battery_log", "link_log", "morning_notes", "phone_imports", BackupFiles.table,
+    ]
+
+    /// Whether this database, whose file is `path`, holds every reading, night, reply and record that `earlier`
+    /// holds. Both are private copies. False when `earlier` has a table that isn't compared here.
+    func holdsAll(of earlier: RingDatabase, itself path: String) throws -> Bool {
+        let old = earlier.connection
+        let tables = try old.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite~_%' ESCAPE '~'")
+        guard tables.allSatisfy({ $0[0].string.map(Self.comparedTables.contains) ?? false }) else { return false }
+        guard try earlier.allNights().isSubset(of: allNights()) else { return false }
+        try old.execute("ATTACH DATABASE ? AS newer", [.text(path)])
+        // Each query says whether there is a row that isn't held.
+        let missing: [SQL] = [
+            // A reading, shown or past, is held by its value. An empty place (no value, or 0) is held by any.
+            """
+            SELECT EXISTS (SELECT 1 FROM main.samples AS e WHERE
+              NOT EXISTS (SELECT 1 FROM newer.samples AS n WHERE n.kind = e.kind AND n.ts = e.ts
+                          AND (n.value = e.value OR COALESCE(e.value, 0) = 0))
+              AND NOT EXISTS (SELECT 1 FROM newer.past_samples AS p WHERE p.kind = e.kind AND p.ts = e.ts AND p.value = e.value))
+            """,
+            """
+            SELECT EXISTS (SELECT 1 FROM main.past_samples AS e WHERE
+              NOT EXISTS (SELECT 1 FROM newer.past_samples AS p WHERE p.kind = e.kind AND p.ts = e.ts AND p.value IS e.value)
+              AND NOT EXISTS (SELECT 1 FROM newer.samples AS n WHERE n.kind = e.kind AND n.ts = e.ts AND n.value IS e.value))
+            """,
+            """
+            SELECT EXISTS (SELECT synced_at, battery, notes, status FROM main.sync_runs
+                           EXCEPT SELECT synced_at, battery, notes, status FROM newer.sync_runs)
+            """,
+            """
+            SELECT EXISTS (SELECT ts, percent, charging, source FROM main.battery_log
+                           EXCEPT SELECT ts, percent, charging, source FROM newer.battery_log)
+            """,
+            """
+            SELECT EXISTS (SELECT ts, linked, hid_devices FROM main.link_log
+                           EXCEPT SELECT ts, linked, hid_devices FROM newer.link_log)
+            """,
+            """
+            SELECT EXISTS (SELECT day, created_at, facts, note_values, plain, fixed, source, ai_text, reason, sent,
+                                  sent_instructions, sent_at FROM main.morning_notes
+                           EXCEPT SELECT day, created_at, facts, note_values, plain, fixed, source, ai_text, reason, sent,
+                                  sent_instructions, sent_at FROM newer.morning_notes)
+            """,
+        ]
+        for query in missing where try old.scalar(query)?.int != 0 { return false }
+        // The ring's replies, each as often as it came. The numbers of the rows differ after a restore.
+        var replies: [RawBatch: Int] = [:]
+        for reply in try allReplies() { replies[reply, default: 0] += 1 }
+        for reply in try earlier.allReplies() {
+            guard let left = replies[reply], left > 0 else { return false }
+            replies[reply] = left - 1
+        }
+        return true
+    }
+
+    /// Every night, shown or past, by what makes it the same one: start, end and stages.
+    private func allNights() throws -> Set<[String]> {
+        var nights = Set(try connection.query("SELECT start, end, stages FROM past_sleep").map { $0.map { $0.string ?? "" } })
+        for start in try connection.query("SELECT start FROM sleep_sessions").compactMap({ $0[0].string }) {
+            if let night = try storedNight(start: start) { nights.insert([night.start, night.end, night.stages]) }
+        }
+        return nights
+    }
+
+    private func allReplies() throws -> [RawBatch] {
+        RawBatch.groups(try connection.query("SELECT synced_at, label, hex, batch FROM raw_packets ORDER BY id"))
     }
 }

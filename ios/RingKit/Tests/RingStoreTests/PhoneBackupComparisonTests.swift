@@ -82,6 +82,9 @@ final class PhoneBackupComparisonTests: XCTestCase {
         return phone
     }
 
+    /// The app's own check of its files (`SavedEntries.holdsAll`), here only: is there a file for each earlier one?
+    private func filesHeld(_ earlier: [String: Data], _ new: [String: Data]) -> Bool { Set(earlier.keys).isSubset(of: new.keys) }
+
     /// Back up now, with the steps of the app: the snapshot, the lock, the save.
     @discardableResult
     private func backUp(_ phone: RingDatabase, key: Data? = nil, keys: [Data]? = nil, files: [String: Data] = [:],
@@ -91,7 +94,7 @@ final class PhoneBackupComparisonTests: XCTestCase {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
         let plain = try phone.writeBackup(toPath: work.appendingPathComponent(file).path, files: files)
         let locked = try BackupLock.lockCopy(plain, key: key, sealer: XORSealer())
-        let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: keys ?? [key], sealer: XORSealer(), now: now)
+        let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: keys ?? [key], sealer: XORSealer(), filesHeld: filesHeld)
         let saved = try PhoneBackupSave.save(locked, day: day ?? today, into: folder, owner: "me", written: written,
                                              newFolder: "folder-1", comparison: comparison).get()
         written.removeAll { $0.folder == saved.written.folder && $0.day == saved.written.day }
@@ -222,33 +225,133 @@ final class PhoneBackupComparisonTests: XCTestCase {
         XCTAssertNil(saved.setAsideName)
     }
 
-    /// One row of each table that only the earlier copy has keeps it.
+    /// What the ring sent anew since: a longer night, another heart rate, and steps where the hour was still empty. The
+    /// phone keeps the first night and the first reading as past ones, so nothing is lost and no second file is needed.
+    func testWhatTheRingChangedSinceIsNoLoss() throws {
+        let phone = try fullPhone()
+        try phone.upsertSeries(kind: "steps", rows: [SeriesPoint(ts: minute("2026-12-29T08:00"), value: 0)])
+        try backUp(phone)
+        try phone.upsertSleep([night("2026-12-28T23:00", "2026-12-29T07:15", light: 435)])
+        try phone.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: minute("2026-12-28T12:00"), value: 64)])
+        try phone.upsertSeries(kind: "steps", rows: [SeriesPoint(ts: minute("2026-12-29T08:00"), value: 312)])
+        XCTAssertTrue(try backUp(phone).replacedOwnCopy)
+        // A blank or a night cut short changes nothing that is shown.
+        try phone.upsertSeries(kind: "steps", rows: [SeriesPoint(ts: minute("2026-12-29T08:00"), value: 0)])
+        try phone.upsertSleep([night("2026-12-28T23:00", "2026-12-29T02:00", light: 120)])
+        XCTAssertTrue(try backUp(phone).replacedOwnCopy)
+        XCTAssertEqual(try names(), [file, "roshi-ring-backups.json"])
+    }
+
+    /// The history was lost, and the ring gives the same hour another value, or none: the first one is only in the
+    /// earlier copy.
+    func test_D3_aReadingHiddenByAnotherValueKeepsTheEarlierCopy() throws {
+        for (i, value) in [0.0, 290].enumerated() {
+            try tearDownWithError()
+            try setUpWithError()
+            let hour = try minute("2026-12-29T08:00")
+            let phone = try fullPhone("phone-\(i).db")
+            try phone.upsertSeries(kind: "steps", rows: [SeriesPoint(ts: hour, value: 312)])
+            try backUp(phone)
+            let after = try fullPhone("after-\(i).db")
+            try after.upsertSeries(kind: "steps", rows: [SeriesPoint(ts: hour, value: value)])
+            XCTAssertEqual(try backUp(after).setAsideName, aside, "\(value)")
+        }
+    }
+
+    /// A phone with at least one row in every table of the schema.
+    private func phoneWithEverything(_ name: String) throws -> RingDatabase {
+        let phone = try fullPhone(name)
+        try phone.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: minute("2026-12-05T12:00"), value: 64)])
+        try phone.upsertSleep([night("2026-12-28T23:00", "2026-12-29T07:15", light: 435)])
+        try phone.connection.execute("INSERT INTO link_log (ts, linked) VALUES ('2026-12-29T07:00', 1)")
+        try phone.saveNote(MorningNote(day: today, createdAt: now, facts: "{}", noteValues: "{}", plain: "Slept well.", fixed: "",
+                                       source: "plain", aiText: nil, reason: "ok", sent: nil, sentInstructions: nil, sentAt: nil))
+        return phone
+    }
+
+    /// One row of each table that only the earlier copy has, or that says something else there, keeps it.
     func test_D3_aRowOfAnyTableThatIsGoneKeepsTheEarlierCopy() throws {
-        let losses: [(what: String, sql: SQL)] = [
-            ("a reading", "DELETE FROM samples WHERE ts = '2026-12-05T12:00'"),
-            ("a night", "DELETE FROM sleep_sessions"),
-            ("a sleep stage", "DELETE FROM sleep_stages WHERE stage = 'deep'"),
-            ("another end of the night", "UPDATE sleep_sessions SET end = '2026-12-29T05:00'"),
-            ("a raw reply", "DELETE FROM raw_packets"),
-            ("a sync", "DELETE FROM sync_runs"),
-            ("a battery reading", "DELETE FROM battery_log"),
+        let losses: [(table: String, sql: SQL)] = [
+            ("samples", "DELETE FROM samples WHERE ts = '2026-12-05T12:30'"),
+            ("samples", "UPDATE samples SET value = 59 WHERE ts = '2026-12-05T12:30'"),
+            ("samples", "UPDATE samples SET value = NULL WHERE ts = '2026-12-05T12:30'"),
+            ("past_samples", "DELETE FROM past_samples"),
+            ("sleep_sessions", "DELETE FROM sleep_sessions"),
+            ("sleep_sessions", "UPDATE sleep_sessions SET end = '2026-12-29T05:00'"),
+            ("sleep_stages", "DELETE FROM sleep_stages WHERE stage = 'deep'"),
+            ("sleep_stages", "UPDATE sleep_stages SET minutes = 61 WHERE stage = 'deep'"),
+            ("past_sleep", "DELETE FROM past_sleep"),
+            ("raw_packets", "DELETE FROM raw_packets"),
+            ("raw_packets", "UPDATE raw_packets SET hex = x'1503' WHERE id = 1"),
+            ("sync_runs", "DELETE FROM sync_runs"),
+            ("sync_runs", "UPDATE sync_runs SET status = 'failed'"),
+            ("battery_log", "DELETE FROM battery_log"),
+            ("battery_log", "UPDATE battery_log SET percent = 79"),
+            ("link_log", "DELETE FROM link_log"),
+            ("link_log", "UPDATE link_log SET linked = 0"),
+            ("morning_notes", "DELETE FROM morning_notes"),
+            ("morning_notes", "UPDATE morning_notes SET plain = 'Slept badly.'"),
         ]
         for (i, loss) in losses.enumerated() {
             try tearDownWithError()
             try setUpWithError()
-            let phone = try fullPhone("phone-\(i).db")
+            let phone = try phoneWithEverything("phone-\(i).db")
             try backUp(phone)
             let full = try bytes(file)
             try phone.connection.execute(loss.sql)
-            XCTAssertEqual(try backUp(phone).setAsideName, aside, loss.what)
-            XCTAssertEqual(try bytes(aside), full, loss.what)
+            XCTAssertGreaterThan(phone.connection.changes, 0, loss.sql.text)
+            XCTAssertEqual(try backUp(phone).setAsideName, aside, loss.sql.text)
+            XCTAssertEqual(try bytes(aside), full, loss.sql.text)
         }
+        // Every table there is has its loss above, and nothing in it makes an unchanged history look like one.
+        let phone = try phoneWithEverything("whole.db")
+        let tables = try phone.connection.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        XCTAssertEqual(Set(tables.compactMap { $0[0].string }), Set(losses.map(\.table)))
+        XCTAssertTrue(try phone.holdsAll(of: phoneWithEverything("same.db"), itself: root.appendingPathComponent("whole.db").path))
+    }
+
+    /// The same reply stored twice has to be there twice, wherever its rows are.
+    func testRepliesCountByWhatTheySayAndHowOften() throws {
+        func phone(_ name: String, _ replies: [[[UInt8]]]) throws -> RingDatabase {
+            let phone = try RingDatabase(path: root.appendingPathComponent(name).path)
+            for packets in replies { try phone.addRaw(syncedAt: now, label: "hr", packets: packets) }
+            return phone
+        }
+        let a: [[UInt8]] = [[0x15, 0x01], [0x15, 0x02]], b: [[UInt8]] = [[0x16, 0x01]]
+        let twice = try phone("twice.db", [a, a]), once = try phone("once.db", [b, a]), all = try phone("all.db", [b, a, a])
+        func holds(_ new: RingDatabase, _ earlier: RingDatabase) throws -> Bool {
+            defer { try? earlier.connection.execute("DETACH DATABASE newer") }
+            return try new.holdsAll(of: earlier, itself: XCTUnwrap(new.connection.filePath))
+        }
+        XCTAssertTrue(try holds(all, twice))
+        XCTAssertTrue(try holds(all, once))
+        XCTAssertFalse(try holds(once, twice))
+        XCTAssertFalse(try holds(twice, once))
+    }
+
+    func test_D3_aTableThisVersionDoesntKnowKeepsTheEarlierCopy() throws {
+        let phone = try fullPhone()
+        try phone.connection.execute("CREATE TABLE later (ts TEXT)")
+        try backUp(phone)
+        try addHeartRate(phone, days: 29...29)
+        XCTAssertEqual(try backUp(phone).setAsideName, aside)
     }
 
     func test_D3_anAppFileThatIsGoneKeepsTheEarlierCopy() throws {
         let phone = try fullPhone()
         try backUp(phone, files: ["day-tags.json": Data("tags".utf8), "experiments.json": Data("one".utf8)])
         XCTAssertEqual(try backUp(phone, files: ["day-tags.json": Data("tags".utf8)]).setAsideName, aside)
+        // The app says it, from the files of the two copies.
+        let plain = try phone.writeBackup(toPath: root.appendingPathComponent("again.db.gz").path, files: ["experiments.json": Data("two".utf8)])
+        var asked: [[String: Data]] = []
+        for held in [true, false] {
+            let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: [key], sealer: XORSealer()) {
+                asked = [$0, $1]
+                return held
+            }
+            XCTAssertEqual(comparison.newCopyHoldsAll(of: file, digest: try folder.digest(of: file), in: folder), held)
+            XCTAssertEqual(asked, [["day-tags.json": Data("tags".utf8)], ["experiments.json": Data("two".utf8)]])
+        }
     }
 
     // MARK: - What can't be compared
@@ -286,7 +389,7 @@ final class PhoneBackupComparisonTests: XCTestCase {
             try PhoneBackupSave.save(plain, day: today, into: Plain(folder), owner: "me", written: written, newFolder: "x",
                                      comparison: comparison, skipIfUnchanged: false).get()
         }
-        let saved = try save(PhoneBackupComparison(snapshotPath: plain.path, keys: [key], sealer: XORSealer(), now: now))
+        let saved = try save(PhoneBackupComparison(snapshotPath: plain.path, keys: [key], sealer: XORSealer(), filesHeld: filesHeld))
         XCTAssertEqual(saved.setAsideName, aside)
         written = [saved.written]
         XCTAssertTrue(try save(nil).replacedOwnCopy)
@@ -335,7 +438,7 @@ final class PhoneBackupComparisonTests: XCTestCase {
         let phone = try fullPhone()
         try backUp(phone)
         let comparison = PhoneBackupComparison(snapshotPath: work.appendingPathComponent(file).path, keys: [key],
-                                               sealer: XORSealer(), now: now)
+                                               sealer: XORSealer(), filesHeld: filesHeld)
         let digest = try folder.digest(of: file)
         XCTAssertTrue(comparison.newCopyHoldsAll(of: file, digest: digest, in: folder))
         XCTAssertFalse(comparison.newCopyHoldsAll(of: file, digest: String(repeating: "0", count: 64), in: folder))

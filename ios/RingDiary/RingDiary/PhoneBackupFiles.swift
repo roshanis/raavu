@@ -230,7 +230,8 @@ enum PhoneBackupFiles {
                      written: [WrittenCopy], damage: String) -> Outcome<PhoneBackupSaved> {
         defer { removeSnapshot(copy) }
         let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(),
-                                               sealer: AESGCMBackupSealer(), now: PhoneRingStore.wallNow().minute)
+                                               sealer: AESGCMBackupSealer(),
+                                               filesHeld: { SavedEntries.holdsAll(of: $0, in: $1) })
         return withFolder(bookmark) { folder in
             PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
                                  newFolder: UUID().uuidString, damage: damage, comparison: comparison)
