@@ -6,7 +6,7 @@ import RingTime
 @testable import RingStore
 
 /// Not encryption: XOR with the key, and a digest of key, additional data and bytes in place of the tag.
-private struct XORSealer: BackupSealer {
+struct XORSealer: BackupSealer {
     private func check(_ key: Data, _ aad: Data, _ body: Data) -> Data {
         var sha = RingSHA256()
         sha.update(Array(key)); sha.update(Array(aad)); sha.update(Array(body))
