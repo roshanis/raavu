@@ -877,6 +877,8 @@ struct LastNightCard: View {
     /// The day this evening belongs to, with "Same order all day" on: that page has no Tonight card, so "Before you go
     /// to bed" opens from here.
     var evening: String? = nil
+    /// The ring is being read and may still bring this night, so without one the card doesn't ask to wear the ring yet.
+    var syncing = false
     @ScaledMetric(relativeTo: .body) var chartHeight: CGFloat = 160
     @ScaledMetric(relativeTo: .body) var hrHeight: CGFloat = 160
     /// The width of a night chart's clock label ("02:00"), grown with the text size as the label's
@@ -972,7 +974,8 @@ struct LastNightCard: View {
                     SleepTimesRow(day: page.iso, recorded: page.recordedNight)
                 }
             } else {
-                EmptyState("No sleep recorded for this night. Wear the ring to bed and sync in the morning.",
+                EmptyState(syncing ? "No sleep from this night yet. Your ring is syncing…"
+                               : "No sleep recorded for this night. Wear the ring to bed and sync in the morning.",
                            symbol: "moon.zzz")
             }
             if let balance = page.balance { sleepBalance(balance) }

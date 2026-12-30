@@ -25,7 +25,7 @@ final class TodayMomentTests: XCTestCase {
 
     func testEveryMinuteOfTheDayHasAMomentForEveryWakeUpChoiceAndNeed() {
         for wake in AutoSyncPolicy.wakeChoices {
-            for need in [nil, 420, 480, 540] {
+            for need in [nil, 420, 480, 540, 570] {
                 var seen = Set<TodayMoment.Moment>()
                 for minute in 0..<1440 {
                     let m = TodayMoment.moment(minuteOfDay: minute, wakeMinute: wake, needMinutes: need)

@@ -752,7 +752,8 @@ struct TodayView: View {
                 FoldCard(key: "night", alwaysOpen: open || TodayMoment.nightOpens(moment)) {
                     LastNightCard(page: page, wakeMinute: isToday ? ring.wakeMinute : nil,
                                   evening: isToday && sameOrderAllDay
-                                      ? evening(page, today: today, minute: minute, now: now) : nil)
+                                      ? evening(page, today: today, minute: minute, now: now) : nil,
+                                  syncing: moment == .morning && nightMayCome)
                 }
                 .id("night")
             case .vitals:

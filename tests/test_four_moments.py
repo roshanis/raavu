@@ -239,6 +239,14 @@ def test_yesterdays_page_is_never_shown_as_this_mornings():
     assert "if todayIsOver { dash.reload(store: ring.dashboardStore) }" in _body(TODAY, "private func readNewDay(")
 
 
+def test_the_last_night_card_waits_for_the_sync_in_the_morning():
+    """Free Milk's review of PR 286: at 05:30 "Good morning" asked to wear the ring to bed while the ring was still being read."""
+    assert "syncing: moment == .morning && nightMayCome)" in CARDS
+    card = _body(_code(APP / "DashboardCards.swift"), "struct LastNightCard")
+    assert 'EmptyState(syncing ? "No sleep from this night yet. Your ring is syncing…"' in card
+    assert ': "No sleep recorded for this night. Wear the ring to bed and sync in the morning.",' in card
+
+
 def test_the_afternoon_steps_card_draws_the_day_ribbon():
     """The owner picked "option 6", the day ribbon (after Minard), over a copy of another app's chart:
     today's steps hour by hour above a middle line, the person's own usual day below it."""
