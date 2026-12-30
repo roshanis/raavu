@@ -40,8 +40,8 @@ public enum ChargeNotice {
 
     /// This evening's notification, or nil when none is due. It needs a reading from today, so a ring that hasn't synced for
     /// days isn't brought up every evening. None when the ring was charging at that reading, however long ago that was,
-    /// because it has charged since. Without a drain estimate the level counts as it was read. The words name no level, so
-    /// they can stand on the Lock Screen, also with Privacy mode on (P2); the level is on the Ring tab.
+    /// because it has charged since. Without a drain estimate the level counts as it was read. The words are the
+    /// same for every level, so they can stand on the Lock Screen, also with Privacy mode on (P2).
     public static func plan(now: Date, reading: Reading?, calendar: Calendar) -> Plan? {
         let calendar = WeekReminder.gregorian(calendar)
         let midnight = calendar.startOfDay(for: now)
@@ -54,10 +54,9 @@ public enum ChargeNotice {
         let day = calendar.dateComponents([.year, .month, .day], from: now)
         let read = calendar.dateComponents([.hour, .minute], from: reading.at)
         let clock = AutoSyncPolicy.clock((read.hour ?? 0) * 60 + (read.minute ?? 0))
-        // "Was": the ring may have been on its charger since, which only another reading would show.
-        let body = reading.percent <= lowPercent ? "Your ring was low at \(clock)."
-            : "Your ring may be low by now. Its battery was last read at \(clock)."
-        return Plan(id: idPrefix + String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0), date: date, body: body)
+        // "May be": it was read hours ago and may have been on its charger since. The same words whatever was read.
+        return Plan(id: idPrefix + String(format: "%04d-%02d-%02d", day.year ?? 0, day.month ?? 0, day.day ?? 0), date: date,
+                    body: "Your ring may be low. Its battery was last read at \(clock).")
     }
 
     /// What to change at iOS for `plan`. `pending`: the ids that wait there; `planned`: the id handed over last.

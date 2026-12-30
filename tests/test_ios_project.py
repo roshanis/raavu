@@ -543,7 +543,7 @@ def test_the_summary_after_a_sync_holds_background_time():
     task = _body(finish, "Task {")
     steps = [ln.strip() for ln in task.strip("{}").splitlines() if ln.strip()]
     assert steps == ["await refreshPhoneSummary()", "HealthExportModel.shared.trigger(.syncEnded)", "refreshPairing()",
-                     "planAutomaticSync()", "grace.end()"]
+                     "planAutomaticSync()", "await chargePlan?.value", "grace.end()"]
     assert finish.count("grace.end()") == 2
     # Then, holding no background time, the pairing line once more when the link can tell: it answers only
     # once its systemHoldDelay has passed since the app let the ring go, which a sync that reached the ring
@@ -1709,8 +1709,9 @@ def test_the_charge_reminder_goes_by_the_last_battery_reading_and_asks_the_ring_
     # The reading is the sync's own, with its time and its charging state: never one from the history, where an import and
     # another time zone's clock times are too.
     end = _body(model, "private func finish(_ result: SyncResult?")
-    assert ("if let battery = result.battery { chargeReading = ChargeNotice.Reading(at: startedAt, percent: battery.percent, "
-            "charging: battery.charging," in " ".join(end.split()))
+    assert ("let after = result.batteryAfter.map { $0 / .seconds(1) } ?? 0 chargeReading = ChargeNotice.Reading("
+            "at: startedAt.addingTimeInterval(after), percent: battery.percent, charging: battery.charging,"
+            in " ".join(end.split()))
     assert end.index("chargeReading = ") < end.index("await refreshPhoneSummary()") < end.index("planAutomaticSync()")
     assert "planChargeNotice()" in _body(model, "func planAutomaticSync()")
     assert _body(model, "func setChargeNotice(_ on: Bool)").count("planChargeNotice()") == 2

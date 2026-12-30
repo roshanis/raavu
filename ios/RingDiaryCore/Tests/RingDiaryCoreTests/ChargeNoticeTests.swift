@@ -26,22 +26,21 @@ final class ChargeNoticeTests: XCTestCase {
         let due = plan()
         XCTAssertEqual(due?.date, at("2026-12-30T20:00"))
         XCTAssertEqual(due?.id, "charge-2026-12-30")
-        XCTAssertEqual(due?.body, "Your ring was low at 14:10.")
-        XCTAssertEqual(plan(percent: 20)?.body, "Your ring was low at 14:10.")
+        XCTAssertEqual(due?.body, "Your ring may be low. Its battery was last read at 14:10.")
+        XCTAssertEqual(plan(percent: 20)?.body, "Your ring may be low. Its battery was last read at 14:10.")
         XCTAssertNil(plan(percent: 21))   // without a drain estimate the level counts as it was read
         XCTAssertNil(plan(percent: 100))
     }
 
-    /// The level can be hours old by the evening: what the ring has probably lost since then counts, and the words say
-    /// that it is a guess.
+    /// The level can be hours old by the evening: what the ring has probably lost since then counts.
     func testARingThatIsProbablyLowByThen() {
         // 14:10 to 20:00 at 2% an hour is 11.7%.
-        XCTAssertEqual(plan(percent: 31, rate: 2)?.body, "Your ring may be low by now. Its battery was last read at 14:10.")
+        XCTAssertEqual(plan(percent: 31, rate: 2)?.body, "Your ring may be low. Its battery was last read at 14:10.")
         XCTAssertNil(plan(percent: 32, rate: 2))
         // Read just before 20:00, next to nothing is lost.
         XCTAssertNil(plan(now: "2026-12-30T19:56", percent: 22, read: "2026-12-30T19:55", rate: 5))
         // A drain that makes no sense never lifts the level.
-        for rate in [-4, .infinity, .nan] { XCTAssertEqual(plan(percent: 20, rate: rate)?.body, "Your ring was low at 14:10.") }
+        for rate in [-4, .infinity, .nan] { XCTAssertEqual(plan(percent: 20, rate: rate)?.body, "Your ring may be low. Its battery was last read at 14:10.") }
     }
 
     func testNoneWhenTheRingWasLastSeenChargingOrWasNeverRead() {
@@ -58,13 +57,10 @@ final class ChargeNoticeTests: XCTestCase {
         XCTAssertNotNil(plan(now: "2026-12-30T00:30", read: "2026-12-30T00:20"))
     }
 
-    /// The time of the reading is the only number in it, so it can stand on the Lock Screen with Privacy mode on (P2).
-    func test_P2_itNamesNoLevel() throws {
-        for percent in 0...100 {
-            guard let body = plan(percent: percent, rate: 3)?.body else { continue }
-            XCTAssertNil(body.replacingOccurrences(of: "14:10", with: "").rangeOfCharacter(from: .decimalDigits), body)
-            XCTAssertFalse(body.contains("%"), body)
-        }
+    /// The same words for every level and drain, so they can stand on the Lock Screen with Privacy mode on (P2).
+    func test_P2_theWordsTellNoLevel() {
+        let bodies = Set((0...100).flatMap { p in [nil, 3].compactMap { plan(percent: p, rate: $0)?.body } })
+        XCTAssertEqual(bodies, ["Your ring may be low. Its battery was last read at 14:10."])
     }
 
     /// After a flight west the later reading has the earlier clock time. The one measured last counts, by its instant.
@@ -76,7 +72,7 @@ final class ChargeNoticeTests: XCTestCase {
         let low = ChargeNotice.Reading(at: at("2026-12-30T16:50", "America/New_York"), percent: 18, charging: false)
         let due = ChargeNotice.plan(now: central, reading: low, calendar: chicago)
         XCTAssertEqual(due?.date, at("2026-12-30T20:00"))
-        XCTAssertEqual(due?.body, "Your ring was low at 15:50.")
+        XCTAssertEqual(due?.body, "Your ring may be low. Its battery was last read at 15:50.")
     }
 
     /// 20:00 of the phone's own day, whatever its calendar and also when the clock changed that day. The drain counts the
@@ -118,14 +114,14 @@ final class ChargeNoticeTests: XCTestCase {
     func testALaterReadingReplacesItAndAChargedRingLosesIt() {
         var center = Center()
         center.apply(plan())
-        XCTAssertEqual(center.ours, ["charge-2026-12-30": "Your ring was low at 14:10."])
+        XCTAssertEqual(center.ours, ["charge-2026-12-30": "Your ring may be low. Its battery was last read at 14:10."])
         center.apply(plan(now: "2026-12-30T19:40", percent: 9, read: "2026-12-30T19:30"))
-        XCTAssertEqual(center.ours, ["charge-2026-12-30": "Your ring was low at 19:30."])
+        XCTAssertEqual(center.ours, ["charge-2026-12-30": "Your ring may be low. Its battery was last read at 19:30."])
         center.apply(plan(now: "2026-12-30T19:50", percent: 12, read: "2026-12-30T19:45", charging: true))
         XCTAssertEqual(center.ours, [:])
         // Off the charger too early: it comes after all.
         center.apply(plan(now: "2026-12-30T19:58", percent: 14, read: "2026-12-30T19:57"))
-        XCTAssertEqual(center.ours, ["charge-2026-12-30": "Your ring was low at 19:57."])
+        XCTAssertEqual(center.ours, ["charge-2026-12-30": "Your ring may be low. Its battery was last read at 19:57."])
         XCTAssertEqual(center.pending["week-2027-01-04"], "Tap to see your week")
     }
 
@@ -135,7 +131,7 @@ final class ChargeNoticeTests: XCTestCase {
         center.apply(plan())
         center.refuses = true
         center.apply(plan(now: "2026-12-30T19:40", percent: 9, read: "2026-12-30T19:30"))
-        XCTAssertEqual(center.ours, ["charge-2026-12-30": "Your ring was low at 14:10."])
+        XCTAssertEqual(center.ours, ["charge-2026-12-30": "Your ring may be low. Its battery was last read at 14:10."])
     }
 
     func testAtMostOneADayAlsoWhenAFlightWestBringsTheEveningAgain() {

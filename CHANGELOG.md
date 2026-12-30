@@ -12,7 +12,7 @@ All notable changes to this project are recorded in this file. The layout follow
 - **How to wear your ring.** Charge it first, which finger, which way round and how snug, as the ring's maker advises. Setup shows it under the ring you saved, and it stays on the Ring tab ([#238](https://github.com/roshanis/raavu/issues/238)). <!-- tour: wearing -->
 - **Cancel while a ring connects.** In setup and on the Ring tab. Nothing is saved, Raavu sends the ring neither the time nor any settings, and the list is there again ([#230](https://github.com/roshanis/raavu/issues/230)). <!-- tour: cancel-connecting -->
 - **Where you are in setup.** The ring's screens say "Step 1 of 3", "Step 2 of 3" and "Step 3 of 3" above the title ([#230](https://github.com/roshanis/raavu/issues/230)). <!-- tour: none, a part of setup -->
-- **Charge reminder.** A notification at 20:00 on days when your ring is probably down to 20% or less by then, such as "Your ring was low at 14:10." It goes by that day's last battery reading and sends no request to the ring. None comes when the ring was charging at that reading. It names no level. Off until you turn it on in Settings ([#313](https://github.com/roshanis/raavu/issues/313)). <!-- tour: charge-reminder -->
+- **Charge reminder.** A notification at 20:00 on days when your ring is probably down to 20% or less by then, such as "Your ring may be low. Its battery was last read at 14:10." It goes by that day's last battery reading and sends no request to the ring. None comes when the ring was charging at that reading. It names no level. Off until you turn it on in Settings ([#313](https://github.com/roshanis/raavu/issues/313)). <!-- tour: charge-reminder -->
 
 ### Changed
 

@@ -1199,8 +1199,9 @@ final class RingSyncModel: ObservableObject {
             if let data = try? JSONEncoder().encode(lastSync) { defaults.set(data, forKey: Key.lastSync) }
         }
         if let battery = result.battery {
-            chargeReading = ChargeNotice.Reading(at: startedAt, percent: battery.percent, charging: battery.charging,
-                                                 ratePerHour: chargeReading?.ratePerHour)
+            let after = result.batteryAfter.map { $0 / .seconds(1) } ?? 0
+            chargeReading = ChargeNotice.Reading(at: startedAt.addingTimeInterval(after), percent: battery.percent,
+                                                 charging: battery.charging, ratePerHour: chargeReading?.ratePerHour)
         }
         syncProblem = problem
         // The logging settings the ring reported (after any writes the sync made).
@@ -1233,6 +1234,7 @@ final class RingSyncModel: ObservableObject {
             HealthExportModel.shared.trigger(.syncEnded)
             refreshPairing()
             planAutomaticSync()
+            await chargePlan?.value   // it asks nobody anything; in the background the new level counts before iOS suspends the app
             grace.end()
         }
         // The link tells whether iOS holds the ring only once `systemHoldDelay` has passed since this app
