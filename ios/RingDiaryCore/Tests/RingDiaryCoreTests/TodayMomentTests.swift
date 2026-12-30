@@ -57,8 +57,27 @@ final class TodayMomentTests: XCTestCase {
         XCTAssertEqual(TodayMoment.title(at(5, 10, wake: AutoSyncPolicy.defaultWakeMinute)), "Good morning")
     }
 
-    /// Opening the app on that page before the wake-up time reads last night from the ring, so its scores don't wait for it.
-    func testOpeningTheAppAtFiveReadsLastNight() throws {
+    /// The iPhone app left on Today in the evening and opened again on a new day: the day list still calls yesterday today, and
+    /// its scores must not stand under "Good morning" (Codex's review of PR 286). Before 05:00 the evening before goes on.
+    func testYesterdaysPageIsOverOnceTheMorningStarts() {
+        for minute in 0..<1440 {
+            XCTAssertEqual(TodayMoment.isOver(today: "2026-11-16", clockDay: "2026-11-17", minuteOfDay: minute),
+                           minute >= 5 * 60, "\(minute)")
+            XCTAssertFalse(TodayMoment.isOver(today: "2026-11-16", clockDay: "2026-11-16", minuteOfDay: minute))
+        }
+        // No minute with "Good morning" on it can show the page of the day before.
+        for wake in AutoSyncPolicy.wakeChoices {
+            for minute in 0..<1440 where at(0, minute, wake: wake) == .morning {
+                XCTAssertTrue(TodayMoment.isOver(today: "2026-11-16", clockDay: "2026-11-17", minuteOfDay: minute))
+            }
+        }
+        // After a flight west the clock is back on the day before.
+        XCTAssertTrue(TodayMoment.isOver(today: "2026-11-17", clockDay: "2026-11-16", minuteOfDay: 20 * 60))
+    }
+
+    /// The iPhone app's first open of the morning on that page asks the ring for last night, also before the wake-up time. Once a
+    /// morning: after one from 04:00 on that reached the ring, the next opens before the wake-up time don't (`SmartWakeSync`).
+    func testTheFirstOpenAtFiveAsksForLastNight() throws {
         var chicago = Calendar(identifier: .gregorian)
         chicago.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
         func time(_ text: String) throws -> Date { try XCTUnwrap(WallClock.date(text, timeZone: chicago.timeZone)) }

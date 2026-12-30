@@ -50,6 +50,13 @@ public enum TodayMoment {
         return TonightBedtime.fromNoon(now) < TonightBedtime.fromNoon(bed) + nightDelay ? .evening : .night
     }
 
+    /// Whether the day that the day list calls today (`today`) is over by the clock. The app reads the list again when it
+    /// comes back, so for a moment the page is still the day before's, and "Good morning" would stand over yesterday's
+    /// scores. Until the morning starts, an evening or a night that goes on after midnight is still that day's.
+    public static func isOver(today: String, clockDay: String, minuteOfDay: Int) -> Bool {
+        today != clockDay && minuteOfDay >= morningMinute
+    }
+
     /// The places on today's page, by the key Today scrolls to. `hero` is the score card at the top,
     /// `checkin` the morning check-in, `nudges` the reminders, `drift` the early-warning card, `experiments` the line that
     /// opens Experiments and habits; the rest are `CardFolding.cards`. `stepsNow`, `yourDay`, `lightsOut` and `battery` are the moments' own short cards.

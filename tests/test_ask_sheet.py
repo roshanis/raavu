@@ -34,7 +34,7 @@ def test_the_ask_button_follows_todays_check_in_not_the_shown_page():
     src = (APP / "TodayView.swift").read_text()
     offered = src[src.index("func askOffered("):src.index("/// The check-in card's report")]
     assert "checkInWaits(day: index.today, isToday: true" in offered
-    assert "dash.shownPage != nil" in offered and "!privacyMode" in offered and "!shown.nightPage" in offered
+    assert "currentPage != nil" in offered and "!privacyMode" in offered and "!shown.nightPage" in offered
 
 
 def test_only_a_question_on_the_list_is_answered():

@@ -112,7 +112,8 @@ def test_codex_review_fixes_on_pr_162():
     for line in ["momentClock = Date()", "momentNeedDay = dash.shownPage?.iso",
                  "momentNeed = dash.shownPage?.balance?.needMinutes"]:
         assert line in hold, line
-    for line in [".onAppear { holdMoment() }", ".onChange(of: dash.shownPage?.iso) { _, _ in holdMoment() }",
+    for line in [".onAppear { holdMoment(); readNewDay() }",
+                 ".onChange(of: dash.shownPage?.iso) { _, _ in holdMoment(); readNewDay() }",
                  "if phase == .active { holdMoment() }"]:
         assert line in TODAY, line
     # Only holdMoment sets them (the other "momentClock = Date()" is the @State's first value).
@@ -213,6 +214,24 @@ def test_the_morning_runs_from_five_to_eleven_in_the_docs_as_in_the_rule():
     changes = (HERE / "CHANGELOG.md").read_text()
     assert "Morning ends at 11:00 on Today" in changes.split("## 0.4.1")[0]
     assert "Good morning from 05:00" in changes.split("## 0.7.4")[0]
+
+
+def test_yesterdays_page_is_never_shown_as_this_mornings():
+    """Codex's review of PR 286: opened again at 05:10, the app had yesterday's scores under "Good morning" until the new day
+    was read. When the day is over: TodayMomentTests."""
+    over = _body(TODAY, "private var todayIsOver")
+    # By the clock that the moment is held with, so a page that stays open keeps its day.
+    assert "DashboardDates.wallDay(momentClock)" in over and "DashboardDates.nowMinute(momentClock)" in over
+    assert "return TodayMoment.isOver(today: today, clockDay: clockDay, minuteOfDay:" in over
+    assert "private var currentPage: DayPage? { todayIsOver ? nil : dash.shownPage }" in TODAY
+    # The title and the cards go by that page. While it is read, the page before stays dimmed, as for any other day.
+    assert "let page = currentPage else { return ShownMoment() }" in _body(TODAY, "func shownMoment(")
+    content = _body(TODAY, "func phoneContent(")
+    assert "if let page = currentPage {" in content and "dash.shownPage" not in content
+    assert content.index("if let page = currentPage {") < content.index("} else if let previous = dash.page {")
+    assert 'if todayIsOver { return "Reading your ring data…" }' in content
+    # A page in front past midnight has no return to the app that would read the new day.
+    assert "if todayIsOver { dash.reload(store: ring.dashboardStore) }" in _body(TODAY, "private func readNewDay(")
 
 
 def test_the_afternoon_steps_card_draws_the_day_ribbon():
