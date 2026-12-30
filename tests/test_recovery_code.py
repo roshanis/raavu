@@ -1,0 +1,96 @@
+"""The recovery code and "I've used Raavu before" (issue 298). What a code is, which copy a restore opens and what it adds
+are tested in RingStore, RingKit and RingDiaryCore. These checks hold what only the app target can break, and it has no
+tests of its own: when a code counts, who can see it, and that nothing opens or saves by itself."""
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+APP = ROOT / "ios" / "RingDiary" / "RingDiary"
+
+
+def _code(name: str) -> str:
+    return "\n".join(line.split("//", 1)[0] for line in (APP / name).read_text(encoding="utf-8").splitlines())
+
+
+def _body(code: str, start: str) -> str:
+    """A type's function (or a view's property), from its first line to the brace that closes it."""
+    code = code[code.index(start):]
+    return code[:code.index("\n    }\n")]
+
+
+MODEL, SHEET, SECTION = _code("RecoveryCodeModel.swift"), _code("RecoveryCodeSheet.swift"), _code("BackupSection.swift")
+BACKUPS, KEYCHAIN = _code("PhoneBackupModel.swift"), _code("BackupKeychain.swift")
+RESTORE, VIEW = _code("RestoreModel.swift"), _code("RestoreView.swift")
+
+
+def test_a_code_is_never_logged_stored_or_sent():
+    for path in sorted(APP.glob("*.swift")):
+        code = _code(path.name)
+        if "BackupRecoveryCode" not in code:
+            continue
+        for word in ("print(", "NSLog", "Logger", "os_log", "URLSession", "UIActivityViewController", "ShareLink", ".write(to:"):
+            assert word not in code, (path.name, word)
+    # The settings hold which key the code belongs to, not the code and not the key.
+    use = _body(BACKUPS, "func useCode(")
+    assert "let id = BackupLock.keyID(code.key)" in use and "defaults.set(id, forKey: Key.codeKeyID)" in use
+    assert use.count("defaults.set(") == 1 and "code.text" not in BACKUPS
+
+
+def test_a_code_counts_only_once_the_person_has_it():
+    # Its key goes into the keychain in `keep`, after the typed part was right.
+    assert MODEL.count("BackupKeychain.keep(") == 1 and MODEL.count("useCode(") == 1
+    keep = _body(MODEL, "private func keep(")
+    assert keep.index("BackupKeychain.keep(code.key)") < keep.index("return") < keep.index("backups.useCode(code)")
+    check = _body(MODEL, "func check(")
+    assert check.index("guard code.matches(typed, group: group) else {") < check.index("return") < check.index("keep(code)")
+    back = _body(MODEL, "func bringKeyBack(")
+    refused = back.index("guard BackupLock.keyID(code.key) == id else {")
+    assert refused < back.index("return", refused) < back.index("keep(code)")
+    assert len(re.findall(r"(?<!func )\bkeep\(code\)", MODEL)) == 2
+    # In a restore: only a code whose key opens one of the folder's copies.
+    typed = _body(RESTORE, "func typed(")
+    assert (typed.index("guard missingKeys.contains(BackupLock.keyID(code.key)) else {")
+            < typed.index("BackupKeychain.keep(code.key)") < typed.index("useCode(code)"))
+    assert RESTORE.count("BackupKeychain.keep(") == 1
+
+
+def test_the_code_is_shown_after_the_phones_own_question_and_not_in_the_app_switcher():
+    load = _body(MODEL, "func load()")
+    shown = load[load.index("case .save, .show:"):]
+    assert shown.index("DeviceOwner.confirm(RecoveryCodeWording.showReason) == .goAhead") < shown.index("BackupKeychain.read()")
+    assert "CodeGroups(groups: scenePhase == .active ? code.groups :" in SHEET
+    copy = _body(MODEL, "func copy(")
+    assert ".localOnly: true" in copy and ".expirationDate: Date().addingTimeInterval(120)" in copy
+    assert MODEL.count("UIPasteboard") == 1 and "UIPasteboard" not in SHEET + VIEW + SECTION
+
+
+def test_a_keychain_that_cant_be_read_never_gets_a_new_key():
+    # An empty answer and no answer are not the same: a second key would lock copies that no saved code opens.
+    current = _body(KEYCHAIN, "static func current(codeKeyID:")
+    assert current.index("try? read()") < current.index("return .unavailable") < current.index("BackupKeyChoice.forNewCopy(")
+    backup = _body(BACKUPS, "func backUpNow(")
+    assert "BackupKeychain.current(codeKeyID: codeKeyID)" in backup
+    assert "if case .codeKeyMissing = key { codeKeyMissing = true } else { problem = PhoneBackupWording.problem(.noKey) }" in backup
+
+
+def test_the_sheet_opens_by_itself_only_after_the_first_copy_in_a_chosen_folder():
+    assert BACKUPS.count("isFirstCopy = true") == 1 and "isFirstCopy = true" in _body(BACKUPS, "func chooseFolder(")
+    assert BACKUPS.count("offersCode = isFirstCopy && self.codeKeyID == nil") == 1
+    opened = SECTION[SECTION.index(".onChange(of: backups.offersCode"):]
+    assert opened.index("backups.codeWasOffered()") < opened.index("sheet = .code(.first)")
+    assert SECTION.count(".code(.first)") == 1
+
+
+def test_a_restore_goes_on_with_a_folder_only_when_it_was_asked():
+    offers = _body(RESTORE, "var offersFolder: Bool")
+    assert "!ring.backups.hasFolder || picked == refused" in offers
+    assert "Toggle(RestoreWording.keepFolder, isOn: $model.keepsFolder)" in VIEW
+    on = _body(BACKUPS, "func goOn(")
+    assert on.index("PhoneBackupFiles.adopt(") < on.index("startUsing(") < on.index("state.recordingAdopted(") < on.index("backUpNow(store:")
+
+
+def test_the_first_setup_offers_the_way_back():
+    setup = _code("SetupView.swift")
+    assert "FirstSetup.usedBefore" in setup and "RestoreView(place: .setup)" in setup
+    assert VIEW.count("ring.startWithRing()") == 2   # without a backup, and after it is back

@@ -141,7 +141,7 @@ def test_the_tags_are_kept_in_their_own_file_next_to_ring_db():
     privacy = _flat((ROOT / "docs" / "PRIVACY.md").read_text())
     assert "`Library/Application Support/Ring/day-tags.json` in the app" in privacy
     assert "`day-tags.json.damaged`" in privacy
-    assert "The copies Your backups saves hold the tags, the morning check-ins and the personal experiments since 0.7.1." in privacy
+    assert "The copies Your backups saves hold the tags, the morning check-ins and the personal experiments since 0.7.1, and the corrected sleep times since 0.7.6." in privacy
     card = _card()
     # The folder ring.db is in, made as ring.db's is.
     store = card[card.index("enum DayTagStore"):card.index("struct DailyTagsCard")]

@@ -198,12 +198,12 @@ DEMO="" shot 01-setup
 # Its next screens, with a made-up ring (RingSyncModel.loadDemoSetup).
 for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
-  for page in ready looking nothing refused ring another lookalikes connecting failed syncing unfinished clock-pending settings-pending synced example tour tour-2 tour-3 tour-4 today-no-ring today-first-day; do
+  for page in ready looking nothing refused ring another lookalikes connecting failed syncing unfinished clock-pending settings-pending synced example tour tour-2 tour-3 tour-4 tour-5 today-no-ring today-first-day restore restore-code restore-found restore-done; do
     DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01-setup-$page-$look"
   done
 done
 xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
-for page in ready ring another refused connecting unfinished synced example tour tour-4 today-no-ring; do
+for page in ready ring another refused connecting unfinished synced example tour tour-4 tour-5 today-no-ring restore restore-code restore-found; do
   DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01b-setup-$page-largest"
 done
 DEMO="" shot 01b-setup-largest
@@ -308,6 +308,7 @@ for look in light dark; do
   xcrun simctl ui "$UDID" content_size large
   shot "11b-ring-mac-$look" ring-mac        # Settings: Your Mac and the sections under it
   shot "11c-ring-backups-$look" ring-backups  # Your backups (sample mode: a fixed folder name and last backup)
+  shot "11j-recovery-code-$look" recovery-code   # Your backups: the recovery code, a made-up one
   shot "11d-ring-delete-$look" ring-delete    # the Delete all my data page
   # The widget: every state, drawn in the app from made-up samples (WidgetSamples in RingDiaryCore), small
   # (3 pages), medium (4 pages) and the three Lock Screen sizes side by side (4 pages), at the default text

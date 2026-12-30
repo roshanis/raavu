@@ -20,7 +20,7 @@ def _code(path: Path) -> str:
 def test_first_screen_offers_a_ring_or_the_example_and_no_mac():
     setup = _code(APP / "SetupView.swift")
     question = setup[setup.index("struct SetupQuestion"):setup.index("struct SetupRing")]
-    assert re.findall(r"\{ (ring\.\w+\(\)) \}", question) == ["ring.startWithRing()", "ring.showExample()"]
+    assert re.findall(r"\{ (ring\.\w+\(\)) \}", question) == ["ring.startWithRing()", "ring.showExample()", "ring.startWithBackup()"]
     assert "Use my Mac" not in setup
     assert "fileImporter" not in setup
     assert "usePickedFolder" not in setup
@@ -63,7 +63,7 @@ def test_your_mac_section_only_when_a_folder_was_chosen():
 def test_this_phones_own_backups_are_for_everyone():
     screen = _code(APP / "SettingsPage.swift")
     gated = _block(screen, GATE)
-    call = "BackupSection(backups: ring.backups, choosing: $pickingBackups, restoring: $pickingRestoreFile)"
+    call = "BackupSection(backups: ring.backups, choosing: $pickingBackups, sheet: $backupSheet)"
     assert screen.count(call) == 1
     assert call not in gated
     assert screen.index(gated) < screen.index(call)

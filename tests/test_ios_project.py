@@ -1094,9 +1094,11 @@ def test_worded_texts_are_shown_with_the_gap():
               # The person's own words, shown as they wrote them, and what became of a recording (no numbers).
               "DreamDiaryPage.swift": {"dream", "!dream", "notice"},
               "HealthSection.swift": {"line", "\\"}, "RingSyncModel.swift": {"note", "problem"},
+              "RestoreModel.swift": {"problem"},   # why the picked file couldn't be copied
               "TodayView.swift": {"note", "activityLabel"},
               "ExperimentsPage.swift": {"line?"},   # what runs, no numbers from the nights (ExperimentsLine)
               "SetupView.swift": {"self"},
+              "RecoveryCodeModel.swift": {"code"},   # the recovery code itself: letters and numbers, no reading
               "DoctorReportPage.swift": {"doc"}}   # the "doc.text" picture name, not a text
     screens = []
     for folder in (APP, WIDGET_DIR, SHARED_DIR):
@@ -1554,7 +1556,7 @@ def test_a_backup_never_takes_the_place_of_a_fuller_one():
     empty = empty[:empty.index("return")]
     assert "PhoneBackupFiles.removeSnapshot(copy)" in empty and "PhoneBackupWording.problem(.noData)" in empty
     assert "isSaving = false" in empty and "keep(" not in empty
-    assert (backup.index("store.writeBackup(") < backup.index("guard copy.hasReadings") < backup.index("BackupKeychain.current()")
+    assert (backup.index("store.writeBackup(") < backup.index("guard copy.hasReadings") < backup.index("BackupKeychain.current(codeKeyID:")
             < backup.index("PhoneBackupFiles.save(locked, plain: copy,"))
     # The save looks into the earlier copy, with the unlocked snapshot and every key this phone holds.
     save = _function(_code(APP / "PhoneBackupFiles.swift"), "save")
@@ -1565,7 +1567,8 @@ def test_a_backup_never_takes_the_place_of_a_fuller_one():
     # A copy that was kept is named once under "Last backup", until the next backup starts.
     assert "keptNotice = s.setAsideName.map(PhoneBackupWording.kept)" in backup
     assert backup.index("keptNotice = nil") < backup.index("Task {")
-    assert "keptNotice = nil" in _function(model, "stop") and "keptNotice = nil" in _function(model, "chooseFolder")
+    assert "keptNotice = nil" in _function(model, "stop") and "keptNotice = nil" in _function(model, "startUsing")
+    assert "startUsing(picked)" in _function(model, "chooseFolder")
     section = _code(APP / "BackupSection.swift")
     assert section.count("keptRow") == 2 and "if let notice = backups.keptNotice {" in section
 
@@ -1599,14 +1602,22 @@ def test_no_backup_from_the_background():
     assert _function(sync, "backUpNow").count("backups.backUpNow(") == 1
     assert sync.count("chooseFolder(") == 1
     assert _function(sync, "chooseBackupFolder").count("backups.chooseFolder(") == 1
-    # PhoneBackupModel: its definition, the policy's decision, and its own call only inside chooseFolder
-    # (the first backup right after the person chose the folder).
+    # PhoneBackupModel: its definition, the policy's decision, and its own calls only inside chooseFolder and goOn
+    # (the first backup right after the person chose the folder, or brought a history back and goes on in its folder).
     model = _code(APP / "PhoneBackupModel.swift")
-    assert model.count("backUpNow(") == 3
+    assert model.count("backUpNow(") == 4
     assert model.count("func backUpNow(store:") == 1
     assert model.count("PhoneBackupPolicy.backUpNow(") == 1
-    assert model.count("backUpNow(store:") == 2
+    assert model.count("backUpNow(store:") == 3
     assert _function(model, "chooseFolder").count("backUpNow(store:") == 1
+    assert _function(model, "goOn").count("backUpNow(store:") == 1
+    # Going on with a folder comes only from "Yes, bring it back", after the history is on the phone.
+    assert sync.count("backups.goOn(") == 1 and "backups.goOn(" in _function(sync, "goOnSaving")
+    goes_on = {p.name: _code(p).count("ring.goOnSaving(") for p in sorted(APP.glob("*.swift"))}
+    assert {name: n for name, n in goes_on.items() if n} == {"RestoreModel.swift": 1}
+    bring_back = _function(_code(APP / "RestoreModel.swift"), "bringBack")
+    assert bring_back.index("ring.restorePhoneBackup(") < bring_back.index("case .done(") < bring_back.index("ring.goOnSaving(")
+    assert "if goesOn," in bring_back and "let goesOn = offersFolder && keepsFolder" in bring_back
     # The folder choice comes only from the Settings page's folder picker.
     choose = {p.name: _code(p).count("chooseBackupFolder(") for p in sorted(APP.glob("*.swift"))}
     assert {name: n for name, n in choose.items() if n} == {"SettingsPage.swift": 1, "RingSyncModel.swift": 1}
@@ -1774,7 +1785,7 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     assert _body(model, "init()").count("TempCopiesOnDisk.removeAtLaunch()") == 1
     backup = _function(model, "backUpNow")
     assert (backup.index("removeLeftovers(prefixes: [PhoneBackupFiles.snapshotFolderPrefix])")
-            < backup.index("store.writeBackup(day: day, entries: try SavedEntries.files(in: folder))"))
+            < backup.index("store.writeBackup(day: day, entries: try BackupEntries.files(in: folder))"))
     mac = _code(APP / "MacBackupCopy.swift")
     assert 'static let folderPrefix = "mac-import-"' in mac
     assert mac.index("removeLeftovers(prefixes: [folderPrefix])") < mac.index("folderPrefix + UUID().uuidString")

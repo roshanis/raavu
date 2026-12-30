@@ -2,19 +2,18 @@ import RingDiaryCore
 import SwiftUI
 
 /// Ring tab > Settings > Your backups: off, one button that first explains what happens (with the copy's size), then
-/// opens the folder picker; on, the folder, the last backup, a problem line when there is one, Back up now,
-/// Choose another folder and Stop backups. Every text is in `PhoneBackupWording`. No status colour: a
-/// problem is plain text with a small symbol. The folder picker itself is the page's one
-/// `.fileImporter` (`SettingsPage`), opened through `choosing`.
+/// opens the folder picker; on, the folder, the last backup, a problem line when there is one, Back up now, the recovery
+/// code, Choose another folder and Stop backups. The texts are in `PhoneBackupWording`, `RecoveryCodeWording` and
+/// `RestoreWording`. No status colour: a problem is plain text with a small symbol. The folder picker itself is the page's
+/// one `.fileImporter` (`SettingsPage`), opened through `choosing`; the sheets are the page's too (`BackupSheets`).
 struct BackupSection: View {
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var backups: PhoneBackupModel
     /// Opens the Settings page's folder picker for this section.
     @Binding var choosing: Bool
-    /// Opens the Settings page's file picker to restore from an existing phone backup.
-    @Binding var restoring: Bool
+    /// Opens one of the Settings page's sheets: the recovery code, or bringing a history back.
+    @Binding var sheet: BackupSheet?
     @State private var explaining = false
-    @State private var confirmingRestore = false
     @State private var confirmingStop = false
     @State private var databaseBytes: Int64 = 0
 
@@ -27,16 +26,24 @@ struct BackupSection: View {
                     .id("backups")
                 ValueRow(PhoneBackupWording.lastBackupLabel,
                          value: PhoneBackupWording.lastBackup(backups.lastBackupAt, now: Date()))
+                    .task {
+                        // An upload can end, or fail, while the person looks at it.
+                        while !Task.isCancelled {
+                            backups.checkUpload()
+                            try? await Task.sleep(for: .seconds(10))
+                        }
+                    }
                 problemRow
                 uploadRow
                 keptRow
                 savingRow
                 Button {
-                    ring.backUpNow()
+                    Self.backUp(ring)
                 } label: {
                     Label(PhoneBackupWording.backUpNow, systemImage: "square.and.arrow.up")
                 }
                 .disabled(busy || !ring.phoneHasData || !StoreAvailability.canBackUp(ring.syncProblem))
+                codeRows
                 chooseButton(PhoneBackupWording.chooseAnother, symbol: "folder")
                 restoreButton
                 restoreStatusRows
@@ -59,6 +66,7 @@ struct BackupSection: View {
                 restoreStatusRows
                 savingRow
                 problemRow
+                if backups.codeKeyID != nil { codeRows }
             }
         } header: {
             Text(PhoneBackupWording.sectionHeader).foregroundStyle(Ink.secondary)
@@ -67,7 +75,43 @@ struct BackupSection: View {
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)
-        .onAppear { backups.checkUpload() }
+    }
+
+    /// The person's tap on Back up now, or on the last button of a recovery code that the last copy doesn't open with.
+    static func backUp(_ ring: RingSyncModel) { ring.backUpNow() }
+
+    private func note(_ text: String, symbol: String) -> some View {
+        Label {
+            Text(text).font(.footnote).foregroundStyle(Ink.secondary)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(Ink.secondary)
+        }
+    }
+
+    /// The recovery code: to save it, to see it again, or what to do when its key is gone.
+    @ViewBuilder private var codeRows: some View {
+        if let id = backups.codeKeyID {
+            if backups.codeKeyMissing {
+                note(RecoveryCodeWording.keyMissing, symbol: "exclamationmark.triangle")
+                codeButton(RecoveryCodeWording.type, .type)
+                codeButton(RecoveryCodeWording.makeNew, .new)
+            } else {
+                if !backups.lastCopyOpens(with: id) { note(RecoveryCodeWording.copyMissing, symbol: "exclamationmark.triangle") }
+                codeButton(RecoveryCodeWording.show, .show)
+            }
+        } else {
+            note(RecoveryCodeWording.notSaved, symbol: "exclamationmark.triangle")
+            codeButton(RecoveryCodeWording.save, .save)
+        }
+    }
+
+    private func codeButton(_ title: String, _ purpose: RecoveryCodeModel.Purpose) -> some View {
+        Button {
+            sheet = .code(purpose)
+        } label: {
+            Label(title, systemImage: "key")
+        }
+        .disabled(backups.isSaving)
     }
 
     /// "Choose a folder for backups" or "Choose another folder": the alert first, then the picker.
@@ -90,35 +134,25 @@ struct BackupSection: View {
     }
 
     @ViewBuilder private var problemRow: some View {
-        if let problem = backups.problem {
-            Label {
-                Text(problem).font(.footnote).foregroundStyle(Ink.secondary)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(Ink.secondary)
+        if let problem = backups.problem { note(problem, symbol: "exclamationmark.triangle") }
+        if let folder = backups.earlierFolder {
+            Button {
+                sheet = .restore(folder)
+            } label: {
+                Label(RestoreWording.fromThisFolder, systemImage: "arrow.counterclockwise")
             }
+            .disabled(busy)
         }
     }
 
-    /// The last copy has not reached iCloud yet (an upload error is set); same style as a problem line.
+    /// The last copy is only on this phone so far.
     @ViewBuilder private var uploadRow: some View {
-        if let notice = backups.uploadNotice {
-            Label {
-                Text(notice).font(.footnote).foregroundStyle(Ink.secondary)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(Ink.secondary)
-            }
-        }
+        if let notice = backups.uploadNotice { note(notice, symbol: "icloud.and.arrow.up") }
     }
 
     /// Today's earlier copy was kept beside the new one. Nothing went wrong, so it has no warning symbol.
     @ViewBuilder private var keptRow: some View {
-        if let notice = backups.keptNotice {
-            Label {
-                Text(notice).font(.footnote).foregroundStyle(Ink.secondary)
-            } icon: {
-                Image(systemName: "info.circle").foregroundStyle(Ink.secondary)
-            }
-        }
+        if let notice = backups.keptNotice { note(notice, symbol: "info.circle") }
     }
 
     @ViewBuilder private var savingRow: some View {
@@ -132,17 +166,11 @@ struct BackupSection: View {
 
     private var restoreButton: some View {
         Button {
-            confirmingRestore = true
+            sheet = .restore(nil)
         } label: {
             Label(PhoneBackupRestoreWording.buttonTitle, systemImage: "arrow.counterclockwise")
         }
         .disabled(busy)
-        .alert(PhoneBackupRestoreWording.confirmTitle, isPresented: $confirmingRestore) {
-            Button(PhoneBackupRestoreWording.confirmChoose) { restoring = true }
-            Button(PhoneBackupRestoreWording.confirmCancel, role: .cancel) {}
-        } message: {
-            Text(PhoneBackupRestoreWording.confirmMessage)
-        }
     }
 
     @ViewBuilder private var restoreStatusRows: some View {
@@ -159,5 +187,51 @@ struct BackupSection: View {
                 }
             }
         }
+    }
+}
+
+/// What the Settings page opens over Your backups.
+enum BackupSheet: Identifiable {
+    case code(RecoveryCodeModel.Purpose)
+    /// With the folder that Your backups refused as an earlier install's, or none.
+    case restore(PickedBackupFolder?)
+
+    var id: String {
+        switch self {
+        case .code(let purpose): return "code-\(purpose)"
+        case .restore: return "restore"
+        }
+    }
+}
+
+/// On the page, not on a row: the rows change while a sheet is open.
+struct BackupSheets: ViewModifier {
+    @EnvironmentObject var ring: RingSyncModel
+    @ObservedObject var backups: PhoneBackupModel
+    @Binding var sheet: BackupSheet?
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $sheet) { sheet in
+                switch sheet {
+                case .code(let purpose):
+                    RecoveryCodeSheet(purpose: purpose) {
+                        // A copy that the saved code doesn't open would be the only one there.
+                        if backups.hasFolder, let id = backups.codeKeyID, !backups.lastCopyOpens(with: id) { BackupSection.backUp(ring) }
+                    }
+                case .restore(let folder):
+                    RestoreView(place: .settings, folder: folder)
+                }
+            }
+            .onChange(of: backups.offersCode, initial: true) { _, offers in
+                guard offers else { return }
+                Task {
+                    // The folder picker is still closing, and two of them can't be on the way at once.
+                    try? await Task.sleep(for: .seconds(1))
+                    guard backups.offersCode, sheet == nil else { return }
+                    backups.codeWasOffered()
+                    sheet = .code(.first)
+                }
+            }
     }
 }

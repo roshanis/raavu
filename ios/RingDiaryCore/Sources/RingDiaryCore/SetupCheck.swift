@@ -37,12 +37,15 @@ public enum SetupCheck {
         /// A folder for Your backups was chosen, and when the last copy was saved in it.
         public var backupFolderChosen: Bool
         public var lastBackupAt: Date?
+        /// The person has saved the recovery code of the copies.
+        public var recoveryCodeSaved: Bool
         /// The ring confirmed every logging setting chosen in the app: nil before a sync has read them.
         /// False is not "off". It also covers a setting just changed here, and one the ring didn't answer for.
         public var loggingIsOn: Bool?
 
         public init(ringChosen: Bool, problem: SyncProblem?, log: PhoneSyncLog, databaseOK: Bool?,
-                    databaseOpened: Bool, backupFolderChosen: Bool, lastBackupAt: Date?, loggingIsOn: Bool?) {
+                    databaseOpened: Bool, backupFolderChosen: Bool, lastBackupAt: Date?, recoveryCodeSaved: Bool,
+                    loggingIsOn: Bool?) {
             self.ringChosen = ringChosen
             self.problem = problem
             self.log = log
@@ -50,6 +53,7 @@ public enum SetupCheck {
             self.databaseOpened = databaseOpened
             self.backupFolderChosen = backupFolderChosen
             self.lastBackupAt = lastBackupAt
+            self.recoveryCodeSaved = recoveryCodeSaved
             self.loggingIsOn = loggingIsOn
         }
     }
@@ -199,7 +203,7 @@ public enum SetupCheck {
     static func backups(_ f: Facts, now: Date) -> Line {
         guard f.backupFolderChosen else { return Line(.check, "Backups", "no folder chosen (Ring tab > Settings > Your backups)") }
         guard let last = f.lastBackupAt else { return Line(.check, "Backups", "folder chosen, no copy saved yet") }
-        return Line(now.timeIntervalSince(last) <= backupLate ? .ok : .check, "Backups",
-                    "last copy saved \(ago(last, now: now))")
+        return Line(now.timeIntervalSince(last) <= backupLate && f.recoveryCodeSaved ? .ok : .check, "Backups",
+                    "last copy saved \(ago(last, now: now))" + (f.recoveryCodeSaved ? "" : "; no recovery code saved yet"))
     }
 }

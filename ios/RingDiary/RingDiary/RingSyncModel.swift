@@ -417,7 +417,8 @@ final class RingSyncModel: ObservableObject {
         if !isSyncing, let store { databaseOK = await store.integrityOK() }
         let facts = SetupCheck.Facts(ringChosen: hasRing, problem: syncProblem, log: log, databaseOK: databaseOK,
                                      databaseOpened: store != nil, backupFolderChosen: backups.hasFolder,
-                                     lastBackupAt: backups.lastBackupAt, loggingIsOn: loggingIsOn)
+                                     lastBackupAt: backups.lastBackupAt, recoveryCodeSaved: backups.codeKeyID != nil,
+                                     loggingIsOn: loggingIsOn)
         return SetupCheck.lines(facts, now: now)
     }
 
@@ -540,6 +541,12 @@ final class RingSyncModel: ObservableObject {
         if setupStep == .tour { noteFeaturesSeen() }   // its last page: not again after the ring
         clearRingList()
         setSetupStep(.ring)
+    }
+
+    /// "I've used Raavu before": the history from a backup first, then the ring.
+    func startWithBackup() {
+        clearRingList()
+        setSetupStep(.restore)
     }
 
     /// "Not yet, show me the app": the example morning. Setup stays unfinished.
@@ -1793,70 +1800,65 @@ final class RingSyncModel: ObservableObject {
 
     // MARK: the phone's own backups
 
-    /// Restores history from a chosen phone backup file (locked, or a plain `.db.gz` / `.db` from before
-    /// locking) using the same add-only, `withNoDeletes` import path as `importFromMac`. A locked copy is
-    /// opened with the keys in this phone's keychain (`BackupKeychain.all()`).
-    func restorePhoneBackup(from url: URL) {
-        guard !isDemo, !isImporting, syncTask == nil, !backups.isSaving,
-              !DeleteAllRun.shared.blocksWork else { return }
-        guard !Self.pretendsRings else {
-            restoreSummary = ImportSummary(title: Self.pretendNote, lines: [])
-            return
-        }
-        start()
-        guard let store else {
-            restoreSummary = ImportSummary(title: RingWording.text(for: syncProblem) ?? RingWording.cannotOpenData, lines: [])
-            return
-        }
-        isImporting = true
-        restoreSummary = nil
-        Task {
-            // `isImporting` keeps syncs, saving and a second tap away while iOS asks.
-            guard await DeviceOwner.confirm(AppLockWording.restoreReason) == .goAhead else {
-                restoreSummary = ImportSummary(title: AppLockWording.notRestored, lines: [])
-                isImporting = false
-                return
-            }
-            var imported = false
-            let copied = await SummaryModel.runBlockingIO {
-                MacBackupCopy.copyPickedBackup(url)
-            }
-            switch copied {
-            case .failure(let problem):
-                restoreSummary = ImportSummary(title: problem.text, lines: [])
-            case .success(let copy):
-                do {
-                    let keys = BackupKeychain.all()
-                    let report = try await store.importPhoneBackup(atPath: copy.path, keys: keys,
-                                                                   sealer: AESGCMBackupSealer(), now: Date())
-                    restoreSummary = Self.summary(of: report, from: .phoneBackup, entries: restoreEntries(report.files))
-                    imported = true
-                } catch PhoneRingStore.StoreError.busy {
-                    restoreSummary = ImportSummary(title: "A ring sync is running. Try again when it's done.", lines: [])
-                } catch let error as BackupLockError {
-                    restoreSummary = ImportSummary(title: Self.restoreText(for: error), lines: [])
-                } catch let error as HistoryImportError {
-                    restoreSummary = ImportSummary(title: Self.restoreText(for: error), lines: [])
-                } catch {
-                    restoreSummary = ImportSummary(title: PhoneBackupRestoreWording.restoreFailed, lines: [])
-                }
-                copy.remove()
-            }
-            isImporting = false
-            await refreshPhoneSummary()
-            if imported { HealthExportModel.shared.trigger(.importEnded) }
-        }
+    enum RestoreResult {
+        case done(ImportSummary)
+        /// Why nothing, or not everything, was restored.
+        case failed(String)
     }
 
-    /// Adds the tags, check-ins and experiments of a backup, once its readings are in. On the main thread, where the
-    /// cards save theirs too, so that no tap falls between reading a file and writing it. Restoring the same backup again
-    /// tries again what could not be saved.
-    private func restoreEntries(_ files: [String: Data]) -> [SavedEntries.Restored] {
-        guard !files.isEmpty else { return [] }
-        guard let folder = try? RingFolder.url() else {
-            return SavedEntries.Kind.allCases.filter { files[$0.fileName] != nil }.map { .init(kind: $0, outcome: .notSaved) }
+    /// Restores history from the private copy of a phone backup at `path`, which `RestoreModel` made and looked into, using the
+    /// same add-only, `withNoDeletes` import path as `importFromMac`. A locked copy is opened with the keys in this phone's
+    /// keychain (`BackupKeychain.all()`), a plain `.db.gz` / `.db` from before locking as it is.
+    func restorePhoneBackup(atPath path: String) async -> RestoreResult {
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return .failed(PhoneBackupRestoreWording.restoreFailed) }
+        guard !Self.pretendsRings else { return .failed(Self.pretendNote) }
+        guard !isImporting, syncTask == nil, !backups.isSaving else { return .failed(PhoneBackupWording.problem(.busy)) }
+        start()
+        guard let store else { return .failed(RingWording.text(for: syncProblem) ?? RingWording.cannotOpenData) }
+        isImporting = true
+        restoreSummary = nil
+        // `isImporting` keeps syncs, saving and a second tap away while iOS asks.
+        guard await DeviceOwner.confirm(AppLockWording.restoreReason) == .goAhead else {
+            isImporting = false
+            return .failed(AppLockWording.notRestored)
         }
-        let restored = SavedEntries.restore(files, to: folder)
+        let result: RestoreResult
+        do {
+            let keys = BackupKeychain.all()
+            let report = try await store.importPhoneBackup(atPath: path, keys: keys, sealer: AESGCMBackupSealer(), now: Date())
+            let summary = Self.summary(of: report, from: .phoneBackup, entries: await restoreEntries(report.files, in: store))
+            restoreSummary = summary
+            result = .done(summary)
+        } catch PhoneRingStore.StoreError.busy {
+            result = .failed(PhoneBackupWording.problem(.busy))
+        } catch let error as BackupLockError {
+            result = .failed(Self.restoreText(for: error))
+        } catch let error as HistoryImportError {
+            result = .failed(Self.restoreText(for: error))
+        } catch {
+            result = .failed(PhoneBackupRestoreWording.restoreFailed)
+        }
+        isImporting = false
+        await refreshPhoneSummary()
+        if case .done = result { HealthExportModel.shared.trigger(.importEnded) }
+        return result
+    }
+
+    /// Adds the tags, check-ins, experiments and corrected sleep times of a backup, once its readings are in. The first three
+    /// on the main thread, where the cards save theirs too, so that no tap falls between reading a file and writing it; the
+    /// sleep times on the store's actor, for the same reason. Restoring the same backup again tries again what could not be
+    /// saved.
+    private func restoreEntries(_ files: [String: Data], in store: PhoneRingStore) async -> [SavedEntries.Restored] {
+        guard !files.isEmpty else { return [] }
+        var restored: [SavedEntries.Restored]
+        if let folder = try? RingFolder.url() {
+            restored = SavedEntries.restore(files, to: folder)
+        } else {
+            restored = SavedEntries.Kind.allCases.filter { files[$0.fileName] != nil }.map { .init(kind: $0, outcome: .notSaved) }
+        }
+        if let times = files[SleepTimes.fileName] {
+            restored.append(.init(sleepTimes: await store.restoreSleepTimes(times)))
+        }
         entriesChanged()
         return restored
     }
@@ -1899,6 +1901,14 @@ final class RingSyncModel: ObservableObject {
         backups.chooseFolder(url) { [weak self] in
             (store: self?.store, hasData: self?.phoneHasData ?? false, busy: self?.busyForBackup ?? true,
              unavailable: self?.backupUnavailableLine)
+        }
+    }
+
+    /// After a restore from an earlier install's folder, the person goes on saving there (`PhoneBackupModel.goOn`).
+    func goOnSaving(in folder: PickedBackupFolder, after opened: PhoneBackupSearch.Opened) async -> String? {
+        guard !isDemo, !DeleteAllRun.shared.blocksWork else { return nil }
+        return await backups.goOn(in: folder, after: opened) {
+            (store: store, hasData: phoneHasData, busy: busyForBackup, unavailable: backupUnavailableLine)
         }
     }
 
@@ -2225,7 +2235,8 @@ final class RingSyncModel: ObservableObject {
         switch screen {
         case "ready": break
         case "example": setupStep = .example
-        case "tour", "tour-2", "tour-3", "tour-4":
+        case "restore", "restore-code", "restore-found", "restore-done": setupStep = .restore   // `RestoreModel.showDemo`
+        case "tour", "tour-2", "tour-3", "tour-4", "tour-5":
             setupStep = .tour
             tourPage = (Int(screen.suffix(1)) ?? 1) - 1
         case "today-no-ring":   // the tabs, after "Open Raavu without a ring"

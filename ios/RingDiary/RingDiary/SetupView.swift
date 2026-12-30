@@ -2,8 +2,8 @@ import RingDiaryCore
 import RingSync
 import SwiftUI
 
-/// The first setup (`FirstSetup`): "Do you have a ring?", then the ring's screen or the example morning, then the feature
-/// tour. The phone finds and reads its own ring, with no computer at all; a phone that chose a Mac folder before 0.6.0
+/// The first setup (`FirstSetup`): "Do you have a ring?", then the ring's screen, an earlier history (`RestoreView`) or the
+/// example morning, then the feature tour. The phone finds and reads its own ring, with no computer at all; a phone that chose a Mac folder before 0.6.0
 /// never comes here.
 struct SetupView: View {
     @EnvironmentObject var ring: RingSyncModel
@@ -14,12 +14,13 @@ struct SetupView: View {
         case .ring?: SetupRing()
         case .example?: SetupExample()
         case .tour?: SetupTour()
+        case .restore?: RestoreView(place: .setup)
         }
     }
 }
 
-/// A setup screen: words that scroll when they are too tall, over its buttons. `back`: the way to the screen before.
-private struct SetupPage<Content: View, Buttons: View>: View {
+/// A setup screen, also of `RestoreView` in Settings: words that scroll when they are too tall, over its buttons. `back`: the way to the screen before.
+struct SetupPage<Content: View, Buttons: View>: View {
     /// The first screen: its words stand in the middle. On the others they begin under the line with Back, which is there
     /// without a button too, so the title stays in its place from one screen to the next.
     var isFirst = false
@@ -97,6 +98,8 @@ private struct SetupQuestion: View {
         } buttons: {
             SetupMainButton(FirstSetup.yes) { ring.startWithRing() }
             SetupSecondButton(FirstSetup.no) { ring.showExample() }
+            Button(FirstSetup.usedBefore) { ring.startWithBackup() }
+                .frame(minHeight: 44)
         }
     }
 }
@@ -269,7 +272,7 @@ private struct SetupChanges: View {
     }
 }
 
-private struct SetupWaiting: View {
+struct SetupWaiting: View {
     let text: String
 
     var body: some View {
@@ -371,7 +374,7 @@ private struct SetupFirstSync: View {
     }
 }
 
-private struct SetupProblem: View {
+struct SetupProblem: View {
     let text: String
     init(_ text: String) { self.text = text }
 
@@ -499,7 +502,7 @@ struct SetupSecondButton: View {
     }
 }
 
-private struct SetupTitle: View {
+struct SetupTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
 
@@ -512,7 +515,7 @@ private struct SetupTitle: View {
     }
 }
 
-private struct SetupText: View {
+struct SetupText: View {
     let text: String
     init(_ text: String) { self.text = text }
 
@@ -524,7 +527,7 @@ private struct SetupText: View {
     }
 }
 
-private struct SetupNote: View {
+struct SetupNote: View {
     let text: String
     init(_ text: String) { self.text = text }
 

@@ -111,6 +111,23 @@ actor PhoneRingStore {
         var times = history.sleepTimes
         times[day] = correction
         guard times != history.sleepTimes else { return }
+        try keep(times)
+    }
+
+    /// Adds the corrected sleep times of a backup to the nights that have none here (`SleepTimes.add`).
+    func restoreSleepTimes(_ data: Data) -> SavedEntries.Outcome {
+        guard let backup = SleepTimes.inBackup(data) else { return .notReadable }
+        guard !syncing, sleepTimesProblem != .notReadable else { return .notSaved }
+        var times = history.sleepTimes
+        let added = times.add(backup)
+        if added.new > 0 {
+            do { try keep(times) } catch { return .notSaved }
+        }
+        return .added(AddedEntries(new: added.new, same: added.same, kept: added.kept))
+    }
+
+    /// On the disk first. The bytes of a damaged file stay beside the new one.
+    private func keep(_ times: SleepTimes) throws {
         var damaged: Data?
         if case .damaged(let bytes) = sleepTimesProblem { damaged = bytes }
         if let sleepTimesFile { try times.write(to: sleepTimesFile, keeping: damaged) }
@@ -480,7 +497,7 @@ actor PhoneRingStore {
     /// backup on this actor's writing connection (`RingHistory.writeBackup`), start to finish without waiting,
     /// so no write happens during it. It only reads: no row changes, and nothing here is cached anew.
     /// `PhoneBackupFiles.save` removes the folder afterwards; on a failure here it is removed at once.
-    /// `entries` are the tags, check-ins and experiments that go with it (`SavedEntries.files`).
+    /// `entries` are the app's own files that go with it (`BackupEntries`).
     func writeBackup(day: RingDay, entries: [String: Data]) throws -> PhoneBackupCopy {
         guard !syncing else { throw StoreError.busy }
         let fm = FileManager.default

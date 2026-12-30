@@ -3,6 +3,9 @@ import Foundation
 // SavedEntries: what the person tapped and started, kept in small files beside ring.db, as Your backups takes them along
 // and brings them back. They are in a backup because an experiment is nothing without the tags and answers it is worked
 // out from. A restore adds what this phone doesn't have and changes nothing that is here (promise D7).
+//
+// One more file goes with them: the corrected sleep times (`sleep-times.json`). RingKit reads and writes it, so the app
+// hands its name and its rules in as `others`.
 
 /// How many days (or experiments) of a backup were new here, the same here, and kept as they are here, and how many of
 /// them this version of the app can't read.
@@ -11,6 +14,13 @@ public struct AddedEntries: Equatable, Sendable {
     public var same = 0
     public var kept = 0
     public var unread = 0
+
+    public init(new: Int = 0, same: Int = 0, kept: Int = 0, unread: Int = 0) {
+        self.new = new
+        self.same = same
+        self.kept = kept
+        self.unread = unread
+    }
 }
 
 public enum SavedEntries {
@@ -44,7 +54,8 @@ public enum SavedEntries {
     }
 
     public struct Restored: Equatable, Sendable {
-        public let kind: Kind
+        /// Nil for the corrected sleep times.
+        public let kind: Kind?
         public let outcome: Outcome
 
         public init(kind: Kind, outcome: Outcome) {
@@ -52,16 +63,24 @@ public enum SavedEntries {
             self.outcome = outcome
         }
 
+        /// What became of the backup's corrected sleep times.
+        public init(sleepTimes outcome: Outcome) {
+            kind = nil
+            self.outcome = outcome
+        }
+
+        private var label: String { kind?.label ?? "Corrected sleep times" }
+
         /// "Tagged days: 12 new, 3 already here, 1 kept as they are on this phone"
         public var line: String {
             func number(_ n: Int) -> String { Wording.steps(n) ?? "\(n)" }
             switch outcome {
             case .added(let n):
-                return "\(kind.label): \(number(n.new)) new, \(number(n.same)) already here"
+                return "\(label): \(number(n.new)) new, \(number(n.same)) already here"
                     + (n.kept > 0 ? ", \(number(n.kept)) kept as they are on this phone" : "")
                     + (n.unread > 0 ? ", \(number(n.unread)) that this version of the app can't read" : "")
-            case .notReadable: return "\(kind.label): this version of the app can't read them, so none were added"
-            case .notSaved: return "\(kind.label): could not be saved on this phone. Restore this backup again to add them"
+            case .notReadable: return "\(label): this version of the app can't read them, so none were added"
+            case .notSaved: return "\(label): could not be saved on this phone. Restore this backup again to add them"
             }
         }
     }
@@ -69,15 +88,15 @@ public enum SavedEntries {
     /// A file that is there and can't be read now.
     public struct Unreadable: Error, Equatable {}
 
-    /// The files for a backup, byte for byte as they are in `folder`. Throws when one is there but can't be read: a copy
-    /// without it would take the place of an earlier one of the same day that has it.
-    public static func files(in folder: URL) throws -> [String: Data] {
-        try files(in: folder, reading: { try Data(contentsOf: $0) })
+    /// The files for a backup, byte for byte as they are in `folder`, those named in `others` too. Throws when one is there
+    /// but can't be read: a copy without it would take the place of an earlier one of the same day that has it.
+    public static func files(in folder: URL, others: [String] = []) throws -> [String: Data] {
+        try files(in: folder, others: others, reading: { try Data(contentsOf: $0) })
     }
 
-    static func files(in folder: URL, reading: (URL) throws -> Data) throws -> [String: Data] {
+    static func files(in folder: URL, others: [String] = [], reading: (URL) throws -> Data) throws -> [String: Data] {
         var out: [String: Data] = [:]
-        for name in Kind.allCases.map(\.fileName) {
+        for name in Kind.allCases.map(\.fileName) + others {
             let file = folder.appendingPathComponent(name)
             guard FileManager.default.fileExists(atPath: file.path) else { continue }
             guard let data = try? reading(file) else { throw Unreadable() }
@@ -89,9 +108,16 @@ public enum SavedEntries {
     /// A mark of all the damage the files have seen: of the copies kept of damaged ones, in their order, and of a file that
     /// can't be read whole now. "" without any. The first save after a damage moves the file's bytes into a copy, so the
     /// mark stays; more damage, also with the same bytes as before, makes another one. A backup copy with another mark
-    /// may be the only one with what was lost since, so it is not replaced (`PhoneBackupSave.save`).
-    public static func damage(in folder: URL) -> String {
+    /// may be the only one with what was lost since, so it is not replaced (`PhoneBackupSave.save`). `others`: by name, the
+    /// bytes of another file that can't be read now, nil when it can.
+    public static func damage(in folder: URL, others: [String: Data?] = [:]) -> String {
         var mark: UInt64 = 0xcbf2_9ce4_8422_2325, none = true   // FNV-1a, 64 bits
+        func add(_ label: String, _ file: URL, _ now: Data?) {
+            for bytes in DayTagFile.damagedCopies(of: file).map({ (try? Data(contentsOf: $0)) ?? Data() }) + [now].compactMap({ $0 }) {
+                none = false
+                for byte in Data("\(label) \(bytes.count) ".utf8) + bytes { mark = (mark ^ UInt64(byte)) &* 0x100_0000_01b3 }
+            }
+        }
         for kind in Kind.allCases {
             let file = folder.appendingPathComponent(kind.fileName)
             let now: Data?
@@ -100,18 +126,18 @@ public enum SavedEntries {
             case .checkIns: now = MorningCheckInFile.read(file).toKeep
             case .experiments: now = ExperimentFile.read(file).toKeep
             }
-            for bytes in DayTagFile.damagedCopies(of: file).map({ (try? Data(contentsOf: $0)) ?? Data() }) + [now].compactMap({ $0 }) {
-                none = false
-                for byte in Data("\(kind.rawValue) \(bytes.count) ".utf8) + bytes { mark = (mark ^ UInt64(byte)) &* 0x100_0000_01b3 }
-            }
+            add(kind.rawValue, file, now)
         }
+        for (name, now) in others.sorted(by: { $0.key < $1.key }) { add(name, folder.appendingPathComponent(name), now) }
         return none ? "" : String(mark, radix: 16)
     }
 
     /// Whether a backup with the files `new` has every day (or experiment) that one with the files `earlier` has, as it is
     /// there. Another answer for a day doesn't count: after a restore the one in `new` can be the older of the two. False
-    /// when `earlier` has anything that can't be read here, unless `new` has the very same file.
-    public static func holdsAll(of earlier: [String: Data], in new: [String: Data]) -> Bool {
+    /// when `earlier` has anything that can't be read here, unless `new` has the very same file. `others`: the same question
+    /// for a file that isn't one of these, by its name.
+    public static func holdsAll(of earlier: [String: Data], in new: [String: Data],
+                                others: [String: (_ earlier: Data, _ new: Data) -> Bool] = [:]) -> Bool {
         earlier.allSatisfy { name, was in
             guard let now = new[name] else { return false }
             guard now != was else { return true }
@@ -122,7 +148,7 @@ public enum SavedEntries {
                       old.log.order.allSatisfy({ log.order[$0.key] == $0.value }) else { return false }
                 return addsNothing((old.log, old.skipped), to: log) { $0.add($1) }
             case .experiments: return addsNothing(ExperimentFile.parse(was), to: ExperimentFile.parse(now)?.log) { $0.add($1) }
-            case nil: return false
+            case nil: return others[name]?(was, now) ?? false
             }
         }
     }

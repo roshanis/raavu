@@ -30,7 +30,8 @@ def test_faq_covers_storage_backups_privacy_and_scope():
     assert "your own history" in lower
     # Recovery caveats and accurate scope (Codex & Claude review on PR 69).
     assert "icloud keychain" in lower
-    assert "losing the phone leaves locked copies unreadable" in lower
+    assert "losing the phone then leaves the copies unreadable for anyone without the code" in lower
+    assert "recovery code" in lower and "i've used raavu before" in lower and "sleep-times.json" in text
     assert "day-tags.json" in text and "morning-checkins.json" in text and "experiments.json" in text
     assert "icloud backup" in lower
     assert "fixed targets" in lower and "10,000 steps" in lower

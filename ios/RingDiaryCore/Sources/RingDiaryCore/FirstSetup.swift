@@ -8,6 +8,8 @@ public enum FirstSetup {
     /// interrupted goes on where it was. No step is stored before the answer and after the tour.
     public enum Step: String, Sendable, Equatable {
         case ring, example, tour
+        /// "I've used Raavu before": the history comes back from a backup, before the ring.
+        case restore
 
         /// The step from the app's settings. Up to 0.7.1 the ring's first sync had a second screen, "next"; both are one now.
         public init?(stored: String?) {
@@ -90,6 +92,7 @@ public enum FirstSetup {
     public static let supported = "Raavu is made for the Colmi R09. Other rings haven't been tested yet."
     public static let yes = "Yes, set up my ring"
     public static let no = "Not yet, show me the app"
+    public static let usedBefore = "I've used Raavu before"
     public static let back = "Back"
 
     public static let later = "Do this later"

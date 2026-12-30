@@ -21,15 +21,18 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         /// The mark of what damage the app's own files had seen by then (`SavedEntries.damage`), "" without any. Absent on
         /// records from before 0.7.1, whose copies hold none of these files.
         public var damage: String?
+        /// The id of the key that locked it, in hex. Absent on records from before 0.7.6.
+        public var keyID: String?
 
         public init(folder: String, day: String, bytes: Int64, contentSHA256: String? = nil, fileSHA256: String? = nil,
-                    damage: String? = nil) {
+                    damage: String? = nil, keyID: String? = nil) {
             self.folder = folder
             self.day = day
             self.bytes = bytes
             self.contentSHA256 = contentSHA256
             self.fileSHA256 = fileSHA256
             self.damage = damage
+            self.keyID = keyID
         }
     }
 
@@ -123,6 +126,24 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         next.lastFailureAt = nil
         return next
     }
+
+    /// An earlier install's folder was taken over at `at`, after the person opened `copy` in it and said that it is theirs.
+    /// The record of that file lets today's backup look into it like into one of its own, and only then replace it
+    /// (RingKit's `PhoneBackupSave`).
+    public func recordingAdopted(at: Date, copy: Copy?) -> PhoneBackupState {
+        var next = recordingChosen(at: at)
+        if let copy {
+            next.written.removeAll { $0.folder == copy.folder && $0.day == copy.day }
+            next.written.append(copy)
+        }
+        return next
+    }
+
+    /// Whether the last copy in the folder in use opens with the key `keyID`; true before the first one.
+    public func lastCopyOpens(with keyID: String) -> Bool { lastCopy.map { $0.keyID == keyID } ?? true }
+
+    /// Whether a copy this install wrote needs another key than `keyID`.
+    public func hasCopies(notOpenedWith keyID: String) -> Bool { written.contains { $0.keyID != keyID } }
 }
 
 /// When a backup may run. This step has no automatic backup: only "Back up now" (and the first
@@ -151,16 +172,23 @@ public enum PhoneBackupPolicy {
         return .backUp
     }
 
-    /// Whether to show `PhoneBackupWording.notUploaded` for this install's last copy (`lastCopy`), from
-    /// what iCloud says about the file of that name in the folder in use: its size now (nil when it is not
-    /// there), whether an upload error is set, and whether it is uploaded (nil when unknown). Only when the
-    /// file is still that copy (same size) and iCloud reports an upload error that has not been overcome.
-    /// A folder that is not in iCloud reports no upload error, so it shows nothing. The line never stops a
-    /// backup.
-    public static func showsNotUploaded(lastCopy: PhoneBackupState.Copy?, fileBytes: Int64?, uploadError: Bool,
-                                        isUploaded: Bool?) -> Bool {
-        guard let lastCopy, let fileBytes, fileBytes == lastCopy.bytes else { return false }
-        return uploadError && isUploaded != true
+    /// Whether this install's last copy has left the phone.
+    public enum Upload: Equatable, Sendable, CaseIterable {
+        /// It is uploaded, or the folder isn't in iCloud, or it can't be said.
+        case nothingToSay
+        /// iCloud has it on its list.
+        case waiting
+        /// iCloud reports an error that has not been overcome.
+        case failed
+    }
+
+    /// From what iCloud says about the file of `lastCopy`'s name in the folder in use: its size now (nil when it is not
+    /// there), whether an upload error is set, and whether it is uploaded (nil when unknown, as in a folder that is not in
+    /// iCloud). Only while the file is still that copy (same size). The line never stops a backup.
+    public static func upload(lastCopy: PhoneBackupState.Copy?, fileBytes: Int64?, uploadError: Bool,
+                              isUploaded: Bool?) -> Upload {
+        guard let lastCopy, let fileBytes, fileBytes == lastCopy.bytes, isUploaded != true else { return .nothingToSay }
+        return uploadError ? .failed : isUploaded == false ? .waiting : .nothingToSay
     }
 }
 
@@ -172,7 +200,7 @@ public enum PhoneBackupWording {
 
     public static let chooseFolder = "Choose a folder for backups"
     public static let footerOff =
-        "Raavu can keep a copy of this phone's ring history, with your tags, morning check-ins and experiments, in a folder you choose. Make a new folder in iCloud Drive for it, so the copies are safe if this phone is lost. Each copy is locked first, so only your Apple devices can open it. Nothing is copied until you choose a folder."
+        "Raavu can keep a copy of this phone's ring history, with your tags, morning check-ins, experiments and corrected sleep times, in a folder you choose. Dreams and settings aren't in it. A copy that is only on this iPhone is lost with it, so choose a folder that is also kept somewhere else. Each copy is locked first. Nothing is copied until you choose a folder."
 
     // MARK: the alert before the folder picker
 
@@ -188,7 +216,7 @@ public enum PhoneBackupWording {
 
     /// The alert's message, with the size of the phone's database now.
     public static func alertMessage(databaseBytes: Int64) -> String {
-        "Raavu will save a copy of this phone's ring history, with your tags, morning check-ins and experiments, in the folder you choose: once when you choose it, and again each time you tap Back up now. Each copy is about \(megabytes(databaseBytes)) MB. Each copy is locked on this phone before it is saved, with a key kept in your iCloud Keychain, which Apple can't read. A new iPhone signed in to the same Apple account can open the copies. If iCloud Keychain is off, the key stays on this phone only, and the copies can't be opened without it. In iCloud Drive, iCloud uploads the copies to your Apple account, and may use mobile data for it. Make a new folder that only you use: anyone you share the folder with can see the copies."
+        "Raavu will save a locked copy of your ring history, tags, morning check-ins, experiments and corrected sleep times in the folder you choose: once when you choose it, and again each time you tap Back up now. Each copy is about \(megabytes(databaseBytes)) MB. With iCloud Keychain on, the key also reaches your next iPhone. Raavu then shows you a recovery code, which opens the copies without it. If the folder belongs to a cloud service, that service uploads the copies, and may use mobile data. Make a new folder that only you use: anyone you share it with can see the files."
     }
 
     // MARK: on
@@ -205,7 +233,7 @@ public enum PhoneBackupWording {
     public static let stopConfirm = "Stop backups"
     public static let stopCancel = "Cancel"
     public static let footerOn =
-        "Each time you tap Back up now, Raavu saves a copy of this phone's ring history, with your tags, morning check-ins and experiments, in this folder, unless nothing has changed since the last one. A second copy on the same day takes the place of the first only if this phone made that one and the new one has everything in it, your answers unchanged. Otherwise the first one stays. Raavu never deletes anything in this folder. The copies are locked: only Raavu, with the key in your iCloud Keychain, can open them."
+        "Each time you tap Back up now, Raavu saves a copy of this phone's ring history, with your tags, morning check-ins, experiments and corrected sleep times, in this folder, unless nothing has changed since the last one. Dreams and settings aren't in it. A second copy on the same day takes the place of the first only if this phone made or restored that one and the new one has everything in it, your answers unchanged. Otherwise the first one stays. Raavu never deletes anything in this folder. The copies are locked: Raavu opens them with the key in your keychain or with your recovery code."
 
     /// "Not yet"; "Today 07:45"; "Yesterday 07:45"; otherwise "17 Nov 07:45" (the day in the order of
     /// `locale`, the time as `ClockText` shows it). Days are those of `calendar`.
@@ -271,13 +299,13 @@ public enum PhoneBackupWording {
         case .noAccessPicked:
             return "Raavu can't reach that folder. Choose the folder again, or make a new one."
         case .notSaved:
-            return "The last backup couldn't be saved. Check that iCloud Drive is on and has space, then tap Back up now again."
+            return "The last backup couldn't be saved. Check that the folder is still there and has space, then tap Back up now again."
         case .notReadable:
             return "Raavu couldn't read this folder yet. It may still be downloading from iCloud. Try again in a minute, with the phone online."
         case .macFolder:
             return "This is your Mac's backups folder. Make a new folder for this phone's backups and choose that one."
         case .otherOwnerFirst:
-            return "This folder already holds Raavu backups from another phone or an earlier install, so this phone doesn't save its copies there. Make a new folder for this phone's backups and choose that one."
+            return "This folder already holds Raavu backups from another phone or an earlier install, so nothing was saved there. If they're yours, tap Restore from this folder. If not, make a new folder for this phone's backups and choose that one."
         case .otherOwnerLater:
             return "Another phone or a new install is now saving backups in this folder, so this phone stopped. Choose another folder for this phone."
         case .todayTaken:
@@ -293,9 +321,15 @@ public enum PhoneBackupWording {
         }
     }
 
-    /// The line under "Last backup" while iCloud reports an upload error for the last copy
-    /// (`PhoneBackupPolicy.showsNotUploaded`). It never stops a backup and goes away with the error.
-    public static let notUploaded = "The last copy hasn't reached iCloud yet. Check that iCloud Drive is on and has space."
+    /// The line under "Last backup" while the last copy is only on this phone (`PhoneBackupPolicy.upload`). It never stops
+    /// a backup.
+    public static func upload(_ state: PhoneBackupPolicy.Upload) -> String? {
+        switch state {
+        case .nothingToSay: return nil
+        case .waiting: return "The last copy is still uploading. Until then it is only on this iPhone."
+        case .failed: return "The last copy couldn't be uploaded, so it is only on this iPhone. Check that iCloud Drive is on and has space."
+        }
+    }
 
     /// The line after a backup that kept today's earlier copy, under `name`, instead of replacing it.
     public static func kept(_ name: String) -> String {
@@ -304,7 +338,7 @@ public enum PhoneBackupWording {
 
     // MARK: About
 
-    /// The About sentence in Ring tab > Settings about the internet, now that backups may go to iCloud Drive.
+    /// The About sentence in Ring tab > Settings about the internet: a backups folder may belong to a cloud service.
     public static let aboutInternet =
-        "It never sends anything over the internet itself. If you keep backups in iCloud Drive, iCloud uploads them, locked, to your Apple account."
+        "It never sends anything over the internet itself. If your backups folder belongs to a cloud service, such as iCloud Drive, that service uploads the copies, locked."
 }

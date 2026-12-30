@@ -177,7 +177,7 @@ enum PhoneBackupFiles {
     /// Resolves the bookmark and runs `body` with access to the folder. A bookmark that does not resolve
     /// is `noAccess`. `startAccessingSecurityScopedResource` may return false inside iCloud Drive, which is
     /// normal; access is given back only when it returned true.
-    private static func withFolder<Value: Sendable>(
+    static func withFolder<Value: Sendable>(
         _ bookmark: Data, _ body: (PhoneBackupFolderOnDisk) -> Result<Value, PhoneBackupProblem>) -> Outcome<Value> {
         var stale = false
         guard let folder = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil,
@@ -209,7 +209,7 @@ enum PhoneBackupFiles {
     }
 
     /// Reads the upload state of the folder's file `name`: resource values only, so nothing is downloaded
-    /// and nothing is written. `PhoneBackupPolicy.showsNotUploaded` decides what it means.
+    /// and nothing is written. `PhoneBackupPolicy.upload` decides what it means.
     static func upload(bookmark: Data, name: String) -> Outcome<UploadState> {
         withFolder(bookmark) { (folder: PhoneBackupFolderOnDisk) -> Result<UploadState, PhoneBackupProblem> in
             let file = folder.folder.appendingPathComponent(name, isDirectory: false)
@@ -231,7 +231,7 @@ enum PhoneBackupFiles {
         defer { removeSnapshot(copy) }
         let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(),
                                                sealer: AESGCMBackupSealer(),
-                                               filesHeld: { SavedEntries.holdsAll(of: $0, in: $1) })
+                                               filesHeld: { BackupEntries.holdsAll(of: $0, in: $1) })
         return withFolder(bookmark) { folder in
             PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
                                  newFolder: UUID().uuidString, damage: damage, comparison: comparison)

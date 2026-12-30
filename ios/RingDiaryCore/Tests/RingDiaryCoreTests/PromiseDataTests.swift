@@ -111,6 +111,7 @@ final class PromiseDataTests: XCTestCase {
             XCTAssertTrue(text.lowercased().contains("nothing was changed"), text)
         }
         XCTAssertTrue(PhoneBackupRestoreWording.confirmMessage.contains("Nothing already on this phone is overwritten or deleted"))
+        XCTAssertTrue(RestoreWording.yoursNote.contains("Nothing already on this phone is overwritten or deleted"))
     }
 
     /// D5 (part 4): a restore's unlocked or unzipped copy left by an app stopped midway is picked at launch.

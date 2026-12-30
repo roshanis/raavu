@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// in the order of `SettingsLayout.Part`. Moved here from the Ring tab in 0.6.0 with the same actions.
 struct SettingsPage: View {
     /// Sample mode's screens that show this page or something on it.
-    static let demoScreens: Set<String> = ["settings", "settings-display", "ring-mac", "ring-backups", "ring-delete",
+    static let demoScreens: Set<String> = ["settings", "settings-display", "ring-mac", "ring-backups", "recovery-code", "ring-delete",
                                            "settings-about", "features",
                                            "doctor-report"]
 
@@ -16,13 +16,11 @@ struct SettingsPage: View {
     @State var picking = false
     /// The folder picker is open for Your backups (this phone's own copies), not for the Mac's folder.
     @State var pickingBackups = false
-    /// The file picker is open for Ring tab > Settings > Your backups > Restore from a backup.
-    @State var pickingRestoreFile = false
+    /// The sheet over Your backups: the recovery code, or bringing a history back.
+    @State var backupSheet: BackupSheet?
     /// Which folder the open picker is for, kept apart from the two flags above, which the picker's own
     /// dismissal clears (possibly before its completion runs).
     @State var pickerIsForBackups = false
-    /// The open picker is for one backup file to restore from, not for a folder.
-    @State var pickerIsForRestore = false
     /// Sample mode only: opens the Delete all my data page for a screenshot.
     @State private var demoDelete = false
     /// Sample mode only: opens What Raavu can do.
@@ -126,7 +124,7 @@ struct SettingsPage: View {
                     .listRowBackground(Surface.card)
                 }
 
-                BackupSection(backups: ring.backups, choosing: $pickingBackups, restoring: $pickingRestoreFile)
+                BackupSection(backups: ring.backups, choosing: $pickingBackups, sheet: $backupSheet)
 
                 SetupCheckSection()
 
@@ -161,6 +159,7 @@ struct SettingsPage: View {
                 case "settings-about": proxy.scrollTo("about", anchor: .top)
                 case "ring-mac": proxy.scrollTo("mac", anchor: .top)
                 case "ring-backups": proxy.scrollTo("backups", anchor: .top)
+                case "recovery-code": backupSheet = .code(.new)   // a new random code, which is stored nowhere
                 case "doctor-report": proxy.scrollTo("doctor", anchor: .top)
                 case "ring-delete": demoDelete = true
                 case "features": demoFeatures = true
@@ -174,32 +173,27 @@ struct SettingsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Surface.page, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        // One picker for the page (Your Mac's folder, this phone's backups folder, or one backup file to
-        // restore from), so two pickers never compete in one view.
-        .fileImporter(isPresented: Binding(get: { picking || pickingBackups || pickingRestoreFile },
-                                           set: { if !$0 { picking = false; pickingBackups = false; pickingRestoreFile = false } }),
-                      allowedContentTypes: pickingRestoreFile ? [.data] : [.folder]) { result in
+        // One picker for the page (Your Mac's folder or this phone's backups folder), so two pickers never compete in one
+        // view.
+        .fileImporter(isPresented: Binding(get: { picking || pickingBackups },
+                                           set: { if !$0 { picking = false; pickingBackups = false } }),
+                      allowedContentTypes: [.folder]) { result in
             picking = false
             pickingBackups = false
-            pickingRestoreFile = false
             guard case .success(let url) = result else { return }
-            if pickerIsForRestore {
-                ring.restorePhoneBackup(from: url)
-            } else if pickerIsForBackups {
+            if pickerIsForBackups {
                 ring.chooseBackupFolder(url)
             } else {
                 model.usePickedFolder(url)
             }
         }
         .onChange(of: picking) { _, open in
-            if open { pickerIsForBackups = false; pickerIsForRestore = false }
+            if open { pickerIsForBackups = false }
         }
         .onChange(of: pickingBackups) { _, open in
-            if open { pickerIsForBackups = true; pickerIsForRestore = false }
+            if open { pickerIsForBackups = true }
         }
-        .onChange(of: pickingRestoreFile) { _, open in
-            if open { pickerIsForRestore = true }
-        }
+        .modifier(BackupSheets(backups: ring.backups, sheet: $backupSheet))
     }
 }
 

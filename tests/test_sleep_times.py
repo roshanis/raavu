@@ -42,10 +42,18 @@ def test_a_correction_writes_only_its_own_file():
     save = save[:save.index("\n    }\n")]
     # Refused during a sync and over a file that can't be read, and on the disk before it is shown.
     assert "guard !syncing" in save and "guard sleepTimesProblem != .notReadable" in save
-    assert "keeping: damaged" in save, "a damaged file is kept beside the new one"
     # Checked against the night that is stored now, not the one the sheet was opened with.
-    assert save.index("history.recordedNight(for: day).map(correction.isInside)") < save.index("times.write(to:")
-    assert save.index("times.write(to:") < save.index("setSleepTimes(times)") < save.index("dataChanged()")
+    assert save.index("history.recordedNight(for: day).map(correction.isInside)") < save.index("try keep(times)")
+    # A restore's nights are saved the same way, after the same two refusals.
+    restore = store[store.index("func restoreSleepTimes("):]
+    restore = restore[:restore.index("\n    }\n")]
+    assert "syncing" in restore and "sleepTimesProblem != .notReadable" in restore and "try keep(times)" in restore
+    assert "times.add(" in restore, "a night corrected on this phone stays"
+    keep = store[store.index("private func keep(_ times: SleepTimes)"):]
+    keep = keep[:keep.index("\n    }\n")]
+    assert "keeping: damaged" in keep, "a damaged file is kept beside the new one"
+    assert keep.index("times.write(to:") < keep.index("setSleepTimes(times)") < keep.index("dataChanged()")
+    assert store.count("times.write(to:") == 1
 
 
 def test_a_short_night_says_what_still_counts():
