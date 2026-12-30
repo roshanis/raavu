@@ -1474,4 +1474,113 @@ class BackupFolderAndParserUnitTest {
             BackupAndRestoreHost.resetForTest()
         }
     }
+
+    @Test
+    fun moveOwnRenamedAsideMovesOnlyOwnJustRenamedHandleAndNeverTouchesForeignFile() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val ownBytes = "own-renamed-mutated-bytes".toByteArray(StandardCharsets.UTF_8)
+        val foreignBytes = "foreign-document-never-touch".toByteArray(StandardCharsets.UTF_8)
+
+        // 1. SafBackupFolderBridge:
+        val docs = LinkedHashMap<String, Pair<String, ByteArray>>()
+        var nextId = 1
+        val fakeOps = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> =
+                docs.entries.map { (id, pair) ->
+                    SafChildEntry(id, id, pair.first, "application/octet-stream", pair.second.size.toLong())
+                }
+            override fun queryDisplayName(handle: Any): String? = docs[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any {
+                val id = "doc-${nextId++}"
+                docs[id] = displayName to ByteArray(0)
+                return id
+            }
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val existing = docs[id] ?: return null
+                docs[id] = displayName to existing.second
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? {
+                val id = handle as String
+                val name = docs[id]?.first ?: return null
+                return object : java.io.ByteArrayOutputStream() {
+                    override fun close() {
+                        super.close()
+                        docs[id] = name to toByteArray()
+                    }
+                }
+            }
+            override fun queryAssetLength(handle: Any): Long? = docs[handle as String]?.second?.size?.toLong()
+        }
+        val saf = SafBackupFolderBridge(fakeOps)
+
+        // (a) Before any rename: refuses to touch a pre-existing file under todayName!
+        docs["doc-preexisting"] = todayName to foreignBytes.copyOf()
+        assertNotNull(saf.moveOwnRenamedAside(todayName))
+        assertEquals(todayName, docs["doc-preexisting"]?.first)
+        assertArrayEquals(foreignBytes, docs["doc-preexisting"]?.second)
+
+        // (b) Moving an earlier run's file to set-aside (not created by this run) -> moveOwnRenamedAside refuses!
+        assertNull(saf.rename(todayName, "ring-phone-2026-11-16.set-aside-1.db.gz"))
+        assertNotNull(saf.moveOwnRenamedAside("ring-phone-2026-11-16.set-aside-1.db.gz"))
+        assertEquals("ring-phone-2026-11-16.set-aside-1.db.gz", docs["doc-preexisting"]?.first)
+
+        // (c) Create our own temp file, rename to todayName, mutate bytes in place -> moves ONLY our handle to .aborted-1.tmp!
+        assertNull(saf.create(tmpName, ownBytes))
+        assertNull(saf.rename(tmpName, todayName))
+        val ownDocId = docs.entries.first { it.value.first == todayName }.key
+        docs[ownDocId] = todayName to "corrupted-own-handle".toByteArray(StandardCharsets.UTF_8)
+        assertNull(saf.moveOwnRenamedAside(todayName))
+        assertEquals(".$todayName.aborted-1.tmp", docs[ownDocId]?.first)
+        assertTrue(docs.values.none { it.first == todayName })
+
+        // (d) Create our own temp file, rename to todayName, then a FOREIGN doc replaces todayName -> MUST NOT touch foreign!
+        assertNull(saf.create(tmpName, ownBytes))
+        assertNull(saf.rename(tmpName, todayName))
+        val ownDocId2 = docs.entries.first { it.value.first == todayName }.key
+        docs.remove(ownDocId2)
+        docs["doc-foreign-swap"] = todayName to foreignBytes.copyOf()
+        assertNotNull(saf.moveOwnRenamedAside(todayName))
+        assertEquals(todayName, docs["doc-foreign-swap"]?.first)
+        assertArrayEquals(foreignBytes, docs["doc-foreign-swap"]?.second)
+
+        // 2. LocalDirBackupFolderBridge:
+        val dir = tempFolder.newFolder("local-move-own-renamed")
+        val local = LocalDirBackupFolderBridge(dir)
+
+        // (a) Pre-existing file not renamed by this run -> refuses!
+        File(dir, todayName).writeBytes(foreignBytes)
+        assertNotNull(local.moveOwnRenamedAside(todayName))
+        assertArrayEquals(foreignBytes, File(dir, todayName).readBytes())
+
+        // (b) Earlier run's file moved to set-aside -> refuses!
+        assertNull(local.rename(todayName, "ring-phone-2026-11-16.set-aside-1.db.gz"))
+        assertNotNull(local.moveOwnRenamedAside("ring-phone-2026-11-16.set-aside-1.db.gz"))
+        assertArrayEquals(foreignBytes, File(dir, "ring-phone-2026-11-16.set-aside-1.db.gz").readBytes())
+
+        // (c) Own temp file renamed to todayName, mutated in place (same inode) -> moves to .aborted-1.tmp!
+        assertNull(local.create(tmpName, ownBytes))
+        assertNull(local.rename(tmpName, todayName))
+        java.io.RandomAccessFile(File(dir, todayName), "rw").use { raf ->
+            raf.seek(0)
+            raf.write("corrupted-local-own".toByteArray(StandardCharsets.UTF_8))
+        }
+        assertNull(local.moveOwnRenamedAside(todayName))
+        assertFalse(File(dir, todayName).exists())
+        assertTrue(File(dir, ".$todayName.aborted-1.tmp").isFile)
+
+        // (d) Own temp file renamed to todayName, replaced by a brand-new foreign file (new inode) -> refuses!
+        assertNull(local.create(tmpName, ownBytes))
+        assertNull(local.rename(tmpName, todayName))
+        val foreignTemp = File(dir, "foreign-origin.tmp").apply { writeBytes(foreignBytes) }
+        assertTrue(File(dir, todayName).delete())
+        assertTrue(foreignTemp.renameTo(File(dir, todayName)))
+        assertNotNull(local.moveOwnRenamedAside(todayName))
+        assertArrayEquals(foreignBytes, File(dir, todayName).readBytes())
+    }
 }

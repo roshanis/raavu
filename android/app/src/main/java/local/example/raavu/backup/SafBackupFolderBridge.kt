@@ -28,6 +28,7 @@ interface BackupFolderCallbacks {
     fun copyLocalFile(localPath: String, destName: String): String?
     fun copyToLocalFile(name: String, destLocalPath: String, maxBytes: Long): String?
     fun rename(fromName: String, toName: String): String?
+    fun moveOwnRenamedAside(name: String): String?
     fun replace(
         targetName: String,
         fromName: String,
@@ -278,6 +279,9 @@ class SafBackupFolderBridge internal constructor(
 
     private val opLock = Any()
     private val ownedHandles = HashMap<String, Any>()
+    private var lastRenamedTargetName: String? = null
+    private var lastRenamedHandle: Any? = null
+    private var lastRenamedDocId: String? = null
 
     private fun queryChildren(): List<SafChildEntry>? = try {
         ops.queryChildren()
@@ -466,6 +470,9 @@ class SafBackupFolderBridge internal constructor(
         }
 
     override fun rename(fromName: String, toName: String): String? = synchronized(opLock) {
+        lastRenamedTargetName = null
+        lastRenamedHandle = null
+        lastRenamedDocId = null
         val children = queryChildren() ?: return "list_failed"
         if (children.any { it.name == toName }) return "destination_exists"
         val ownedHandle = ownedHandles[fromName]
@@ -483,11 +490,54 @@ class SafBackupFolderBridge internal constructor(
                 "rename_name_mismatch"
             } else {
                 ownedHandles.remove(fromName)
-                ownedHandles[toName] = renamed
+                if (ownedHandle != null) {
+                    val afterDocId = queryChildren()?.firstOrNull {
+                        it.name == toName && (it.handle == renamed || it.documentId == src.documentId)
+                    }?.documentId ?: src.documentId
+                    lastRenamedTargetName = toName
+                    lastRenamedHandle = renamed
+                    lastRenamedDocId = afterDocId
+                }
                 null
             }
         } catch (_: Throwable) {
             "rename_failed"
+        }
+    }
+
+    override fun moveOwnRenamedAside(name: String): String? = synchronized(opLock) {
+        val handle = lastRenamedHandle
+        val docId = lastRenamedDocId
+        if (lastRenamedTargetName != name || handle == null) {
+            return "not_own_renamed"
+        }
+        lastRenamedTargetName = null
+        lastRenamedHandle = null
+        lastRenamedDocId = null
+        val cur = queryChildren() ?: return "list_failed"
+        val occupant = cur.firstOrNull {
+            it.name == name && (it.handle == handle || (docId != null && it.documentId == docId))
+        } ?: return "foreign_or_missing"
+        val curNames = cur.mapTo(HashSet()) { it.name }
+        val abortedName = (1..99)
+            .map { ".$name.aborted-$it.tmp" }
+            .firstOrNull { it !in curNames }
+            ?: return "no_aborted_name"
+        return try {
+            val moved = ops.renameDocument(occupant.handle, abortedName)
+                ?: return "aborted_move_failed"
+            if (queryDisplayName(moved) != abortedName) {
+                return "aborted_move_failed"
+            }
+            val after = queryChildren() ?: return "aborted_move_failed"
+            if (after.none { it.name == name } && after.any { it.name == abortedName }) {
+                ownedHandles.remove(name)
+                null
+            } else {
+                "aborted_move_failed"
+            }
+        } catch (_: Throwable) {
+            "aborted_move_failed"
         }
     }
 
@@ -676,7 +726,6 @@ class SafBackupFolderBridge internal constructor(
                 deleteQuietly(stagedForDelete.handle)
             }
             ownedHandles.remove(fromName)
-            ownedHandles[targetName] = finalTarget.handle
             null
         }
 
@@ -737,6 +786,8 @@ class SafBackupFolderBridge internal constructor(
 class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCallbacks {
     private val opLock = Any()
     private val ownedFileKeys = HashMap<String, Any>()
+    private var lastRenamedTargetName: String? = null
+    private var lastRenamedFileKey: Any? = null
 
     private fun child(name: String): File {
         require(!name.contains('/') && !name.contains('\\') && name != "." && name != "..") {
@@ -863,6 +914,8 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
         }
 
     override fun rename(fromName: String, toName: String): String? = synchronized(opLock) {
+        lastRenamedTargetName = null
+        lastRenamedFileKey = null
         val src = child(fromName)
         val dst = child(toName)
         if (!src.exists()) return "source_missing"
@@ -873,10 +926,38 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
         }
         return if (src.renameTo(dst)) {
             ownedFileKeys.remove(fromName)
-            fileKeyOf(dst)?.let { ownedFileKeys[toName] = it }
+            val newKey = fileKeyOf(dst)
+            if (ownedKey != null) {
+                lastRenamedTargetName = toName
+                lastRenamedFileKey = newKey ?: ownedKey
+            }
             null
         } else {
             "rename_failed"
+        }
+    }
+
+    override fun moveOwnRenamedAside(name: String): String? = synchronized(opLock) {
+        val wantKey = lastRenamedFileKey
+        if (lastRenamedTargetName != name || wantKey == null) {
+            return "not_own_renamed"
+        }
+        lastRenamedTargetName = null
+        lastRenamedFileKey = null
+        val target = child(name)
+        if (!target.isFile) return "missing"
+        if (fileKeyOf(target) != wantKey) {
+            return "foreign_file"
+        }
+        val aborted = (1..99)
+            .map { child(".$name.aborted-$it.tmp") }
+            .firstOrNull { !it.exists() }
+            ?: return "no_aborted_name"
+        return if (target.renameTo(aborted) && aborted.isFile && !target.exists()) {
+            ownedFileKeys.remove(name)
+            null
+        } else {
+            "aborted_move_failed"
         }
     }
 
@@ -1004,7 +1085,6 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
                 staging.delete()
             }
             ownedFileKeys.remove(fromName)
-            fileKeyOf(target)?.let { ownedFileKeys[targetName] = it }
             null
         }
 

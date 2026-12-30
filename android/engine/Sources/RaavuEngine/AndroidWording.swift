@@ -281,7 +281,7 @@ public enum AndroidWording {
         "An earlier backup was kept as \(setAsideName), and the new copy was saved."
     }
     public static func backupFailedKeptAs(_ setAsideName: String) -> String {
-        "The new backup couldn't be saved. Your earlier backup is still safe as \(setAsideName) in your backups folder. Tap Back up now to try again."
+        "The new backup couldn't be saved. Your earlier backup is still safe as \(setAsideName) in your backups folder."
     }
     public static let backupConfigNewerVersion =
         "Your backup settings were saved by a newer version of Raavu, so this version can't read or change them. Update Raavu to use your backups again."

@@ -37,6 +37,8 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         var forceBadDigestOnNextTemp = false
         var tamperTargetBeforeReplace: String?
         var mutateNextRenameTo: String?
+        var replaceRenamedTargetWithForeignFile: (target: String, bytes: Data)?
+        var failNextRenameToWithForeignFile: (target: String, bytes: Data)?
         var mutateNextReplaceTarget: String?
         var stopAfterStagingOldCopy = false
         var stopBeforeDeletingSetAsideOldCopy = false
@@ -44,6 +46,19 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         private var expectedNewDigest: String?
         private var expectedNewBytes: Int64 = -1
         private var setAsideNames: [String] = []
+        private struct FileKey: Equatable {
+            let dev: UInt64
+            let ino: UInt64
+        }
+        private var ownedFileKeys: [String: FileKey] = [:]
+        private var lastRenamedTargetName: String?
+        private var lastRenamedFileKey: FileKey?
+
+        private func fileKey(at u: URL) -> FileKey? {
+            var st = stat()
+            guard stat(u.path, &st) == 0 else { return nil }
+            return FileKey(dev: UInt64(st.st_dev), ino: UInt64(st.st_ino))
+        }
 
         init(_ dir: URL) throws {
             self.dir = dir
@@ -98,6 +113,7 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 throw AndroidBackupFolderError.failed("exists")
             }
             try contents.write(to: target, options: .withoutOverwriting)
+            if let key = fileKey(at: target) { ownedFileKeys[name] = key }
         }
 
         func copy(localFile path: String, to name: String) throws {
@@ -106,21 +122,69 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 throw AndroidBackupFolderError.failed("exists")
             }
             try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: target)
+            if let key = fileKey(at: target) { ownedFileKeys[name] = key }
         }
 
         func rename(_ from: String, to: String) throws {
+            lastRenamedTargetName = nil
+            lastRenamedFileKey = nil
             let src = url(from)
             let dst = url(to)
+            if let foreign = failNextRenameToWithForeignFile, foreign.target == to {
+                failNextRenameToWithForeignFile = nil
+                try foreign.bytes.write(to: dst, options: .atomic)
+                throw AndroidBackupFolderError.failed("destination_exists")
+            }
             guard !FileManager.default.fileExists(atPath: dst.path) else {
                 throw AndroidBackupFolderError.failed("exists")
             }
+            let ownedKey = ownedFileKeys[from]
+            if let ownedKey, fileKey(at: src) != ownedKey {
+                throw AndroidBackupFolderError.failed("source_handle_mismatch")
+            }
             try FileManager.default.moveItem(at: src, to: dst)
+            ownedFileKeys.removeValue(forKey: from)
+            let movedKey = fileKey(at: dst)
+            if ownedKey != nil {
+                lastRenamedTargetName = to
+                lastRenamedFileKey = movedKey ?? ownedKey
+            }
             if let mut = mutateNextRenameTo, mut == to {
                 mutateNextRenameTo = nil
                 var bytes = try Data(contentsOf: dst)
                 if !bytes.isEmpty { bytes[bytes.count - 1] ^= 0x5A }
-                try bytes.write(to: dst, options: .atomic)
+                // Mutate in place (preserving inode/handle) to simulate provider corrupting our renamed file.
+                let fh = try FileHandle(forUpdating: dst)
+                try fh.truncate(atOffset: 0)
+                try fh.write(contentsOf: bytes)
+                try fh.close()
+            } else if let foreign = replaceRenamedTargetWithForeignFile, foreign.target == to {
+                replaceRenamedTargetWithForeignFile = nil
+                // Replace dst with a brand-new foreign file (new inode!) right after rename succeeded.
+                try FileManager.default.removeItem(at: dst)
+                try foreign.bytes.write(to: dst, options: .withoutOverwriting)
             }
+        }
+
+        func moveOwnRenamedAside(_ name: String) throws {
+            guard lastRenamedTargetName == name, let wantKey = lastRenamedFileKey else {
+                throw AndroidBackupFolderError.failed("not_own_renamed")
+            }
+            lastRenamedTargetName = nil
+            lastRenamedFileKey = nil
+            let target = url(name)
+            guard FileManager.default.fileExists(atPath: target.path),
+                  fileKey(at: target) == wantKey else {
+                throw AndroidBackupFolderError.failed("foreign_file")
+            }
+            let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            guard let abortedName = (1...99)
+                .map({ ".\(name).aborted-\($0).tmp" })
+                .first(where: { !existing.contains($0) }) else {
+                throw AndroidBackupFolderError.failed("no_aborted_name")
+            }
+            try FileManager.default.moveItem(at: target, to: url(abortedName))
+            ownedFileKeys.removeValue(forKey: name)
         }
 
         func replace(_ name: String, with from: String, expecting digest: String) throws {
@@ -2281,7 +2345,9 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             true
         )
 
-        // Way 1: First copy of a day — bytes mutated during final rename -> NEVER saved, nothing recorded!
+        // Way 1: First copy of a day — bytes mutated during final rename -> NEVER saved, nothing recorded,
+        // our own bad file is moved aside to a hidden .aborted-N.tmp, and a SECOND backup the same day
+        // WITHOUT deleting anything by hand saves and restores cleanly!
         folder.mutateNextRenameTo = todayName
         let way1 = AndroidBackupRuntime.runBackup(
             storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
@@ -2292,21 +2358,37 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertEqual(way1.data?.saved, false, "Way 1 (first copy): mutated final rename must never report saved")
         XCTAssertNil(AndroidBackupStore.read(storageDir: storage.path).state.lastBackupAt)
         XCTAssertTrue(AndroidBackupStore.read(storageDir: storage.path).state.written.isEmpty)
-
-        // Clean up the corrupted first-day file and save a genuine healthy copy for Ways 2 and 3.
-        try? FileManager.default.removeItem(at: folder.dir.appendingPathComponent(todayName))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent(todayName).path),
+            "Way 1: our own bad file must be moved aside from today's name so backups don't block until tomorrow"
+        )
+        let way1Retry = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1.addingTimeInterval(30),
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(way1Retry.data?.saved, true, "Way 1: retry backup on the same day must save without manual cleanup")
+        let rWay1Dir = tempDir.appendingPathComponent("r2-a3-way1-restore", isDirectory: true)
+        try FileManager.default.createDirectory(at: rWay1Dir, withIntermediateDirectories: true)
+        let rWay1DB = rWay1Dir.appendingPathComponent("ring.db").path
         XCTAssertEqual(
-            AndroidBackupRuntime.runBackup(
-                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
-                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
-                keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
-                folderAccess: folder, sealer: sealer
-            ).data?.saved,
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: rWay1Dir.path, dbPath: rWay1DB,
+                sourcePath: folder.dir.appendingPathComponent(todayName).path,
+                timeZoneID: "America/Chicago", keyBytes: key1, now: t1.addingTimeInterval(30), sealer: sealer
+            ).data?.restored,
             true
+        )
+        XCTAssertEqual(
+            try RingDatabase(path: rWay1DB).connection.scalar("SELECT value FROM samples WHERE kind='hr' AND ts='2026-11-16T08:00'")?.double,
+            60
         )
         let savedAt1 = AndroidBackupStore.read(storageDir: storage.path).state.lastBackupAt
 
-        // Way 2: Set-aside path (new password on same day) — bytes mutated during final rename -> NEVER saved, old copy still restores!
+        // Way 2: Set-aside path (new password on same day) — bytes mutated during final rename -> NEVER saved,
+        // our own bad file is moved aside, old copy gets today's name BACK and opens with old password,
+        // and the next backup with the new password saves cleanly!
         folder.mutateNextRenameTo = todayName
         let way2 = AndroidBackupRuntime.runBackup(
             storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
@@ -2317,19 +2399,39 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertEqual(way2.data?.saved, false, "Way 2 (set-aside): mutated final rename must never report saved")
         XCTAssertEqual(AndroidBackupStore.read(storageDir: storage.path).state.lastBackupAt, savedAt1)
         let setAsideFromWay2 = folder.dir.appendingPathComponent("ring-phone-2026-11-16.set-aside-1.db.gz")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: setAsideFromWay2.path))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: setAsideFromWay2.path),
+            "Way 2: old copy must get today's name back after moving our own bad file aside"
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent(todayName).path))
         let rWay2Dir = tempDir.appendingPathComponent("r2-a3-way2-restore", isDirectory: true)
         try FileManager.default.createDirectory(at: rWay2Dir, withIntermediateDirectories: true)
+        let rWay2DB = rWay2Dir.appendingPathComponent("ring.db").path
         XCTAssertEqual(
             AndroidBackupRuntime.restoreBackup(
-                storageDir: rWay2Dir.path, dbPath: rWay2Dir.appendingPathComponent("ring.db").path,
-                sourcePath: setAsideFromWay2.path, timeZoneID: "America/Chicago", keyBytes: key1, now: t2, sealer: sealer
+                storageDir: rWay2Dir.path, dbPath: rWay2DB,
+                sourcePath: folder.dir.appendingPathComponent(todayName).path,
+                timeZoneID: "America/Chicago", keyBytes: key1, now: t2, sealer: sealer
             ).data?.restored,
             true,
-            "Way 2 old copy must remain restorable after final rename mutation"
+            "Way 2 old copy back under today's name must open cleanly with the old password"
         )
+        XCTAssertEqual(
+            try RingDatabase(path: rWay2DB).connection.scalar("SELECT value FROM samples WHERE kind='hr' AND ts='2026-11-16T08:00'")?.double,
+            60
+        )
+        // Next backup with key2 saves cleanly without manual cleanup (setting old key1 copy aside and writing key2 copy).
+        let way2Retry = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t2.addingTimeInterval(30),
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(way2Retry.data?.saved, true, "Way 2: retry backup on the same day must save cleanly")
+        XCTAssertEqual(way2Retry.data?.setAsideName, "ring-phone-2026-11-16.set-aside-1.db.gz")
 
-        // Way 3: Replace path (normal same-day growth) — bytes mutated during swap -> NEVER saved, old copy restores!
+        // Way 3: Replace path (normal same-day growth) — bytes mutated during swap -> NEVER saved,
+        // old copy stays under today's name and restores the exact old reading (08:00 = 60, without 08:15)!
         // Reset folder to clean single good copy for Way 3.
         for name in try FileManager.default.contentsOfDirectory(atPath: folder.dir.path) where name != PhoneBackupFolder.markerName {
             try FileManager.default.removeItem(at: folder.dir.appendingPathComponent(name))
@@ -2356,6 +2458,139 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         )
         XCTAssertEqual(way3.data?.saved, false, "Way 3 (replace): mutated final swap must never report saved")
         XCTAssertEqual(AndroidBackupStore.read(storageDir: storage.path).state.lastBackupAt, savedAt2)
+        let rWay3Dir = tempDir.appendingPathComponent("r2-a3-way3-restore", isDirectory: true)
+        try FileManager.default.createDirectory(at: rWay3Dir, withIntermediateDirectories: true)
+        let rWay3DB = rWay3Dir.appendingPathComponent("ring.db").path
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: rWay3Dir.path, dbPath: rWay3DB,
+                sourcePath: folder.dir.appendingPathComponent(todayName).path,
+                timeZoneID: "America/Chicago", keyBytes: key1, now: t3, sealer: sealer
+            ).data?.restored,
+            true,
+            "Way 3: old copy under today's name must restore cleanly after swap mutation"
+        )
+        let rWay3Rows = try RingDatabase(path: rWay3DB).connection
+            .query("SELECT ts, value FROM samples WHERE kind='hr' ORDER BY ts")
+        XCTAssertEqual(rWay3Rows.count, 1)
+        XCTAssertEqual(rWay3Rows.first?[0].string, "2026-11-16T08:00")
+        XCTAssertEqual(rWay3Rows.first?[1].double, 60)
+    }
+
+    func testPreRound3Point1ForeignFileUnderTodayUntouchedOnWays1And2AndPoint2Wording() throws {
+        // Point 2 wording check: backupFailedKeptAs must NOT promise "Tap Back up now to try again".
+        let keptMsg = AndroidWording.backupFailedKeptAs("ring-phone-2026-11-16.set-aside-1.db.gz")
+        XCTAssertEqual(
+            keptMsg,
+            "The new backup couldn't be saved. Your earlier backup is still safe as ring-phone-2026-11-16.set-aside-1.db.gz in your backups folder."
+        )
+
+        let sealer = makeTestSealer()
+        let key1 = Data(repeating: 0x21, count: 32)
+        let salt1 = Data(repeating: 0x22, count: 16)
+        let key2 = Data(repeating: 0x23, count: 32)
+        let salt2 = Data(repeating: 0x24, count: 16)
+        let t1 = fixedDate("2026-11-16T15:00:00Z")
+        let t2 = fixedDate("2026-11-16T15:10:00Z")
+        let todayName = "ring-phone-2026-11-16.db.gz"
+        let foreign1 = Data("foreign-file-way1-do-not-touch".utf8)
+        let foreign2 = Data("foreign-file-way2-do-not-touch".utf8)
+
+        // Way 1 (first copy): (a) foreign file replaces today's name right after our rename succeeds ->
+        // bridge MUST NOT move or delete the foreign file!
+        let s1 = tempDir.appendingPathComponent("pre-r3-foreign-w1", isDirectory: true)
+        try FileManager.default.createDirectory(at: s1, withIntermediateDirectories: true)
+        let db1 = s1.appendingPathComponent("ring.db").path
+        try seedDB(at: db1, throughDay: "2026-11-16")
+        let f1 = try TestFolderAccess(tempDir.appendingPathComponent("pre-r3-foreign-w1-folder", isDirectory: true))
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: s1.path, dbPath: db1,
+                folderUri: "content://test/pre-r3-w1", folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: f1
+            ).data?.accepted,
+            true
+        )
+        f1.replaceRenamedTargetWithForeignFile = (todayName, foreign1)
+        let rW1 = AndroidBackupRuntime.runBackup(
+            storageDir: s1.path, dbPath: db1, expectedFolderUri: "content://test/pre-r3-w1",
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+            folderAccess: f1, sealer: sealer
+        )
+        XCTAssertEqual(rW1.data?.saved, false)
+        XCTAssertEqual(try Data(contentsOf: f1.dir.appendingPathComponent(todayName)), foreign1,
+                       "Way 1: foreign file replacing today's name after rename must stay completely untouched")
+
+        // Way 1 (b): rename itself fails because a foreign file appeared under today's name -> untouched!
+        let s1b = tempDir.appendingPathComponent("pre-r3-foreign-w1b", isDirectory: true)
+        try FileManager.default.createDirectory(at: s1b, withIntermediateDirectories: true)
+        let db1b = s1b.appendingPathComponent("ring.db").path
+        try seedDB(at: db1b, throughDay: "2026-11-16")
+        let f1b = try TestFolderAccess(tempDir.appendingPathComponent("pre-r3-foreign-w1b-folder", isDirectory: true))
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: s1b.path, dbPath: db1b,
+                folderUri: "content://test/pre-r3-w1b", folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: f1b
+            ).data?.accepted,
+            true
+        )
+        f1b.failNextRenameToWithForeignFile = (todayName, foreign1)
+        let rW1b = AndroidBackupRuntime.runBackup(
+            storageDir: s1b.path, dbPath: db1b, expectedFolderUri: "content://test/pre-r3-w1b",
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+            folderAccess: f1b, sealer: sealer
+        )
+        XCTAssertEqual(rW1b.data?.saved, false)
+        XCTAssertEqual(try Data(contentsOf: f1b.dir.appendingPathComponent(todayName)), foreign1,
+                       "Way 1: foreign file blocking rename must stay completely untouched")
+
+        // Way 2 (set-aside): first save clean copy, then on new-password backup a foreign file appears
+        // under today's name (both after-rename and rename-failed cases) -> foreign file stays untouched,
+        // old copy stays visibly at set-aside-1, and failure message names set-aside-1 without "Tap Back up now to try again"!
+        for (idx, failMode) in [false, true].enumerated() {
+            let s2 = tempDir.appendingPathComponent("pre-r3-foreign-w2-\(idx)", isDirectory: true)
+            try FileManager.default.createDirectory(at: s2, withIntermediateDirectories: true)
+            let db2 = s2.appendingPathComponent("ring.db").path
+            try seedDB(at: db2, throughDay: "2026-11-16")
+            let f2 = try TestFolderAccess(tempDir.appendingPathComponent("pre-r3-foreign-w2-folder-\(idx)", isDirectory: true))
+            XCTAssertEqual(
+                AndroidBackupRuntime.checkAndSelectFolder(
+                    storageDir: s2.path, dbPath: db2,
+                    folderUri: "content://test/pre-r3-w2-\(idx)", folderName: "Backups",
+                    timeZoneID: "America/Chicago", now: t1, folderAccess: f2
+                ).data?.accepted,
+                true
+            )
+            XCTAssertEqual(
+                AndroidBackupRuntime.runBackup(
+                    storageDir: s2.path, dbPath: db2, expectedFolderUri: "content://test/pre-r3-w2-\(idx)",
+                    timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                    keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+                    folderAccess: f2, sealer: sealer
+                ).data?.saved,
+                true
+            )
+            if failMode {
+                f2.failNextRenameToWithForeignFile = (todayName, foreign2)
+            } else {
+                f2.replaceRenamedTargetWithForeignFile = (todayName, foreign2)
+            }
+            let rW2 = AndroidBackupRuntime.runBackup(
+                storageDir: s2.path, dbPath: db2, expectedFolderUri: "content://test/pre-r3-w2-\(idx)",
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t2,
+                folderAccess: f2, sealer: sealer
+            )
+            XCTAssertEqual(rW2.data?.saved, false)
+            XCTAssertEqual(rW2.data?.setAsideName, "ring-phone-2026-11-16.set-aside-1.db.gz")
+            XCTAssertEqual(rW2.data?.problemMessage, keptMsg)
+            XCTAssertEqual(try Data(contentsOf: f2.dir.appendingPathComponent(todayName)), foreign2,
+                           "Way 2 (failMode=\(failMode)): foreign file under today's name must stay completely untouched")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: f2.dir.appendingPathComponent("ring-phone-2026-11-16.set-aside-1.db.gz").path))
+        }
     }
 
     func testRound2C1C3C4WordingAndD1DateReversalNeverSkipsWrongDay() throws {
@@ -2550,7 +2785,14 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz").path))
     }
 
-    func testRound2A2StopAfterEachReplaceStepKeepsVisibleRestorableCopyAndNextBackupWorks() throws {
+    /// Stops after each step of A2:
+    /// - After staging old copy to visible `set-aside-1`: old copy restores cleanly and the next backup succeeds.
+    /// - After swapping & verifying new copy at `todayName`, right before deleting `set-aside-2`: both visible
+    ///   copies restore cleanly, and a subsequent backup that same day answers `today_taken` ("again tomorrow",
+    ///   matching iPhone) without deleting either copy — both remain intact and restorable.
+    /// - When a foreign file occupies `todayName` and blocks rollback (A4): foreign file stays untouched, old copy
+    ///   stays visibly under `set-aside-1`, and the failure message names `set-aside-1`.
+    func testRound2A2StopAfterEachReplaceStepKeepsVisibleRestorableCopiesAndNeverDeletesOnNextBackup() throws {
         let storage = tempDir.appendingPathComponent("r2-a2-steps", isDirectory: true)
         try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
         let dbPath = storage.appendingPathComponent("ring.db").path
@@ -2643,18 +2885,50 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertTrue(namesBeforeDelete.contains("ring-phone-2026-11-16.set-aside-2.db.gz"))
         XCTAssertFalse(namesBeforeDelete.contains { $0.contains(".replacing-") })
         // Both visible copies restore cleanly!
-        for fileName in [todayName, "ring-phone-2026-11-16.set-aside-2.db.gz"] {
+        let setAside2 = "ring-phone-2026-11-16.set-aside-2.db.gz"
+        let bytesTodayBeforeNext = try Data(contentsOf: folder.dir.appendingPathComponent(todayName))
+        let bytesSetAside2BeforeNext = try Data(contentsOf: folder.dir.appendingPathComponent(setAside2))
+
+        // Gap 2 (8207379006): Run a backup right after Step B! Because the unrecorded new copy sits
+        // under today's name, shared `PhoneBackupSave.check` answers `today_taken` ("again tomorrow",
+        // matching iPhone) and deletes NOTHING — both copies stay intact and restore cleanly!
+        let nextAfterBeforeDelete = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t4.addingTimeInterval(30),
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(nextAfterBeforeDelete.data?.saved, false)
+        XCTAssertEqual(nextAfterBeforeDelete.data?.problemCode, "today_taken")
+        XCTAssertTrue(
+            nextAfterBeforeDelete.data?.problemMessage?.lowercased().contains("tomorrow") == true,
+            "Expected 'again tomorrow' wording on unrecorded today copy, got: \(String(describing: nextAfterBeforeDelete.data?.problemMessage))"
+        )
+        XCTAssertEqual(try Data(contentsOf: folder.dir.appendingPathComponent(todayName)), bytesTodayBeforeNext,
+                       "Next backup after Step B must not modify or delete today's new copy")
+        XCTAssertEqual(try Data(contentsOf: folder.dir.appendingPathComponent(setAside2)), bytesSetAside2BeforeNext,
+                       "Next backup after Step B must not modify or delete set-aside-2")
+
+        for (fileName, expect1015) in [(todayName, true), (setAside2, false)] {
             let dir = tempDir.appendingPathComponent("r2-a2-restore-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let restoreDB = dir.appendingPathComponent("ring.db").path
             XCTAssertEqual(
                 AndroidBackupRuntime.restoreBackup(
-                    storageDir: dir.path, dbPath: dir.appendingPathComponent("ring.db").path,
+                    storageDir: dir.path, dbPath: restoreDB,
                     sourcePath: folder.dir.appendingPathComponent(fileName).path,
                     timeZoneID: "America/Chicago", keyBytes: key, now: t4, sealer: sealer
                 ).data?.restored,
                 true,
                 "Expected \(fileName) to restore cleanly"
             )
+            let got1015 = try RingDatabase(path: restoreDB).connection
+                .scalar("SELECT value FROM samples WHERE kind='hr' AND ts='2026-11-16T10:15'")?.double
+            if expect1015 {
+                XCTAssertEqual(got1015, 73, "New copy at todayName must hold the 10:15 reading")
+            } else {
+                XCTAssertNil(got1015, "Earlier copy at set-aside-2 must hold the prior history without 10:15")
+            }
         }
 
         // Step C (A4): Foreign file appears at todayName blocking rollback -> untouched foreign file,

@@ -421,6 +421,10 @@ private func isNoSpaceError(_ error: Error) -> Bool {
 public protocol AndroidVerifiedReplaceFolderAccess: PhoneBackupFolderAccess {
     func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String])
     func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws
+    /// Moves ONLY the exact file handle that this run's own `rename` just placed at `name` aside
+    /// to a free hidden `.<name>.aborted-N.tmp` name after a failed final verification check.
+    /// Must refuse without touching anything if `name` is not provably that just-renamed handle.
+    func moveOwnRenamedAside(_ name: String) throws
 }
 
 private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAccess {
@@ -494,6 +498,18 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         }
     }
 
+    func moveOwnRenamedAside(_ name: String) throws {
+        guard let verified = base as? AndroidVerifiedReplaceFolderAccess else {
+            throw AndroidBackupFolderError.failed("move_own_renamed_aside_unsupported")
+        }
+        do {
+            try verified.moveOwnRenamedAside(name)
+        } catch {
+            recordIfNoSpace(error)
+            throw error
+        }
+    }
+
     private func recordIfNoSpace(_ error: Error) {
         if isNoSpaceError(error) {
             lock.withLock { _sawNoSpace = true }
@@ -561,6 +577,13 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
             }
             if verified {
                 return
+            }
+            // Point 1 (8207379006): Only when this run's own last rename succeeded and the final
+            // check failed, ask the bridge to move THAT exact just-renamed handle to a free hidden
+            // `.aborted-N.tmp` name (the bridge refuses unless `to` is still its own handle).
+            // When the rename itself failed, or `to` is not provably ours, touch nothing.
+            if renameSucceeded {
+                try? (base as? AndroidVerifiedReplaceFolderAccess)?.moveOwnRenamedAside(to)
             }
             // A4 + B: If the set-aside path already moved the old copy out to `setAside` and the
             // final rename failed, try to give the old copy its name back ONLY if `to` is vacant
