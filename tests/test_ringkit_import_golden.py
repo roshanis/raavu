@@ -244,7 +244,7 @@ def test_no_network_or_identifiers_in_the_import_code():
     for path in [IMPORT_SWIFT, SOURCES / "RingStore" / "MacBackupName.swift", SOURCES / "RingStore" / "SHA256.swift",
                  SOURCES / "RingStore" / "PhoneBackupName.swift", SOURCES / "RingStore" / "PhoneBackup.swift",
                  SOURCES / "RingStore" / "PhoneBackupFolder.swift", SOURCES / "RingStore" / "PhoneBackupSave.swift",
-                 SOURCES / "RingStore" / "BackupGzip.swift"]:
+                 SOURCES / "RingStore" / "PhoneBackupComparison.swift", SOURCES / "RingStore" / "BackupGzip.swift"]:
         text = path.read_text()
         assert "URLSession" not in text
         assert re.search(r"(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}", text) is None

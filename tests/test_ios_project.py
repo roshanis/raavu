@@ -1508,6 +1508,11 @@ def test_backup_code_changes_files_only_through_its_rules():
     # name, a rename never goes over an existing name, the swap is only `replace` (which RingStore calls
     # for this install's own copy only), and the only removal is the snapshot's own temporary folder.
     code = _code(APP / "PhoneBackupFiles.swift")
+    # Reading a copy back out of the folder is no change to it: a coordinated read, to a local path.
+    out = _function(code, "copyOut")
+    assert "coordinate(readingItemAt: file(name)" in out and "writingItemAt" not in out
+    assert out.count("copyItem(") == 1 and "copyItem(at: url, to: URL(fileURLWithPath: path))" in out
+    code = code.replace(out, "")
     for call, owner in (("contents.write(", "create"), ("copyItem(", "copy"), ("moveItem(", "rename"),
                         ("replaceItemAt(", "replace"), ("removeItem(", "removeSnapshot")):
         assert len(re.findall(r"(?<!\w)" + re.escape(call), code)) == 1, call
@@ -1533,6 +1538,31 @@ def test_backup_code_changes_files_only_through_its_rules():
     assert swap.index("fileDigest(at: destination) == digest") < swap.index("replaceItemAt(")
     assert "throw PhoneBackupFileChanged()" in swap
     assert "isOwnCopy" in _function(save, "plan")
+
+
+def test_a_backup_never_takes_the_place_of_a_fuller_one():
+    # Issue 282: the snapshot's own readings decide whether there is anything to save, before a key is asked for and
+    # before the folder is touched, and an empty one is removed without counting as a failed or a good backup.
+    model = _code(APP / "PhoneBackupModel.swift")
+    backup = _function(model, "backUpNow")
+    empty = backup[backup.index("guard copy.hasReadings else {"):]
+    empty = empty[:empty.index("return")]
+    assert "PhoneBackupFiles.removeSnapshot(copy)" in empty and "PhoneBackupWording.problem(.noData)" in empty
+    assert "isSaving = false" in empty and "keep(" not in empty
+    assert (backup.index("store.writeBackup(") < backup.index("guard copy.hasReadings") < backup.index("BackupKeychain.current()")
+            < backup.index("PhoneBackupFiles.save(locked, plain: copy,"))
+    # The save looks into the earlier copy, with the unlocked snapshot and every key this phone holds.
+    save = _function(_code(APP / "PhoneBackupFiles.swift"), "save")
+    assert "PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all()" in save
+    assert "comparison: comparison)" in save
+    # The unlocked snapshot is still there then: only the save's own end removes it.
+    assert save.index("defer { removeSnapshot(copy) }") < save.index("PhoneBackupComparison(")
+    # A copy that was kept is named once under "Last backup", until the next backup starts.
+    assert "keptNotice = s.setAsideName.map(PhoneBackupWording.kept)" in backup
+    assert backup.index("keptNotice = nil") < backup.index("Task {")
+    assert "keptNotice = nil" in _function(model, "stop") and "keptNotice = nil" in _function(model, "chooseFolder")
+    section = _code(APP / "BackupSection.swift")
+    assert section.count("keptRow") == 2 and "if let notice = backups.keptNotice {" in section
 
 
 def test_backup_is_never_a_plain_file_copy():
