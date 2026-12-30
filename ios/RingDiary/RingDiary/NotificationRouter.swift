@@ -20,7 +20,7 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         case WeekReminder.category:
             Task { @MainActor in RingSyncModel.shared.requestedTab = .trends }
         case DriftNotice.category, ChargeNotice.category:
-            // Today, where the nudge's card is, and the note about charging.
+            // Today, where the nudge's card is; the charge reminder has no page of its own.
             Task { @MainActor in RingSyncModel.shared.requestedTab = .today }
         case DreamNotice.category:
             // The diary itself: Today asks only on today's page, and only for some hours.

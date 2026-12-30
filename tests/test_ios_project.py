@@ -501,7 +501,7 @@ def test_the_app_publishes_the_widget_after_each_read():
     # the Simulator's debug file publish.
     assert model.count("publishWidget()") == 6
     assert "WidgetPublisher.update(foreground: foreground, hidden: hidden, clockReload: change.reload) { publishWidget() }" in model
-    assert "func privacyModeChanged() { publishWidget() }" in model
+    assert "publishWidget()" in _body(model, "func privacyModeChanged()")
     publisher = _code(APP / "WidgetPublisher.swift")
     # The entry is updated in place and added only when there is none; its protection (readable after the first
     # unlock, this phone only) is set once, in the add, never in a query or an update.
@@ -1692,27 +1692,33 @@ def test_the_early_warning_notice_is_off_by_default_and_shows_no_numbers():
     assert "Toggle(DriftNotice.switchLabel" in settings and "DriftNotice.footer" in settings
 
 
-def test_the_charge_reminder_goes_by_the_last_level_read_and_asks_the_ring_nothing():
-    """When it comes and what it says is ChargeNotice's (ChargeNoticeTests). Off unless turned on: P4's test."""
+def test_the_charge_reminder_goes_by_the_last_battery_reading_and_asks_the_ring_nothing():
+    """When it comes, what it says and what changes at iOS is ChargeNotice's (ChargeNoticeTests). Off unless turned on:
+    P4's test."""
     model = _code(APP / "RingSyncModel.swift")
     plan = _body(model, "private func planChargeNotice()")
-    assert "if chargeNoticeOn, pinStore.load() != nil, let battery = lastPhoneSnapshot?.battery," in plan
-    assert "charging: battery.lastCharging, ratePerHour: battery.rate" in plan
-    assert "content.title = ChargeNotice.title" in plan and "content.body = plan.body" in plan
-    # The one planned before goes first, whether there is a new one or not, and no other notification with it.
-    assert ".filter { $0.hasPrefix(ChargeNotice.idPrefix) }" in plan
-    assert plan.index("removePendingNotificationRequests(") < plan.index("guard let plan") < plan.index("center.add(request)")
+    assert "let reading = chargeNoticeOn && pinStore.load() != nil ? chargeReading : nil" in plan
+    assert "let plan = ChargeNotice.plan(now: Date(), reading: reading, calendar: calendar)" in plan
+    assert "content.title = ChargeNotice.title" in plan and "content.body = next.body" in plan
+    # Only what ChargeNotice.changes names is taken away, and the id is noted once iOS has taken the reminder.
+    assert "removePendingNotificationRequests(withIdentifiers: changes.remove)" in plan
+    assert "guard let next = changes.add" in plan
+    assert "if (try? await center.add(request)) != nil { defaults.set(next.id, forKey: Key.chargePlanned) }" in plan
     for sync in ("runSync", "syncNow", "link", "arm"):
         assert not re.search(rf"\b{sync}\b", plan), sync
-    # Planned again after every sync (`finish` plans the automatic parts once the data is read) and at the switch.
+    # The reading is the sync's own, with its time and its charging state: never one from the history, where an import and
+    # another time zone's clock times are too.
+    end = _body(model, "private func finish(_ result: SyncResult?")
+    assert ("if let battery = result.battery { chargeReading = ChargeNotice.Reading(at: startedAt, percent: battery.percent, "
+            "charging: battery.charging," in " ".join(end.split()))
+    assert end.index("chargeReading = ") < end.index("await refreshPhoneSummary()") < end.index("planAutomaticSync()")
     assert "planChargeNotice()" in _body(model, "func planAutomaticSync()")
     assert _body(model, "func setChargeNotice(_ on: Bool)").count("planChargeNotice()") == 2
-    end = _body(model, "private func finish(_ result: SyncResult?")
-    assert end.index("await refreshPhoneSummary()") < end.index("planAutomaticSync()")
+    # Only the drain comes from the history, and a read that failed changes nothing.
+    assert "if let battery = snap.battery { chargeReading?.ratePerHour = battery.rate }" in _body(model, "func refreshPhoneSummary() async")
     # Another ring: nothing is said about the battery of the one before.
-    assert "lastPhoneSnapshot?.battery = nil" in _body(model, "private func resetDeviceSyncState()")
-    store = _body(_code(APP / "PhoneRingStore.swift"), "func snapshot(now: Date, lastSync: Date?, battery: Int?) throws -> Snapshot")
-    assert "store.batteryOverview(through: today, now: minute, ringSince: Self.batterySince)" in store
+    other = _body(model, "private func resetDeviceSyncState()")
+    assert other.index("chargeReading = nil") < other.index("planChargeNotice()")
     settings = _code(APP / "SettingsPage.swift")
     assert "Toggle(ChargeNotice.switchLabel" in settings and ".settingNote(ChargeNotice.footer)" in settings
 

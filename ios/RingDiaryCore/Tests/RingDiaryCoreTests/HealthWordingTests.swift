@@ -241,6 +241,14 @@ final class HealthWordingTests: XCTestCase {
                   CheckInFirst.waitingLine, CheckInFirst.spokenCovered, CheckInFirst.skip,
                   WeekReviewWording.waiting, WeekReviewWording.caption, WeekReminder.body]
         for n in 0..<WeekReview.minWeekDays { lines.append(WeekReviewWording.notEnough(daysWithData: n)) }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        for percent in [18, 31] {
+            let now = Date(timeIntervalSince1970: 1_798_639_800)   // 2026-12-30T14:10Z
+            let due = ChargeNotice.plan(now: now, reading: .init(at: now, percent: percent, charging: false, ratePerHour: 2),
+                                        calendar: utc)
+            lines.append(try XCTUnwrap(due).body)
+        }
         let readings = [nil, 1.0, 2.0, 3.0, 4.0, 5.0].map {
             OvernightChange.Reading(value: $0, usual: 2.0...4.0)
         }

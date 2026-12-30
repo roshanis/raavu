@@ -39,7 +39,7 @@ actor PhoneRingStore {
         var todayReadinessNights: Int? = nil
         /// Today's early-warning nudge (`RingHistory.bodyDrift`), for the optional notice; nil when none.
         var drift: BodyDrift? = nil
-        /// The ring's battery, for the optional charge reminder (`ChargeNotice`); nil when it could not be read.
+        /// The ring's battery, for the drain the charge reminder goes by (`ChargeNotice`); nil when it could not be read.
         var battery: BatteryPage? = nil
     }
 
