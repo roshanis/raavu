@@ -180,13 +180,17 @@ BATTERY_DRAIN_EDGES = {
     "the latest reading is the later second of its minute": ([["2026-04-14T11:30:02", 10.0]], 10.0, True),
     "a fast fall that stays counts, also over 30 seconds":
         ([["2026-04-14T11:30:00", 10.0], ["2026-04-14T13:00:15", 1200.0], ["2026-04-14T14:00:30", 1.0]], 8.39, True),
-    # a dip is a fall within one hour, to the second, both when it comes back and while nothing shows it
-    "a fall over exactly one hour that comes back is a dip":
-        ([["2026-04-14T13:30:15", 0.14], ["2026-04-14T19:00:00", 1.0]], 0.45, False),
-    "a fall over one hour and one second isn't: the rise is a charge":
-        ([["2026-04-14T10:30:00", 3.0], ["2026-04-14T19:00:00", 1.0]], 1.4, False),
-    "a fall that began exactly an hour before the last reading waits": ([["2026-04-14T12:00:15", 1.0]], 1.0, False),
-    "a second longer and it counts": ([["2026-04-14T12:00:00", 1.0], ["2026-04-14T14:30:00", 6.0]], 2.0, False),
+    # a dip is a fall within 20 minutes, to the second, both when it comes back and while nothing shows it
+    "a fall over exactly 20 minutes that comes back is a dip":
+        ([["2026-04-14T13:00:15", 0.17], ["2026-04-14T18:00:00", 1.0]], 0.5, False),
+    "a fall over 20 minutes and one second isn't: the rise is a charge":
+        ([["2026-04-14T10:10:00", 8.99], ["2026-04-14T18:00:00", 1.0]], 1.62, False),
+    "a fall that began exactly 20 minutes before the last reading waits": ([["2026-04-14T12:00:15", 1.0]], 1.0, False),
+    "a second longer and it counts": ([["2026-04-14T12:00:00", 1.0], ["2026-04-14T14:10:00", 17.99]], 2.31, False),
+    # and it is back within 6 hours, to the second
+    "back exactly 6 hours after the dip: a recovery":
+        ([["2026-04-14T13:00:15", 0.17], ["2026-04-14T18:00:15", 1.0]], 0.5, False),
+    "back 6 hours and a second after the dip: a charge": ([["2026-04-14T18:00:15", 1.0]], 1.0, False),
     "a low latest reading in the later second of its minute, with no rate: Charge soon": ([], None, True),
     # an unknown level as the latest reading: no estimate and no warning, whatever came before
     "the latest reading has an unknown level: no estimate": ([["2026-04-14T11:30:02", 10.0]], None, False),
@@ -204,6 +208,15 @@ BATTERY_DIPS = {
     "back above the level before the dip: a charge between the syncs": ([["2026-04-14T18:00:00", 1.5]], 1.5, False),
     "charging that a reading saw ends the dip": ([["2026-04-14T18:00:00", 1.0]], 1.0, False),
     "dips with two hours of readings: no estimate": ([["2026-04-14T11:00:00", 0.5]], None, False),
+    # what the rule must not hide: a real fall at every reading, and a charge that no reading saw
+    "a battery that falls at every reading: Charge soon":
+        ([["2026-04-14T11:30:00", 3.0], ["2026-04-14T13:15:00", 8.0], ["2026-04-14T13:45:00", 8.0]], 4.25, True),
+    "a part charge ten hours later is no recovery":
+        ([["2026-04-14T11:30:00", 6.0], ["2026-04-14T13:30:00", 6.0], ["2026-04-15T01:30:00", 6.0]], 6.0, True),
+    "the same with the last fall within a sync":
+        ([["2026-04-14T11:30:00", 6.0], ["2026-04-15T01:30:00", 6.0]], 6.0, True),
+    "the level stood still, then a fall within the last sync: no estimate yet":
+        ([["2026-04-14T11:30:00", 0.0], ["2026-04-14T13:30:00", 0.0]], None, False),
 }
 
 

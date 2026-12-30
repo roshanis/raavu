@@ -161,7 +161,7 @@ BATTERY_OVERVIEW_EDGES = {
          **NO_ESTIMATE},
     "a midpoint on a half second drops it": {"rates": [[D + "09:30:07", 4.98]], **NO_ESTIMATE},
     "a midpoint half a second before a new minute stays in the old one":
-        {"chart": [[D + "09:00", 90.0], [D + "10:01", 85.0]], "rates": [[D + "09:30:59", 4.84]]},
+        {"chart": [[D + "09:00", 90.0], [D + "09:59", 85.0]], "rates": [[D + "09:29:59", 5.0]]},
     "29 min 59 s after a charging reading with an unknown level: no rate":
         {"chart": [[D + "06:30", 99.0], [D + "09:30", 90.0]], "rates": [], **NO_ESTIMATE},
     "30 min 0 s after a charging reading with an unknown level: a rate":

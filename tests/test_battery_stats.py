@@ -168,21 +168,41 @@ def test_a_real_fast_drain_still_shows():
         assert 9.9 <= rate(syncs(10, 0.5, dip, 6)) <= 10.5
     p = B.projection(syncs(8, 3, 3, 6), now=T + timedelta(hours=7))
     assert p["hours_left"] == round(49 / 8, 1) and p["warn"] is True
-    # A sudden fall that doesn't come back counts once an hour has passed.
+    # A sudden fall that doesn't come back counts once 20 minutes have passed.
     drop = [r(0, 90), r(5, 85), r(5.1, 60)]
     assert rate(drop) == 1.0
-    assert rate(drop + [r(6.2, 60)]) == round(30 / 6.2, 2)
+    assert rate(drop + [r(5.5, 60)]) == round(30 / 5.5, 2)
+
+
+def test_a_battery_running_down_still_says_charge_soon():
+    # A fall at every reading, the last ones half an hour apart: 10 hours left.
+    p = B.projection([r(0, 60), r(3, 51), r(3.5, 47), r(4, 43)], now=T + timedelta(hours=4))
+    assert p["hours_left"] == 10.1 and p["warn"] is True
+    p = B.projection([r(0, 43), r(3, 43), r(3.5, 37), r(4, 31)], now=T + timedelta(hours=4))
+    assert p["rate_pct_per_h"] == 3.0 and p["warn"] is True
+
+
+def test_a_level_that_stood_still_until_the_last_sync_gives_no_estimate():
+    # A rate of 0 would be shown as "hasn't run down in the last 48 hours" beside a lower level.
+    still = [r(0, 43), r(3, 43), r(4, 43)]
+    end = T + timedelta(hours=5)
+    assert B.projection(still, end)["rate_pct_per_h"] == 0
+    for last in (r(4.05, 38), r(4.05, 38, True), r(4.05, 9)):
+        assert B.projection(still + [last], end)["rate_pct_per_h"] is None, last
+    assert B.projection(still + [r(4.05, 25)], end)["warn"] is True
+    # A higher last reading is no fall.
+    assert B.projection(still + [r(4.05, 90, True)], end)["rate_pct_per_h"] == 0
 
 
 def test_a_dip_that_no_reading_has_shown_the_end_of_waits():
-    # The last hour's fall is left out with its time, whatever ends the stretch: now, a charge, an unknown level.
+    # The fall of the last 20 minutes is left out with its time, whatever ends the stretch: now, a charge, an unknown level.
     for end in ([], [r(6, 100, True)], [r(6, None)], [r(6, 9)], [r(6, 95)]):
         hist = [r(0, 90), r(4, 86), r(4.05, 83), *end]
         assert B.drain_rates(hist) == [(T + timedelta(hours=2), 1.0)], end
-    # An hour and a second later it counts.
-    late = [r(0, 90), r(4, 86), (T + timedelta(hours=5, seconds=1), 83, False)]
+    # After 20 minutes and a second it counts.
+    late = [r(0, 90), r(4, 86), (T + timedelta(hours=4, minutes=20, seconds=1), 83, False)]
     assert [u for _, u, _ in B._intervals(late)] == [4, 3]
-    assert [u for _, u, _ in B._intervals(late[:-1] + [r(5, 83)])] == [4]
+    assert [u for _, u, _ in B._intervals(late[:-1] + [(T + timedelta(hours=4, minutes=20), 83, False)])] == [4]
 
 
 def test_a_charge_between_two_syncs_is_no_recovery():
@@ -191,10 +211,16 @@ def test_a_charge_between_two_syncs_is_no_recovery():
     assert [(u, h) for _, u, h in B._intervals(seen)] == [(10, 5.0), (10, 5.0)]
     dips = [r(0, 60), r(0.05, 57), r(5, 50), r(5.05, 47), r(10, 80), r(10.05, 77), r(15, 70), r(15.05, 67)]
     assert rate(dips) == 2.0
-    # One more percent than before the dip is a charge, and so is any rise after a fall that took over an hour.
+    # One more percent than before the dip is a charge, and so is any rise after a fall that took over 20 minutes.
     assert B._intervals([r(0, 90), r(0.05, 87), r(6, 91)]) == []
     assert [u for _, u, _ in B._intervals([r(0, 90), r(0.05, 87), r(6, 90)])] == [0]
-    assert [u for _, u, _ in B._intervals([r(0, 90), r(2, 87), r(6, 89), r(9, 86)])] == [3, 3]
+    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.5, 87), r(6, 89), r(9, 86)])] == [3, 3]
+    # A rise more than 6 hours after the dip is a charge too: a ring in use is lower by then, not higher.
+    part = [r(0, 90), r(3, 72), r(4, 66), r(14, 71), r(17, 53)]
+    p = B.projection(part, now=T + timedelta(hours=17))
+    assert p["rate_pct_per_h"] == 6.0 and p["warn"] is True
+    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.05, 87), r(6.05, 88)])] == [2]
+    assert B._intervals([r(0, 90), r(0.05, 87), r(6.06, 88)]) == []
     # A charge that was seen ends the dip too, also one that didn't reach the level before it.
     assert B._intervals([r(0, 90), r(0.05, 87), r(0.5, 88, True), r(6, 89)]) == []
 

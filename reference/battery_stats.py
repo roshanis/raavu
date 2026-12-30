@@ -7,12 +7,13 @@ least 10% (the gauge is unreliable near empty). The "time left" projection is
 time-weighted: battery used divided by hours, summed over the valid intervals,
 so two readings a minute apart cannot dominate it. With under 3 hours of valid intervals in all there is
 no rate and no time left: a sync reads the level twice, and one percent less a minute later is 60% an hour.
+A rate of 0 while the latest reading is lower than the last one counted is no answer either, so none is given.
 
 A sync pulls the level down for a while, and afterwards it comes back. That dip is no battery used, so its
-readings are left out: a fall within one hour that comes back to no more than the level before it. The time
-goes on from the reading before the dip to the one after it. A rise that isn't such a recovery is a charge
-between two syncs, and that stretch is left out, use and hours. A fall in the last hour of a stretch waits
-until a later reading shows whether it was a dip.
+readings are left out: a fall within 20 minutes that is back within 6 hours, at no more than the level before
+it. The time goes on from the reading before the dip to the one after it. A rise that isn't such a recovery is
+a charge between two syncs, and that stretch is left out, use and hours. A fall in the last 20 minutes of a
+stretch waits until a later reading shows whether it was a dip. Both times are choices, not measured on a ring.
 
 "Charge soon" (warn) is set only when the battery is actually low: the latest reading is 25% or less,
 or under 12 hours are left at the recent rate. A full ring that drains fast (100% at 4.7% an hour is
@@ -22,7 +23,8 @@ from datetime import date, datetime, timedelta
 
 MIN_PCT = 10
 AFTER_CHARGE = timedelta(minutes=30)
-DIP = timedelta(hours=1)  # a fall over a longer time is battery used, not a sync's dip
+DIP = timedelta(minutes=20)     # longer than a sync takes: a fall over more than this is battery used
+RECOVERY = timedelta(hours=6)   # a ring in use has used up by then what a dip gives back: a later rise is a charge
 WINDOW = timedelta(hours=48)
 WARN_PCT = 25     # warn at this level or below
 WARN_HOURS = 12   # or with fewer hours left than this
@@ -46,7 +48,8 @@ def _stretches(readings):
             continue
         if stretch and pct > stretch[-1][1]:
             before = [i for i, (_, level) in enumerate(stretch) if level >= pct]
-            if before and stretch[-1][0] - stretch[before[-1]][0] <= DIP:
+            low = stretch[-1][0]
+            if before and low - stretch[before[-1]][0] <= DIP and t - low <= RECOVERY:
                 del stretch[before[-1] + 1:]
             else:  # a charge between two syncs
                 out.append(stretch)
@@ -58,7 +61,7 @@ def _stretches(readings):
 
 
 def _settled(stretch):
-    """A stretch without the fall of its last hour, which may be a dip that no later reading shows yet."""
+    """A stretch without the fall of its last 20 minutes, which may be a dip that no later reading shows yet."""
     end = stretch[-1][0]
     before = next(level for t, level in stretch if end - t <= DIP)
     return [x for x in stretch if x[1] >= before]
@@ -88,6 +91,9 @@ def projection(readings, now: datetime) -> dict:
         return {"rate_pct_per_h": None, "hours_left": None, "days_left": None,
                 "warn": should_warn(last, None)}
     rate = round(sum(used for _, used, _ in recent) / span, 2)
+    if rate == 0 and last[1] < _stretches(readings)[-1][-1][1]:  # the only fall is one that waits
+        return {"rate_pct_per_h": None, "hours_left": None, "days_left": None,
+                "warn": should_warn(last, None)}
     hours = round(last[1] / rate, 1) if rate > 0 else None
     return {"rate_pct_per_h": rate, "hours_left": hours,
             "days_left": round(hours / 24, 1) if hours is not None else None,

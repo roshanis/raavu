@@ -51,9 +51,12 @@ public enum BatteryStats {
     public static let minPercent = 10
     /// A pair starting this soon after a charging reading is left out.
     public static let afterChargeSeconds = 30 * 60
-    /// A sync pulls the level down for a while, and afterwards it comes back. A fall over a longer time than
-    /// this is battery used, not a sync's dip.
-    public static let dipSeconds = 3600
+    /// A sync pulls the level down for a while, and afterwards it comes back. This is longer than a sync
+    /// takes: a fall over more time is battery used, not a dip.
+    public static let dipSeconds = 20 * 60
+    /// A ring in use has used up by then what a dip gives back, so a later rise is a charge. Both times are
+    /// choices, not measured on a ring.
+    public static let recoverySeconds = 6 * 3600
     /// The projection uses intervals whose midpoint is at most this old.
     public static let windowSeconds = 48 * 3600
     /// Fewer hours of valid intervals than this give no estimate: a sync reads the level twice, and one
@@ -76,9 +79,9 @@ public enum BatteryStats {
     private typealias Level = (seconds: Int, percent: Int)
 
     /// `_stretches`: the valid readings between two charges, as one list per stretch, without the readings
-    /// of a sync's dip: a fall within `dipSeconds` that comes back to no more than the level before it. A
-    /// rise that isn't such a recovery is a charge between two syncs. In a stretch the time goes up and the
-    /// level never does.
+    /// of a sync's dip: a fall within `dipSeconds` that is back within `recoverySeconds`, at no more than the
+    /// level before it. A rise that isn't such a recovery is a charge between two syncs. In a stretch the
+    /// time goes up and the level never does.
     private static func stretches(_ readings: [BatteryReading]) -> [[Level]] {
         var out: [[Level]] = []
         var stretch: [Level] = []
@@ -98,7 +101,7 @@ public enum BatteryStats {
             guard let percent = valid else { continue }
             if let low = stretch.last, percent > low.percent {
                 if let before = stretch.lastIndex(where: { $0.percent >= percent }),
-                   low.seconds - stretch[before].seconds <= dipSeconds {
+                   low.seconds - stretch[before].seconds <= dipSeconds, t - low.seconds <= recoverySeconds {
                     stretch.removeSubrange((before + 1)...)
                 } else {
                     out.append(stretch)
@@ -111,8 +114,8 @@ public enum BatteryStats {
         return out.map(settled)
     }
 
-    /// `_settled`: a stretch without the fall of its last hour, which may be a dip that no later reading
-    /// shows yet.
+    /// `_settled`: a stretch without the fall of its last 20 minutes, which may be a dip that no later
+    /// reading shows yet.
     private static func settled(_ stretch: [Level]) -> [Level] {
         guard let end = stretch.last?.seconds,
               let before = stretch.first(where: { end - $0.seconds <= dipSeconds })?.percent else { return stretch }
@@ -138,7 +141,8 @@ public enum BatteryStats {
     }
 
     /// `battery_stats.projection`: readings after `now` are left out, so a page for an earlier day
-    /// does not use them. No rate and no time left before the intervals add up to `projectionMinHours`.
+    /// does not use them. No rate and no time left before the intervals add up to `projectionMinHours`, or
+    /// while the rate would be 0 and the latest reading is lower than the last one counted.
     public static func projection(_ readings: [BatteryReading], now: WallMinute) -> BatteryProjection {
         let nowSecond = WallSecond(minute: now)
         let known = readings.filter { $0.second <= nowSecond }
@@ -146,13 +150,13 @@ public enum BatteryStats {
         let recent = intervals(known).filter { nowSeconds - $0.midSeconds <= windowSeconds }
         let last = newest(known)
         let hours = Py.sum(recent.map(\.hours))
-        guard Py.round(hours, 6) >= projectionMinHours, let lastPercent = last?.percent else {
-            // No estimate, but a low last reading still says "Charge soon".
-            return BatteryProjection(ratePercentPerHour: nil, hoursLeft: nil, daysLeft: nil,
+        // No estimate, but a low last reading still says "Charge soon".
+        let none = BatteryProjection(ratePercentPerHour: nil, hoursLeft: nil, daysLeft: nil,
                                      warn: shouldWarn(last, hoursLeft: nil))
-        }
+        guard Py.round(hours, 6) >= projectionMinHours, let lastPercent = last?.percent else { return none }
         let used = Py.sum(recent.map(\.used)).double
         let rate = Py.round(used / hours, 2)
+        if rate == 0, let counted = stretches(known).last?.last, lastPercent < counted.percent { return none }
         let left: Double? = rate > 0 ? Py.round(Double(lastPercent) / rate, 1) : nil
         return BatteryProjection(ratePercentPerHour: rate, hoursLeft: left,
                                  daysLeft: left.map { Py.round($0 / 24, 1) },

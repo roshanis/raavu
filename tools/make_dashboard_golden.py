@@ -200,7 +200,7 @@ BATTERY_CASES = [
     battery_case("a midpoint on a half second drops it", N,
                  [("2026-04-14T09:00", 90, False, "sync-start"), ("2026-04-14T10:00:15", 85, False, LOG)]),
     battery_case("a midpoint half a second before a new minute stays in the old one", N,
-                 [("2026-04-14T09:00", 90, False, "sync-start"), ("2026-04-14T10:01:59", 85, False, LOG)]),
+                 [("2026-04-14T09:00", 90, False, "sync-start"), ("2026-04-14T09:59:59", 85, False, LOG)]),
     battery_case("29 min 59 s after a charging reading with an unknown level: no rate", N,
                  [("2026-04-14T06:00:10", None, True, LOG), ("2026-04-14T06:30:09", 99, False, LOG),
                   ("2026-04-14T09:30", 90, False, "sync-start")]),
