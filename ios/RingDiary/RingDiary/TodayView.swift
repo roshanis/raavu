@@ -753,9 +753,9 @@ struct TodayView: View {
                 // The Ring tab's wake-up time, for today's bedtime line only. Open by itself in the morning.
                 FoldCard(key: "night", alwaysOpen: open || TodayMoment.nightOpens(moment)) {
                     LastNightCard(page: page, wakeMinute: isToday ? ring.wakeMinute : nil,
+                                  syncing: moment == .morning && nightMayCome,
                                   evening: isToday && sameOrderAllDay
-                                      ? evening(page, today: today, minute: minute, now: now) : nil,
-                                  syncing: moment == .morning && nightMayCome)
+                                      ? evening(page, today: today, minute: minute, now: now) : nil)
                 }
                 .id("night")
             case .vitals:
