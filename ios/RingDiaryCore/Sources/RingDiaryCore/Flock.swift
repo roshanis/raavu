@@ -35,8 +35,8 @@ public struct Flock: Sendable {
         ])
         public static let ring = Shape.ring(radius: 0.76, thickness: 0.2)
 
-        /// Around a score from 0 to 100: a tight ring for a high one, a loose one for a low one. There is always room for
-        /// the number inside.
+        /// Around a score from 0 to 100: a tight ring for a high one, a loose one for a low one. From 62 down it stays as loose
+        /// as it gets, so there is always room for the number inside.
         public static func ring(score: Int) -> Shape {
             let thickness = min(0.44, max(0.1, 0.1 + 0.9 * Double(100 - score) / 100))
             return .ring(radius: 0.95 - thickness / 2, thickness: thickness)

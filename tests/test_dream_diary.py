@@ -68,24 +68,34 @@ def test_the_question_leaves_only_while_it_is_seen_and_nobody_uses_it():
     assert "pageSeen && card.inSight && !writing && !recording && !voiceOver && !switchControl" in counts
     assert "diary.recordingSince != nil || diary.starting" in _body(stay, "private var recording")
     assert "@Published private(set) var starting = false" in MODEL
-    for word in ["day: day", "saved: diary.log?", "adding: card.adding", "writing: writing", "recording: recording",
+    for word in ["day: day", "saved: diary.log?", "tries: diary.tries", "adding: card.adding", "writing: writing", "recording: recording",
                  "notice: diary.notice.text", "problem: diary.problem"]:
         assert word in _body(stay, "private var use: Use"), word
     # A task that was cancelled never takes the question away.
     assert "do { try await Task.sleep(for: .seconds(left)) } catch { return }" in stay
+    # Nor one that ends in the moment of a tap on "Record it".
+    assert stay.index("Task.sleep(") < stay.index("guard counts else { return }") < stay.index("leave()\n")
     seen = _body(TODAY, "private var dreamPageSeen")
     assert "nothingInFront && scenePhase == .active && !appCovered" in seen
     # It stands on the page: a sync that moves the card doesn't start the time again.
     assert TODAY.count("DreamQuestionStay(") == 1 and "DreamQuestionStay(" not in _body(TODAY, "var dreamCard")
     assert "writing: newDream != nil" in TODAY
+    # A second try that fails too is a tap all the same.
+    assert "diary.tryAgain(sample: sample)" in PAGE and "tries += 1" in _body(MODEL, "func tryAgain(")
+    # With "Also at night", 25 seconds in the night would leave the next look, or the morning, only 5.
+    assert "if phase == .background, !morning { stay.startAfresh(at: clock) }" in stay
+    assert ".onChange(of: dreamMorning) { _, _ in dreamLeftForNow = false }" in TODAY
+    assert "morning: dreamMorning" in TODAY and "DreamDiary.staysAway(" in _body(TODAY, "private var dreamMorning")
+    # Before there is a ring, the example morning opens over the question.
+    assert ".opensSheet(showingExample)" in _body(TODAY, "var noneContent")
 
 
 def test_a_question_that_left_is_not_answered():
     leaves = _body(TODAY, "private func dreamQuestionLeaves(")
     assert "dreamLeftDay = dreamDay" in leaves and "dreamLeftForNow = true" in leaves
-    assert "if !ring.isDemo, DreamDiary.staysAway(" in leaves, "sample mode saves nothing"
+    assert "if !ring.isDemo, dreamMorning {" in leaves, "sample mode saves nothing"
     # A running recording keeps its Stop button all the same.
-    assert "if asks && !dreamLeftForNow || (dreams.recordingSince != nil && !ring.isDemo)" in _body(TODAY, "var dreamCard")
+    assert "if asks && !dreamLeftForNow || ((dreams.recordingSince != nil || dreams.starting) && !ring.isDemo)" in _body(TODAY, "var dreamCard")
     # Neither the notification nor "I don't remember" hears of it.
     assert "dreamSkippedDay" not in leaves and "planDreamNotices" not in leaves
     assert "leftDayKey" not in _body(MODEL, "func answeredDays(") and "leftDayKey" not in SYNC

@@ -85,6 +85,14 @@ final class DreamDiaryTests: XCTestCase {
         XCTAssertEqual(stay.left(at: 700), 0)
     }
 
+    func testAnOpenSheetLeavesTheQuestionTheTimeItHad() {
+        var stay = DreamStay()
+        stay.count(true, at: 0)
+        stay.count(false, at: 5)
+        stay.count(true, at: 65)
+        XCTAssertEqual(stay.left(at: 65), 25)
+    }
+
     func testATapOnTheQuestionGivesItThirtySecondsMore() {
         var stay = DreamStay()
         stay.count(true, at: 0)
@@ -305,7 +313,8 @@ final class DreamDiaryTests: XCTestCase {
         XCTAssertEqual([1, 2].map(DreamWording.inDiary), ["1 dream in the diary", "2 dreams in the diary"])
         XCTAssertNil(DreamWording.night(asleepMinutes: nil))
         XCTAssertTrue(DreamWording.night(asleepMinutes: 432)!.hasPrefix("Asleep for 7"))
-        XCTAssertTrue(DreamWording.switchNote.contains("goes away after \(Int(DreamStay.longest)) seconds"))
+        XCTAssertTrue(DreamWording.switchNote.contains("goes away after \(Int(DreamStay.longest)) seconds on the screen, but not with VoiceOver"))
+        XCTAssertTrue(DreamWording.switchNote.contains("With this on, you can also add a dream in Trends"), "Trends has no diary before that")
         let words = [DreamWording.kept, DreamWording.switchNote, DreamWording.empty, DreamWording.nightNote]
         for word in words { XCTAssertFalse(word.lowercased().contains("health"), word) }
     }

@@ -120,8 +120,8 @@ struct FlockView: View {
     }
 }
 
-/// The starlings around a score, as they stand once they have landed: a higher score has a tighter ring. One picture, drawn
-/// once: it has no clock.
+/// The starlings around a score, as they stand once they have landed. One picture without a clock: SwiftUI draws it again when
+/// the score or the look changes, not while the page scrolls.
 struct StandingFlock: View {
     let score: Int
     let color: Color

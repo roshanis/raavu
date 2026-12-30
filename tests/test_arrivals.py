@@ -178,7 +178,7 @@ def test_the_mornings_starlings_stay_as_a_ring_around_readiness():
     assert wide < behind < lead.index(".arrives(landing, arriving,")
     # It hides with the number while they are on their way, and a sync's other score is flown around, not the old one.
     assert 'number: s.score.map(String.init) ?? "–", around: ringed)' in lead
-    # One picture without a clock: a ring that stands there all day costs nothing.
+    # One picture without a clock or a state: only another score or look draws it again.
     assert "Canvas {" in ring and "TimelineView" not in ring and "@State" not in ring
     # VoiceOver has the score's own words, and a tap goes to the score.
     assert ".accessibilityHidden(true)" in ring and ".allowsHitTesting(false)" in ring
@@ -246,8 +246,9 @@ def test_the_guides_say_what_flies():
         assert word in section, word
     # The ring that stays, in the user's words and in the guides.
     assert "The starlings stay: their ring stands around Readiness" in section
+    assert "From 63 to 100 the ring gets tighter with every point" in section   # FlockTests
     assert "A ring of starlings stands around the number" in (HERE / "docs" / "IPHONE.md").read_text(encoding="utf-8")
-    assert "a ring of starlings stands around Readiness, tighter for a higher score" in (HERE / "README.md").read_text(encoding="utf-8")
+    assert "a ring of starlings stands around Readiness, tight for a high score and loose for a low one" in (HERE / "README.md").read_text(encoding="utf-8")
     assert "that had its flight into the first number on Today, or skipped it" in (HERE / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
     assert (CORE / "Arrival.swift").exists()
 

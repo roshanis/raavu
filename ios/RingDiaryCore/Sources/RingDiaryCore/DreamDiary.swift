@@ -361,7 +361,7 @@ public enum DreamWording {
     public static let kept = "Raavu keeps your dreams on this iPhone and sends them nowhere. If the iPhone is backed up to iCloud or a computer, they are in that backup, like the rest of Raavu's data. They are part of no score, and Raavu doesn't interpret them."
 
     public static let switchTitle = "Ask about dreams"
-    public static let switchNote = "Around your wake-up time, Today asks what you were dreaming. You write it down or record your voice. If you don't tap the question, it goes away after 30 seconds. You can add a dream at any time in Trends > Dream diary. Raavu keeps your dreams on this iPhone and sends them nowhere. A backup of the iPhone includes them; the copies Raavu makes in Your backups don't."
+    public static let switchNote = "Around your wake-up time, Today asks what you were dreaming. You write it down or record your voice. If you don't tap the question, it goes away after 30 seconds on the screen, but not with VoiceOver or Switch Control. With this on, you can also add a dream in Trends > Dream diary. Raavu keeps your dreams on this iPhone and sends them nowhere. A backup of the iPhone includes them; the copies Raavu makes in Your backups don't."
     public static let noticeSwitch = "Morning notification"
     public static let noticeNote = "Comes at your wake-up time, without a sound and without lighting the screen."
     public static let nightSwitch = "Also at night"
