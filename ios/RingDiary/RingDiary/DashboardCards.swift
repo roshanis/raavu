@@ -250,7 +250,7 @@ struct ScoreHero: View {
         return OvernightChange.sentence(
             readiness: scores.first?.score, parts: leadBlock?.parts.map { (name: $0.name, value: $0.value) } ?? [],
             flagged: leadBlock?.flagged ?? [], basis: leadBlock?.basis,
-            day: dayISO, asleepMinutes: day.asleepMinutes,
+            learning: learning != nil, day: dayISO, asleepMinutes: day.asleepMinutes,
             nights: trends.map { OvernightChange.Night(iso: $0.iso, asleepMinutes: $0.asleepMinutes) },
             restingHR: .init(value: day.restingHR, usual: day.restingBand),
             hrv: .init(value: day.hrv, usual: day.hrvBand),

@@ -20,10 +20,10 @@ final class OvernightUnderReadinessTests: XCTestCase {
 
     /// `slept`: minutes asleep, on a usual of 420.
     private func line(_ readiness: Int? = 97, parts: [(name: String, value: Int)]? = nil, flagged: [String] = [],
-                      basis: ScoreBasis? = nil,
+                      basis: ScoreBasis? = nil, learning: Bool = false,
                       slept: Int? = 420, rest: R? = nil, hrv: R? = nil, temperature: R? = nil) -> String? {
-        OvernightChange.sentence(readiness: readiness, parts: parts ?? goodParts, flagged: flagged, basis: basis, day: "2026-11-29",
-                                 asleepMinutes: slept,
+        OvernightChange.sentence(readiness: readiness, parts: parts ?? goodParts, flagged: flagged, basis: basis,
+                                 learning: learning, day: "2026-11-29", asleepMinutes: slept,
                                  nights: (20...28).map { .init(iso: "2026-11-\($0)", asleepMinutes: 420) },
                                  restingHR: rest ?? none, hrv: hrv ?? none, temperature: temperature ?? none)
     }
@@ -47,6 +47,21 @@ final class OvernightUnderReadinessTests: XCTestCase {
         XCTAssertEqual(line(rest: R(value: 56.5, usual: 53...57), hrv: usualHRV),
                        asUsual + "Your resting heart rate was on the higher side of your usual range.")
         XCTAssertEqual(line(rest: usualRest, hrv: usualHRV), asUsual + "Your overnight readings were in your usual range.")
+    }
+
+    /// Under "Learning your usual range: 7 of 28 nights" no reading is above a usual range.
+    func testWhileTheUsualRangeIsLearnedItIsTheRangeSoFar() {
+        for (rest, hrv, words) in [
+            (highRest, usualHRV, "Your resting heart rate was above your range so far, usually the less good direction."),
+            (R(value: 56.5, usual: 53...57), usualHRV, "Your resting heart rate was on the higher side of your range so far."),
+            (usualRest, usualHRV, "Your overnight readings were in your range so far."),
+        ] {
+            XCTAssertEqual(line(learning: true, rest: rest, hrv: hrv), "You slept about as long as your usual. " + words)
+        }
+        for (rest, hrv) in [(highRest, highHRV), (lowRest, lowHRV), (highRest, lowHRV), (lowRest, highHRV)] {
+            let text = line(learning: true, slept: 300, rest: rest, hrv: hrv, temperature: warm) ?? ""
+            XCTAssertTrue(text.contains("your range so far") && !text.contains("usual range"), text)
+        }
     }
 
     /// Two readings outside keep `OvernightChange`'s own words, with the temperature after them.

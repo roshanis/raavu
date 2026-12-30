@@ -254,7 +254,7 @@ final class HealthWordingTests: XCTestCase {
                     for minutes in [nil, 300, 420, 540] {
                         if let text = OvernightChange.sentence(
                             readiness: 90, parts: [(name: "resting_hr", value: 100), (name: "hrv", value: 95)], flagged: [], basis: nil,
-                            day: "2026-11-17", asleepMinutes: minutes,
+                            learning: false, day: "2026-11-17", asleepMinutes: minutes,
                             nights: (10...16).map { .init(iso: "2026-11-\($0)", asleepMinutes: 420) },
                             restingHR: hr, hrv: hrv, temperature: temp) { lines.append(text) }
                     }

@@ -9,8 +9,9 @@ import Foundation
 /// better one. No score changes.
 extension OvernightChange {
     /// `flagged`: the parts that the Readiness card names as outside their usual range (`ScoreBlock.flagged`).
+    /// `learning`: the line above counts the nights learned, so there is no usual range to name yet.
     public static func sentence(readiness: Int?, parts: [(name: String, value: Int)], flagged: [String], basis: ScoreBasis?,
-                                day: String, asleepMinutes: Int?, nights: [Night],
+                                learning: Bool, day: String, asleepMinutes: Int?, nights: [Night],
                                 restingHR: Reading, hrv: Reading, temperature: Reading) -> String? {
         let none = Reading(value: nil, usual: nil)
         // `off`: a higher resting heart rate or a lower HRV; nil in the middle of its range.
@@ -53,7 +54,8 @@ extension OvernightChange {
         if !named.contains(false), let line = heldUp(readiness: readiness, parts: candidates, basis: basis) {
             lines.insert(line, at: 0)
         }
-        return lines.joined(separator: " ")
+        let text = lines.joined(separator: " ")
+        return learning ? text.replacingOccurrences(of: "your usual range", with: "your range so far") : text
     }
 
     /// "Your Sleep score and 7-night average of HRV held Readiness up.": one or two parts that are as high as the score or
