@@ -13,6 +13,10 @@ rate from its start on) so that it ends at that time, for screenshots of the nig
 The night keeps its length and stages. It must end by the sample sync (07:42). Without it the night
 stays where demo_data.py puts it.
 
+--nights N writes a database with only the last N nights, as for a person who began that many mornings ago
+(the count of nights learned on Today). --off-night makes the sample day's night one where everything was off, a short
+one with a higher heart rate and a lower HRV, under a Readiness that is still high (what held it up).
+
 Synthetic demo data only (demo_data.py and a seeded random generator), never a real ring. The
 morning note is a made-up example built from those demo numbers, so the screenshot shows what a
 note card looks like.
@@ -66,7 +70,7 @@ FAST_DRAIN = 4.7
 
 
 def phone_db(day: date, path: Path, seed: int = 11, night_end: time | None = None,
-             sync: time | None = None) -> None:
+             sync: time | None = None, nights: int = PHONE_DAYS, off_night: bool = False) -> None:
     """A synthetic phone database for the dashboard screenshots. Nothing comes from a real ring.
 
     demo_data.build deletes whatever is at `path` first, so only a sample's own name is accepted
@@ -74,18 +78,18 @@ def phone_db(day: date, path: Path, seed: int = 11, night_end: time | None = Non
     With `night_end`, the sample day's night is moved to end then (`move_night`) before the finer
     overnight heart rate is made for it. With `sync`, today's readings run to that time and not to
     07:42 (the afternoon and evening pictures of Today's four moments, RingSyncModel.loadDemo); the
-    battery log stays as it is.
+    battery log stays as it is. `nights` and `off_night` as in the tool's own help.
     """
     path = Path(path)
     if not (path.name.startswith("sample-") and path.suffix == ".db"):
         raise SystemExit(f"refusing to write sample data to {path.name}: the name must be sample-<name>.db")
     if night_end is not None:
         check_night_end(night_end)
-    db = demo_data.build(path, days=PHONE_DAYS, today=day)
+    db = demo_data.build(path, days=nights, today=day)
     if night_end is not None:
         move_night(db, day, night_end)
     rnd = random.Random(seed)
-    for i in range(PHONE_DAYS):
+    for i in range(nights):
         sl = store.sleep_for_day(db, day - timedelta(days=i))
         if not sl:
             continue
@@ -97,7 +101,10 @@ def phone_db(day: date, path: Path, seed: int = 11, night_end: time | None = Non
             x = k / max(span, 1)
             rows.append((sl["start"] + timedelta(minutes=k), base - round(7 * (1 - abs(2 * x - 1))) + rnd.randint(-1, 2)))
         store.upsert_series(db, "hr", rows)
-    off_the_average(db, day)
+    if off_night:
+        make_off_night(db, day)
+    else:
+        off_the_average(db, day)
     # An evening walk yesterday: the Activity card's picture shows a day well past its step target (issue 168).
     walk = datetime.combine(day - timedelta(days=1), time(18, 0))
     store.upsert_steps(db, [(walk + timedelta(minutes=15 * q), 900, 18000, 640) for q in range(6)])
@@ -123,7 +130,7 @@ def phone_db(day: date, path: Path, seed: int = 11, night_end: time | None = Non
     # shows a 3-digit level next to a high drain and about 21 hours left: the screenshots catch a level
     # that wraps or a "Charge soon" on a full ring. Before that, about 1% an hour, charged when it got low.
     db.execute("DELETE FROM battery_log")   # this sample file only: demo_data's daily readings
-    start = datetime.combine(day - timedelta(days=PHONE_DAYS), SYNC_TIME)
+    start = datetime.combine(day - timedelta(days=nights), SYNC_TIME)
     t = datetime.combine(day, SYNC_TIME)
     store.add_battery(db, t, LATEST_BATTERY, False, "sync")
     t -= timedelta(hours=3)
@@ -144,7 +151,8 @@ def phone_db(day: date, path: Path, seed: int = 11, night_end: time | None = Non
     lone = datetime.combine(day - timedelta(days=18), time(12, 0))
     gap = (datetime.combine(day - timedelta(days=20), time(0)), datetime.combine(day - timedelta(days=16), time(0)))
     db.execute("DELETE FROM battery_log WHERE ts >= ? AND ts < ?", tuple(g.isoformat(timespec="minutes") for g in gap))
-    store.add_battery(db, lone, 64, False, "sync")
+    if lone > start:
+        store.add_battery(db, lone, 64, False, "sync")
     db.commit()
     db.close()
 
@@ -165,6 +173,29 @@ def off_the_average(db, day: date) -> None:
     for kind, shift in (("hr", RHR_SHIFT), ("hrv", HRV_SHIFT)):
         rows = store.series(db, kind, sl["start"], sl["end"])
         store.upsert_series(db, kind, [(t, v + shift) for t, v in rows])
+
+
+# The off night: about this much shorter, and last night's heart rate and HRV this far from the average. Small enough that
+# the 7-night averages stay inside the normal range.
+OFF_NIGHT_MINUTES = 60
+OFF_NIGHT_SHIFTS = (("hr", 6), ("hrv", -4))
+
+
+def make_off_night(db, day: date) -> None:
+    """Make the sample day's night start later, by its first stages, with a higher heart rate and a lower HRV in it (this
+    sample file only)."""
+    sl = store.sleep_for_day(db, day)
+    if not sl:
+        return
+    cut = sl["start"] + timedelta(minutes=OFF_NIGHT_MINUTES)
+    stages = [s for s in sl["stages"] if s[0] >= cut]
+    old = sl["start"].isoformat(timespec="minutes")
+    with db:
+        db.execute("DELETE FROM sleep_stages WHERE session = ?", (old,))
+        db.execute("DELETE FROM sleep_sessions WHERE start = ?", (old,))
+    store.upsert_sleep(db, [{"start": stages[0][0], "end": sl["end"], "stages": stages}])
+    for kind, shift in OFF_NIGHT_SHIFTS:
+        store.upsert_series(db, kind, [(t, v + shift) for t, v in store.series(db, kind, sl["start"], sl["end"])])
 
 
 def check_night_end(end: time) -> time:
@@ -227,9 +258,13 @@ if __name__ == "__main__":
                     help="move the sample day's night so that it ends at this time (07:42 at the latest)")
     ap.add_argument("--sync", type=time.fromisoformat, default=None, metavar="HH:MM",
                     help="today's readings in the database run to this time (07:42 without it)")
+    ap.add_argument("--nights", type=int, default=PHONE_DAYS, choices=range(2, PHONE_DAYS + 1), metavar="N",
+                    help=f"the database holds only the last N nights (2 to {PHONE_DAYS})")
+    ap.add_argument("--off-night", action="store_true",
+                    help="last night in the database was short, with a higher heart rate and a lower HRV")
     a = ap.parse_args()
     Path(a.out).write_text(json.dumps(sample(a.day, a.night_end), indent=1, default=str) + "\n")
     print(f"wrote {a.out}")
     if a.db:
-        phone_db(a.day, Path(a.db), night_end=a.night_end, sync=a.sync)
+        phone_db(a.day, Path(a.db), night_end=a.night_end, sync=a.sync, nights=a.nights, off_night=a.off_night)
         print(f"wrote {a.db}")

@@ -164,7 +164,7 @@ struct HeroScore: Identifiable {
     /// Today's Activity: when its steps were read, added to the explainer's "Yours" line.
     var asOf: Date? = nil
     /// Today's Activity while in progress: the day's steps so far, shown at the top of Today in place of
-    /// a score that is low only because the day has just begun. The score stays in the Activity card.
+    /// a score that is low only because the day has just begun. A tap on Activity still says the score so far.
     var stepsSoFar: Int? = nil
 
     /// The score's colour as text: the ink variant, which passes contrast in light mode.
@@ -194,6 +194,8 @@ struct ScoreHero: View {
     /// the strip is left out. A missing value shows as "–" ("no reading yet"), even when all four are.
     var vitals: [VitalBlock] = []
     var calibratingNights: Int? = nil
+    /// "Learning your usual range: 3 of 28 nights" in someone's first weeks (`RingHistory.learnedNights`), else nil.
+    var learningLine: String? = nil
     /// The day shown and the trend series, for long-press score comparisons (yesterday, 7-day, 30-day).
     var dayISO: String? = nil
     var trends: [TrendDay] = []
@@ -240,11 +242,14 @@ struct ScoreHero: View {
     }
 
     /// What changed overnight next to the person's own usual (`OvernightChange`), from the day's row of the
-    /// trend series and the nights before it. Nil without that row, with too little history, or for a day
-    /// whose 28 earlier days were not all read (as the usual line).
+    /// trend series and the nights before it, and what held a high score up on a night when all of that was
+    /// off. Nil without that row, with too little history, or for a day whose 28 earlier days were not all
+    /// read (as the usual line).
     private var overnightLine: String? {
         guard let dayISO, usualWindowLoaded, let day = trends.first(where: { $0.iso == dayISO }) else { return nil }
         return OvernightChange.sentence(
+            readiness: scores.first?.score, parts: leadBlock?.parts.map { (name: $0.name, value: $0.value) } ?? [],
+            flagged: leadBlock?.flagged ?? [], basis: leadBlock?.basis,
             day: dayISO, asleepMinutes: day.asleepMinutes,
             nights: trends.map { OvernightChange.Night(iso: $0.iso, asleepMinutes: $0.asleepMinutes) },
             restingHR: .init(value: day.restingHR, usual: day.restingBand),
@@ -349,7 +354,7 @@ struct ScoreHero: View {
             }
             if let calibratingNights {
                 // Its own VoiceOver element: the full calibrating sentence.
-                CalibratingPill(nights: calibratingNights)
+                CalibratingPill(nights: calibratingNights, uncounted: learning != nil)
             }
         }
         // The card style (DashCardStyle), written out so the Ambient look's backdrop sits between the
@@ -468,7 +473,8 @@ struct ScoreHero: View {
     /// The first score: its name, one large number, the band word and the line against the person's usual.
     /// The line's place is always kept (the learning line, or an empty line), so the layout never shifts.
     private func leadColumn(_ s: HeroScore) -> some View {
-        let line = leadLine(s)
+        let lines = usualLines(s)
+        let line = lines.line ?? " "
         return VStack(spacing: Space.xs) {
             Text(s.title.uppercased())
                 .font(.footnote.weight(.medium))
@@ -493,8 +499,8 @@ struct ScoreHero: View {
                     .padding(.vertical, 6)
                     .background(Surface.hairline.opacity(line == " " ? 0 : 0.6), in: Capsule())
                     .padding(.top, Space.xs)
-                if isBest {
-                    Text(AmbientLook.bestLine)
+                ForEach([lines.small, isBest ? AmbientLook.bestLine : nil].compactMap { $0 }, id: \.self) { small in
+                    Text(small)
                         .font(DashFont.caption)
                         .foregroundStyle(Ink.secondary)
                         .multilineTextAlignment(.center)
@@ -508,16 +514,20 @@ struct ScoreHero: View {
         .contentShape(Rectangle())
     }
 
-    /// "Compared with you: 5 above your usual", or "Learning your usual: 3 of 7 days" while there are too
-    /// few earlier days, or one space (the line keeps its height) when there is nothing to say.
-    private func leadLine(_ s: HeroScore) -> String {
-        if let u = usual(for: s) { return u.line }
-        if let unlike = unlike(for: s) { return unlike.line }
-        if let dayISO, s.score != nil, !trends.isEmpty, usualWindowLoaded,
-           let learning = UsualComparison.learningLine(day: dayISO, points: points(for: s)) {
-            return learning
+    /// The learning line where it is shown: with a score, on a day whose earlier days were read.
+    private var learning: String? {
+        scores.first?.score != nil && usualWindowLoaded ? learningLine : nil
+    }
+
+    /// "Compared with you: 5 above your usual", or in the first weeks "Learning your usual range: 3 of 28 nights"
+    /// (`TodayHeroWording.usualLines`). No line when there is nothing to say; its place is kept.
+    private func usualLines(_ s: HeroScore) -> (line: String?, small: String?) {
+        let learningDays = dayISO.flatMap { day in
+            s.score != nil && !trends.isEmpty && usualWindowLoaded
+                ? UsualComparison.learningLine(day: day, points: points(for: s)) : nil
         }
-        return " "
+        return TodayHeroWording.usualLines(compared: usual(for: s)?.line, learning: learning,
+                                           notCompared: unlike(for: s)?.line, learningDays: learningDays)
     }
 
     /// A smaller score under the first: the number in the score's ink, its name, and "3 above usual" (or
@@ -558,7 +568,9 @@ struct ScoreHero: View {
     private func column(_ s: HeroScore) -> some View {
         let isLead = s.id == scores.first?.id
         let steps = isLead ? nil : TodayHeroWording.stepsSoFar(inProgress: s.inProgress, steps: s.stepsSoFar)
-        let line = isLead ? leadLine(s) : (usual(for: s)?.shortLine ?? " ")
+        let lead: (line: String?, small: String?) = isLead ? usualLines(s) : (usual(for: s)?.shortLine, nil)
+        // The same sentences as at standard sizes, so large text loses nothing.
+        let lines = [lead.line, lead.small, isLead && isBest ? AmbientLook.bestLine : nil].compactMap { $0 }
         return HStack(spacing: Space.m) {
             if let steps {
                 // As at standard sizes: the steps so far, never a score that is low only because the day
@@ -580,15 +592,8 @@ struct ScoreHero: View {
                 } else {
                     bandLine(s)
                 }
-                if line != " " {
+                ForEach(lines, id: \.self) { line in
                     Text(line)
-                        .font(DashFont.caption)
-                        .foregroundStyle(Ink.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if isLead, isBest {
-                    // The same sentence as at standard sizes, so large text loses nothing.
-                    Text(AmbientLook.bestLine)
                         .font(DashFont.caption)
                         .foregroundStyle(Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -662,10 +667,11 @@ struct ScoreHero: View {
             }
             var part = "\(s.title) \(s.score.map(String.init) ?? "no score"), \(s.band.lowercased())"
             if s.id == scores.first?.id {
-                // What the line under the large number shows: the usual, or "Learning your usual: 3 of 7 days".
-                let line = leadLine(s)
-                if line != " " { part += ". \(line)" }
-                if isBest { part += ". \(AmbientLook.bestLine)" }
+                // What stands under the large number: the usual, or "Learning your usual range: 3 of 28 nights".
+                let lines = usualLines(s)
+                for line in [lines.line, lines.small, isBest ? AmbientLook.bestLine : nil].compactMap({ $0 }) {
+                    part += ". \(line)"
+                }
             } else if let u = usual(for: s) {
                 part += ", \(u.shortLine)"
             }
@@ -689,16 +695,20 @@ struct ScoreDetailCard: View {
     /// Today's Activity in progress (`DashboardWording.activityInProgress`): its contributor bars are
     /// faded like the hero's ring, never amber or red, because a morning is not a failure.
     let inProgress: Bool
+    /// The day's steps, for Activity in progress: the header shows them in place of the score, as the top of Today does.
+    let steps: Int?
     @SceneStorage var expanded: Bool
     @State private var methodExpanded = false
 
-    init(title: String, block: ScoreBlock, color: Color, ink: Color, label: String, inProgress: Bool = false) {
+    init(title: String, block: ScoreBlock, color: Color, ink: Color, label: String, inProgress: Bool = false,
+         steps: Int? = nil) {
         self.title = title
         self.block = block
         self.color = color
         self.ink = ink
         self.label = label
         self.inProgress = inProgress
+        self.steps = steps
         _expanded = SceneStorage(wrappedValue: false, "contributors.\(title)")
     }
 
@@ -715,7 +725,8 @@ struct ScoreDetailCard: View {
     var body: some View {
         let parts = split
         VStack(alignment: .leading, spacing: Space.l) {
-            ScoreHeader(title: title, score: block.score, ink: ink, label: label)
+            ScoreHeader(title: title, score: block.score, ink: ink, label: label,
+                        stepsSoFar: TodayHeroWording.stepsSoFar(inProgress: inProgress, steps: steps))
             if let confidence = block.confidence, !inProgress {
                 Label {
                     Text(confidence.line)
@@ -776,12 +787,14 @@ struct ScoreDetailCard: View {
 }
 
 /// "Readiness                **90** Good": the card title, the score in the metric's ink, the band
-/// in grey. VoiceOver keeps "out of 100".
+/// in grey. VoiceOver keeps "out of 100". Today's Activity in progress: "Activity   **534** steps so far", never a
+/// score that is low only because the day has just begun.
 struct ScoreHeader: View {
     let title: String
     let score: Int?
     let ink: Color
     let label: String
+    var stepsSoFar: String? = nil
 
     var body: some View {
         // At large text sizes the score and band move under the title rather than squeezing it.
@@ -802,7 +815,8 @@ struct ScoreHeader: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
-        .accessibilityValue(score.map { "\($0) out of 100, \(label)" } ?? label)
+        .accessibilityValue(stepsSoFar.map { "\(label), \($0) \(TodayHeroWording.stepsSoFarCaption)" }
+                            ?? score.map { "\($0) out of 100, \(label)" } ?? label)
         .accessibilityAddTraits(.isHeader)
     }
 
@@ -811,14 +825,14 @@ struct ScoreHeader: View {
     }
 
     private var scoreText: some View {
-        Text(score.map(String.init) ?? "–")
+        Text(stepsSoFar ?? score.map(String.init) ?? "–")
             .font(DashFont.rowNumber)
             .lineLimit(1)
-            .foregroundStyle(score == nil ? Ink.secondary : ink)
+            .foregroundStyle(stepsSoFar == nil && score == nil ? Ink.secondary : ink)
     }
 
     private var labelText: some View {
-        Text(label).font(DashFont.body).foregroundStyle(Ink.secondary)
+        Text(stepsSoFar == nil ? label : TodayHeroWording.stepsSoFarCaption).font(DashFont.body).foregroundStyle(Ink.secondary)
     }
 }
 

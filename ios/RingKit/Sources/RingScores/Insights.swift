@@ -72,6 +72,11 @@ extension Scores {
         return s
     }
 
+    /// "Learning your usual range: 3 of 28 nights": under a contributor, and under Readiness at the top of Today.
+    public static func learningText(nights: Int) -> String {
+        "Learning your usual range: \(nights) of \(rangeLearnNights) nights"
+    }
+
     /// `scores.range_text`: the line under the HRV or resting heart rate contributor (`status` is
     /// `readiness.ranges[kind]`, with its method). Nil when last night's value is missing.
     public static func rangeText(_ kind: NormalRangeKind, _ status: NormalRangeStatus?) -> String? {
@@ -116,12 +121,8 @@ extension Scores {
                 + "(usual \(lo)\u{2013}\(hi))\(suffix)"
         case .learning:
             var text: String
-            if status.baselineNights < rangeMinBaseline {
-                // Every recorded night of the 35 counts, so the number grows each morning from the first
-                // night (the baseline alone would sit at 0 for the whole first week).
-                let have = status.recentNights + status.baselineNights
-                text = "Learning your usual range: \(min(have, rangeLearnNights - 1)) "
-                    + "of \(rangeLearnNights) nights."
+            if let nights = status.learnedNights {
+                text = learningText(nights: nights) + "."
             } else {
                 text = "Needs \(rangeMinRecent) of the last \(rangeRecentDays) nights for a 7-night average "
                     + "(\(status.recentNights) so far)."

@@ -101,6 +101,14 @@ public struct NormalRangeStatus: Equatable, Sendable {
         self.sd = sd
         self.half = half
     }
+
+    /// Nights learned so far, out of `Scores.rangeLearnNights`; nil once the nights before the last 7 are enough. Every
+    /// recorded night of the 35 counts, so the number grows each morning from the first night (the baseline alone
+    /// would sit at 0 for the whole first week). It stays below the whole until the baseline has its nights.
+    public var learnedNights: Int? {
+        guard baselineNights < Scores.rangeMinBaseline else { return nil }
+        return min(recentNights + baselineNights, Scores.rangeLearnNights - 1)
+    }
 }
 
 /// Readiness's two normal ranges.
@@ -116,6 +124,13 @@ public struct ReadinessRanges: Equatable, Sendable {
     public subscript(kind: NormalRangeKind) -> NormalRangeStatus {
         get { kind == .hrv ? hrv : restingHR }
         set { if kind == .hrv { hrv = newValue } else { restingHR = newValue } }
+    }
+
+    /// The nights learned so far, of the two readings the one with more; nil once either has the nights for its
+    /// range, and before the first.
+    public var learnedNights: Int? {
+        guard let hrv = hrv.learnedNights, let resting = restingHR.learnedNights, max(hrv, resting) > 0 else { return nil }
+        return max(hrv, resting)
     }
 }
 

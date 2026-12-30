@@ -63,6 +63,13 @@ public enum OvernightChange {
     }
 
     static func sleepLine(day: String, asleepMinutes: Int?, nights: [Night]) -> String? {
+        guard let delta = sleepDelta(day: day, asleepMinutes: asleepMinutes, nights: nights) else { return nil }
+        if abs(delta) < sameMinutes { return "You slept about as long as your usual." }
+        return "You slept \(duration(abs(delta))) \(delta > 0 ? "longer" : "less") than your usual."
+    }
+
+    /// Minutes asleep above (or, negative, below) the usual; nil with too few nights before.
+    static func sleepDelta(day: String, asleepMinutes: Int?, nights: [Night]) -> Int? {
         guard let asleepMinutes, asleepMinutes > 0, let target = DayFormatters.parse(day) else { return nil }
         let earlier: [Int] = nights.compactMap { night in
             guard let minutes = night.asleepMinutes, minutes > 0, let date = DayFormatters.parse(night.iso)
@@ -71,9 +78,7 @@ public enum OvernightChange {
             return (1...windowNights).contains(daysBack) ? minutes : nil
         }
         guard earlier.count >= minimumNights else { return nil }
-        let delta = asleepMinutes - UsualComparison.median(earlier)
-        if abs(delta) < sameMinutes { return "You slept about as long as your usual." }
-        return "You slept \(duration(abs(delta))) \(delta > 0 ? "longer" : "less") than your usual."
+        return asleepMinutes - UsualComparison.median(earlier)
     }
 
     /// "32 minutes", "1 hour", "1 hour 5 minutes", "2 hours 10 minutes".

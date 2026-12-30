@@ -513,6 +513,11 @@ final class DesignPassWordingTests: XCTestCase {
         XCTAssertTrue(DashboardWording.calibratingShort(nights: 1).contains("estimate"))
         // The full sentence (what VoiceOver reads) keeps the honest words.
         XCTAssertTrue(DashboardWording.calibrating(nights: 2).contains("Calibrating"))
+        // Without a count of its own the honest words stay.
+        for text in [DashboardWording.calibratingUncounted, DashboardWording.spokenCalibratingUncounted] {
+            XCTAssertTrue(text.hasPrefix("Calibrating") && text.contains("Readiness is a rough estimate"), text)
+            XCTAssertFalse(text.contains(" of "), text)
+        }
         XCTAssertTrue(DashboardWording.calibrating(nights: 2).contains("estimate"))
     }
 

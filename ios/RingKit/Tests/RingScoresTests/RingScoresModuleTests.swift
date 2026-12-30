@@ -303,6 +303,27 @@ final class RingScoresModuleTests: XCTestCase {
                        "Learning your usual range: 19 of 28 nights.")
     }
 
+    /// The count at the top of Today is the one in the Readiness card: of the two readings the one with more nights,
+    /// below the whole until one of the two has its range, then nothing.
+    func testLearnedNights() {
+        func status(_ recent: Int, _ baseline: Int) -> NormalRangeStatus {
+            NormalRangeStatus(state: .learning, recentNights: recent, baselineNights: baseline)
+        }
+        func learned(_ hrv: NormalRangeStatus, _ resting: NormalRangeStatus) -> Int? {
+            ReadinessRanges(hrv: hrv, restingHR: resting).learnedNights
+        }
+        XCTAssertNil(learned(status(0, 0), status(0, 0)))
+        XCTAssertEqual(learned(status(0, 0), status(1, 0)), 1)
+        XCTAssertEqual(learned(status(7, 5), status(7, 3)), 12)
+        XCTAssertEqual(learned(status(7, 20), status(6, 20)), 27)
+        XCTAssertNil(learned(status(7, 20), status(7, 21)))
+        // Enough nights before the last 7, and too few in them: known, not learning.
+        XCTAssertNil(learned(status(1, 21), status(1, 21)))
+        let day12 = status(7, 5)
+        XCTAssertEqual(Scores.rangeText(.hrv, day12), Scores.learningText(nights: 12) + ".")
+        XCTAssertEqual(Scores.learningText(nights: 12), "Learning your usual range: 12 of 28 nights")
+    }
+
     /// A flagged range or the morning note's body rule caps Readiness's first sentence at
     /// `readinessCapped` (scores.insights; docs/SCORES.md D5 and D9). Below 85 nothing changes.
     func testCappedReadinessLine() {

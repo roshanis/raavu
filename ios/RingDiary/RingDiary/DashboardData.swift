@@ -178,6 +178,10 @@ struct DayPage: Sendable, Equatable {
     /// Sleep debt and regularity over the 7 nights up to this day; set by the store after the page is
     /// built (nil in sample pages and when the read failed).
     var balance: SleepBalance? = nil
+    /// Nights of the usual range learned so far, in someone's first weeks (`RingHistory.learnedNights`); set by the store.
+    var learnedNights: Int? = nil
+    /// "Learning your usual range: 3 of 28 nights", or nil.
+    var learningLine: String? { learnedNights.map(Scores.learningText(nights:)) }
     /// The ring's own times of a night whose times the person corrected; set by the store.
     var recordedNight: NightTimes? = nil
     /// Whether a correction is stored for this night, also one that doesn't fit it any more; set by the store.

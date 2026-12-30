@@ -527,24 +527,28 @@ private struct RowIconLabel<Icon: View, Title: View>: View {
 
 /// While Readiness has fewer than 3 nights to compare with: "Calibrating · 2 of 3 nights · Readiness is
 /// a rough estimate until then" with a small bar, so the honest words are on screen. VoiceOver reads the
-/// full sentence.
+/// full sentence. The words alone (`uncounted`) while the line under the score counts the nights learned.
 struct CalibratingPill: View {
     let nights: Int
+    var uncounted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
-            Text(DashboardWording.calibratingShort(nights: nights))
+            Text(uncounted ? DashboardWording.calibratingUncounted : DashboardWording.calibratingShort(nights: nights))
                 .font(.footnote)
                 .foregroundStyle(Ink.primary)
                 .fixedSize(horizontal: false, vertical: true)
-            ProgressView(value: Double(max(0, min(nights, 3))), total: 3)
-                .tint(Metric.readiness)
+            if !uncounted {
+                ProgressView(value: Double(max(0, min(nights, 3))), total: 3)
+                    .tint(Metric.readiness)
+            }
         }
         .padding(Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Surface.track, in: RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(DashboardWording.calibrating(nights: nights))
+        .accessibilityLabel(uncounted ? DashboardWording.spokenCalibratingUncounted
+                                      : DashboardWording.calibrating(nights: nights))
     }
 }
 

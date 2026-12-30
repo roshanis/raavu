@@ -83,8 +83,12 @@ def test_the_overnight_sentence_reads_only_what_the_page_already_has():
     # The 1 to 28 day cut-off is by date, in the core, before missing nights are dropped.
     assert "(1...windowNights).contains(daysBack)" in _code(CORE / "OvernightChange.swift")
     assert "guard let dayISO, usualWindowLoaded, let day = trends.first" in cards
-    change = _code(CORE / "OvernightChange.swift")
-    for word in ["import SQLite", "RingKit", "UserDefaults", "FileManager", "URLSession"]:
-        assert word not in change, word
+    # What held the score up comes from the parts of the score on the page (OvernightUnderReadinessTests, issue 241).
+    assert "readiness: scores.first?.score, parts: leadBlock?.parts.map { (name: $0.name, value: $0.value) } ?? []," in cards
+    assert "flagged: leadBlock?.flagged ?? [], basis: leadBlock?.basis," in cards
+    for name in ["OvernightChange.swift", "OvernightUnderReadiness.swift"]:
+        change = _code(CORE / name)
+        for word in ["import SQLite", "RingKit", "UserDefaults", "FileManager", "URLSession"]:
+            assert word not in change, word
     for name in ["CHANGELOG.md", "docs/IPHONE.md"]:
         assert "You slept 32 minutes longer than your usual." in (HERE / name).read_text(), name

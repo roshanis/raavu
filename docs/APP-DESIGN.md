@@ -735,7 +735,8 @@ which the home screen widget compiles too (together they replace `DashboardStyle
   The hero's rings stop growing at 92pt, so three still fit a 375pt-wide phone at the largest non-accessibility text
   size. `ScoreHeader` drops the score under the card title when the row doesn't fit.
 - **Calibrating:** the pill under the hero says "Calibrating · 2 of 3 nights · Readiness is a rough estimate until then",
-  so the honest words are on screen, not only in VoiceOver.
+  so the honest words are on screen, not only in VoiceOver. While the line under Readiness counts the nights learned, the
+  pill has no count and no bar: "Calibrating · Readiness is a rough estimate for the first 3 nights".
 - **Ring tab text:** List headers, footers and `LabeledContent` values use `Ink.secondary`, never the system secondary
   colour (about 3.4:1 on the page). The "Charge soon" capsule's fill is 10% (4.65:1 in light mode). With no battery
   readings, the status shows the empty state "No battery readings yet. The ring's level is read at every sync."

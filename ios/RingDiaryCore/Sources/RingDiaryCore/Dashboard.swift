@@ -86,6 +86,14 @@ public enum DashboardWording {
         "Calibrating · \(max(0, min(nights, 3))) of 3 nights · Readiness is a rough estimate until then"
     }
 
+    /// The same while the line under the score counts the nights learned: no second count of other nights beside it.
+    public static let calibratingUncounted = "Calibrating · Readiness is a rough estimate for the first 3 nights"
+    public static let spokenCalibratingUncounted = "Calibrating. Readiness is a rough estimate for the first 3 nights."
+
+    /// Trends without a day to show: on the first days, and after days without the ring.
+    public static let noTrendsYet =
+        "No trends yet. Charts appear after the next sync that brings in steps or a night's sleep."
+
     /// The morning note's first sentence and the rest, so Today can show the first one and a "More"
     /// button. A sentence ends at ". ", "! " or "? " (so "6.5" never splits). Without a break the whole
     /// text is the first sentence and the rest is empty.
