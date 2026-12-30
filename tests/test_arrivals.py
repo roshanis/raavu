@@ -178,7 +178,7 @@ def test_the_mornings_starlings_stay_as_a_ring_around_readiness():
     assert wide < behind < lead.index(".arrives(landing, arriving,")
     # It hides with the number while they are on their way, and a sync's other score is flown around, not the old one.
     assert 'number: s.score.map(String.init) ?? "–", around: ringed)' in lead
-    # One picture without a clock or a state: only another score or look draws it again.
+    # One picture without a clock or a state: scrolling and a new minute don't draw it again.
     assert "Canvas {" in ring and "TimelineView" not in ring and "@State" not in ring
     # VoiceOver has the score's own words, and a tap goes to the score.
     assert ".accessibilityHidden(true)" in ring and ".allowsHitTesting(false)" in ring

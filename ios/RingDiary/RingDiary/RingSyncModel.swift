@@ -2171,6 +2171,8 @@ final class RingSyncModel: ObservableObject {
         // The evening picture: a 06:30 wake-up for this launch only (never saved), so the sample's
         // 7 h 28 m sleep need gives "Tonight 23:00 – 06:30" and not a bedtime at midnight.
         if screen == "moment-evening" { wakeMinute = 6 * 60 + 30 }
+        // "What were you dreaming?" in the night: its morning, 2 hours before the wake-up time, begins at the next full minute.
+        if screen == "dream-question-night" { wakeMinute = (DreamDiary.Told(Date(), calendar: calendar).minute + 121) % 1440 }
         // 100%: the sample database's battery log at 07:42 (tools/make_screenshot_data.py,
         // LATEST_BATTERY), so the footer and Settings agree with the battery card. A 3-digit level with
         // a fast drain: the screenshots show it on one line and with no "Charge soon".

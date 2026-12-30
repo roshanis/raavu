@@ -133,6 +133,27 @@ moment_shots() {
   done
 }
 
+until_second() {   # wait for the next time the clock shows this second
+  sleep $(( ($1 - 10#$(date +%S) + 60) % 60 ))
+}
+
+# "What were you dreaming?" leaves after 30 seconds without a tap. Here it is night, and the question's morning begins at the
+# next full minute while Raavu stays open: no unit test sees what SwiftUI does then.
+dream_night() {
+  until_second 2
+  shot "04e1-dream-night-asked" dream-question-night
+  until_second 50   # nobody tapped it: it has left
+  xcrun simctl io "$UDID" screenshot "$OUT/04e2-dream-night-left.png"
+  until_second 12   # the morning asks again
+  xcrun simctl io "$UDID" screenshot "$OUT/04e3-dream-morning-asked.png"
+  until_second 30   # another launch, with about 20 seconds of the night left
+  shot "04e4-dream-late-night-asked" dream-question-night
+  until_second 18   # the seconds of the night don't count: it is still there
+  xcrun simctl io "$UDID" screenshot "$OUT/04e5-dream-late-morning-asked.png"
+  until_second 45   # and it leaves after 30 of its own
+  xcrun simctl io "$UDID" screenshot "$OUT/04e6-dream-late-morning-left.png"
+}
+
 finish() {   # stop the app, then smaller copies, easy to send on
   xcrun simctl terminate "$UDID" "$BUNDLE" || true
   mkdir -p "$OUT/small"
@@ -251,8 +272,8 @@ for look in light dark; do
   shot "13a-why-readiness-$look" why-readiness    # "Why this score?", with the starlings around the score
   shot "13b-card-hrv-$look" card-hrv              # the HRV card, as a tap on the vitals strip opens it
   shot "04c-dream-question-$look" dream-question  # "What were you dreaming?", above the scores
-  # Nobody tapped it for 30 seconds: it has left, and the page has moved up. One look is enough to see that.
-  if [ "$look" = light ]; then sleep 30; xcrun simctl io "$UDID" screenshot "$OUT/04c3-dream-question-left-$look.png"; fi
+  # The same in the night, until it has left, and into the morning. One look is enough to see that.
+  if [ "$look" = light ]; then dream_night; fi
   shot "10-today-bottom-$look" end
   # The same at 20:30: a running experiment asks how much, or how late, under Daily tags from 18:00 on.
   bar_clock 20:30

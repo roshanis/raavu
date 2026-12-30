@@ -289,7 +289,11 @@ struct TodayView: View {
                     .padding(.bottom, Space.xxl)
                     .onPreferenceChange(SheetOpenKey.self) { sheetOpen = $0 }
                     .modifier(DreamQuestionStay(day: dreamDay, morning: dreamMorning, pageSeen: dreamPageSeen,
-                                                writing: newDream != nil, leave: { dreamQuestionLeaves() }))
+                                                writing: newDream != nil,
+                                                leave: { dreamQuestionLeaves(day: $0, morning: $1) }))
+                    // A question that left in the night comes back for the morning, also when Raavu stays open. In here,
+                    // because only what the TimelineView draws is worked out again every minute.
+                    .onChange(of: dreamMorning) { _, _ in dreamLeftForNow = false }
                 }
                 .background(alignment: .top) {
                     if shown.nightPage {
@@ -320,8 +324,6 @@ struct TodayView: View {
             // A sleep need chosen in Settings is the person's own choice, not a sync: once the page read
             // with it arrives, the moment is read again. A need changed by a sync still waits for the next open.
             .onChange(of: ring.ownSleepNeed) { _, _ in needChosen = true }
-            // A question that left in the night comes back for the morning, also when Raavu stays open.
-            .onChange(of: dreamMorning) { _, _ in dreamLeftForNow = false }
             .onChange(of: dash.shownPage?.balance?.needMinutes) { _, _ in
                 if needChosen { holdMoment() }
             }
@@ -520,11 +522,11 @@ struct TodayView: View {
     @ViewBuilder var dreamCard: some View {
         let day = dreamDay
         let minute = DreamDiary.Told(Date(), calendar: .current).minute
-        let asks = ring.isDemo ? model.demoScreen == "dream-question"
+        let asks = ring.isDemo ? model.demoScreen == "dream-question" || model.demoScreen == "dream-question-night"
             : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: minute, wakeMinute: ring.wakeMinute,
                               skippedDay: dreamSkippedDay, leftDay: dreamLeftDay, day: day)
-        // A recording that runs or starts keeps its Stop button when the question's time ends.
-        if asks && !dreamLeftForNow || ((dreams.recordingSince != nil || dreams.starting) && !ring.isDemo) {
+        // A recording that runs keeps its Stop button when the question's time ends.
+        if asks && !dreamLeftForNow || (dreams.recordingSince != nil && !ring.isDemo) {
             DreamQuestionCard(day: day, sample: ring.isDemo, onWrite: {
                 newDream = NewDream(dark: shownMoment(now: DashboardDates.fixedNow ?? momentClock).nightPage)
             }) {
@@ -547,14 +549,16 @@ struct TodayView: View {
 
     /// Nobody tapped the question for 30 seconds. It isn't answered, so the morning notification stays as planned.
     /// Sample mode saves nothing.
-    private func dreamQuestionLeaves() {
+    private func dreamQuestionLeaves(day: String, morning: Bool) -> Bool {
+        guard day == dreamDay, morning == dreamMorning else { return false }
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.5)) {
-            if !ring.isDemo, dreamMorning {
-                dreamLeftDay = dreamDay
+            if !ring.isDemo, morning {
+                dreamLeftDay = day
             } else {
                 dreamLeftForNow = true
             }
         }
+        return true
     }
 
     /// In place of a day's cards: a sync is running, or the read failed.

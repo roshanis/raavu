@@ -85,6 +85,21 @@ final class DreamDiaryTests: XCTestCase {
         XCTAssertEqual(stay.left(at: 700), 0)
     }
 
+    /// "Also at night", minute by minute: asked all along, for the same day, and the morning begins once, 2 hours before the
+    /// wake-up time. That change is what gives the morning's question its own 30 seconds.
+    func testTheNightTurnsIntoTheMorningOnce() {
+        for wake in AutoSyncPolicy.wakeChoices {
+            var days = Set<String>()
+            for ahead in stride(from: 600, to: -240, by: -1) {
+                let minute = ((wake - ahead) % 1440 + 1440) % 1440, evening = ahead > wake
+                XCTAssertTrue(asks(minute, wake: wake, night: true), "\(ahead) before \(wake)")
+                XCTAssertEqual(DreamDiary.staysAway(minute: minute, wakeMinute: wake), ahead <= 120, "\(ahead) before \(wake)")
+                days.insert(DreamDiary.day(.init(at(evening ? 23 : 24, minute / 60, minute % 60), calendar: utc), wakeMinute: wake, atNight: true))
+            }
+            XCTAssertEqual(days, ["2026-12-24"], "\(wake)")
+        }
+    }
+
     func testAnOpenSheetLeavesTheQuestionTheTimeItHad() {
         var stay = DreamStay()
         stay.count(true, at: 0)
