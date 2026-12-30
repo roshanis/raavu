@@ -619,7 +619,7 @@ def test_a_widget_tap_opens_today_on_its_day():
     assert (".onOpenURL { url in\n"
             "            guard WidgetShare.opensToday(url) else { return }\n"
             "            showExperiments = false\n"
-            "            settingsTab = nil\n"
+            "            closeSettings()\n"
             "            tab = .today\n"
             "            dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)\n"
             "        }\n") in main
@@ -1660,6 +1660,8 @@ def test_share_files_of_a_closed_page_are_removed_and_never_shown():
         make = _body(page, name)
         assert "let id = ticket.start()" in make and "show(urls, id: id, dir: dir)" in make
         assert "files =" not in make
+    # Ready, and the page closed before the share sheet was up: they go as well. An open share sheet keeps them until it closes.
+    assert ".onDisappear { report.cancel() if !UIApplication.shared.hasOpenSheet { report.sharingEnded() } }" in " ".join(page.split())
     show = _body(page, "private func show(_ urls: [URL]?, id: UUID, dir: URL)")
     assert show.index("guard ticket.isCurrent(id)") < show.index("DoctorReportFiles.remove(dir)") < show.index("files = urls")
     assert "removeAll" not in show

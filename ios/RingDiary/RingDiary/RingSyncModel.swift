@@ -757,7 +757,7 @@ final class RingSyncModel: ObservableObject {
 
     /// Cancel while the tapped ring is connected to. The try lets the ring go by itself (`RingTryout`): it is not kept, no
     /// request was sent to it, the ring chosen before stays, and the rings that were found are there again. A ring that
-    /// answered just before the tap is kept already, and its first sync goes on.
+    /// was kept just before the tap stays, and its first sync goes on.
     func stopConnecting() {
         guard let tryoutTask else { return }
         stopsConnecting = true
