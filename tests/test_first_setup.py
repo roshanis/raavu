@@ -94,7 +94,7 @@ def test_how_to_wear_the_ring_is_in_setup_and_stays_on_the_ring_tab():
     # While the first sync runs and after it; not while one is missing, which is the one thing to do then.
     assert saved.index("SetupFirstSync()") < saved.index("if !ring.firstSync.offersSync { SetupWearing() }") < saved.index("FirstSetup.nextLines(")
     section = (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
-    assert re.search(r"NavigationLink \{\n\s+WearingPage\(\)\n\s+\} label: \{\n\s+Label\(FirstSetup\.wearTitle,", section)
+    assert re.search(r"\n {12}NavigationLink \{\n\s+WearingPage\(\)\n\s+\} label: \{\n\s+Label\(FirstSetup\.wearTitle,", section), "also without a ring"
     for view in (_view("SetupWearing"), section[section.index("struct WearingPage"):section.index("private struct AnotherRingQuestion")]):
         assert "FirstSetup.wearing.enumerated()" in view and "FirstSetup.wearTitle" in view
 
@@ -122,7 +122,10 @@ def test_the_buttons_never_cover_the_words():
 
 
 def test_a_setup_is_done_only_at_the_end_of_the_tour():
-    assert "startedWithRing" not in _func("func startWithRing()")
+    start = _func("func startWithRing()")
+    assert "startedWithRing" not in start
+    # A ring tapped on the Ring tab can still be connected to: Cancel here brings its list back.
+    assert "if connectingTo == nil { clearRingList() }" in start
     assert "startedWithRing = true" in _func("func finishSetup()")
     # Nothing but the tour's own buttons ends it; "Do this later" and the example go to the tour first, once.
     assert SETUP.count("ring.finishSetup()") == _view("SetupTour").count("ring.finishSetup()") == 3

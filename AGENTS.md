@@ -180,7 +180,8 @@ adds a Mac-only feature is sent back.
 - Never commit health data, databases, backups, exports or logs.
 - Never commit device identifiers (ring MAC address, Bluetooth UUIDs,
   ring names), personal names, email addresses, home-folder paths,
-  Apple team ids or API keys.
+  Apple team ids or API keys. The one exception is the company's public
+  address, `info@missiontheorylabs.com`, which the app shows.
 - Use only synthetic sample data in tests and screenshots.
 - Do not change the order or bytes of commands sent to the ring without
   saying so plainly at the top of the pull request.

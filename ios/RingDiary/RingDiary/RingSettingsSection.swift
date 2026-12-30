@@ -113,11 +113,12 @@ struct RingSettingsSection: View {
                 } label: {
                     Label(NearbyWording.entry, systemImage: "wave.3.right")
                 }
-                NavigationLink {
-                    WearingPage()
-                } label: {
-                    Label(FirstSetup.wearTitle, systemImage: "hand.point.up.left")
-                }
+            }
+            // Also before a ring is chosen: "What Raavu can do" sends everyone here for it.
+            NavigationLink {
+                WearingPage()
+            } label: {
+                Label(FirstSetup.wearTitle, systemImage: "hand.point.up.left")
             }
             if ring.isFinding {
                 HStack(spacing: Space.s) {

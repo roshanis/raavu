@@ -72,20 +72,19 @@ def test_whether_the_score_was_seen_first_goes_by_all_that_can_show_it():
             "            if !Task.isCancelled { widget = placed }\n") in card
     placed = _body(_code(APP / "WidgetPublisher.swift"), "func exists()")
     assert "getCurrentConfigurations" in placed and "(try? found.get())?.isEmpty != true" in placed
-    # Today's page with its numbers open, another day's page, Ask Raavu, and Settings with its report (`CheckInFirst.openDay`).
+    # Today's page with its numbers open, another day's page, and Ask Raavu (`CheckInFirst.openDay`).
     today = _body(TODAY, "struct TodayView")
     noted = "scoresOpenDay = CheckInFirst.noted(day, was: scoresOpenDay)"
     assert ".onChange(of: openDay, initial: true) { _, day in\n                if let day, !ring.isDemo { " + noted in today
     asked = _body(today, "private var openDay: String?")
-    for part in ["today: dash.index?.today, selected: dash.selected, asking: asking || showingSettings,",
-                 "summary: ring.phoneSummary != nil,",
+    for part in ["today: dash.index?.today, selected: dash.selected, asking: asking, summary: ring.phoneSummary != nil",
                  "waits: { checkInWaits(day: $0, isToday: true) }"]:
         assert part in asked, part
-    # Every other tab, also when it was open since the day before.
+    # Every other tab, and Settings with its file of all days, also when it was open since the day before.
     tabs = _body(TODAY, "struct MainTabs")
-    assert "if !model.isDemo, let day = DashboardDates.wallDay(Date()) { " + noted in _body(tabs, "func noteOtherTab()")
-    assert ".onChange(of: tab) { _, _ in noteOtherTab() }" in tabs
-    assert ".onChange(of: scenePhase) { _, _ in if tab != .today { noteOtherTab() } }" in tabs
+    assert "if !model.isDemo, let day = DashboardDates.wallDay(Date()) { " + noted in _body(tabs, "func noteOpenPage()")
+    assert ".onChange(of: tab) { _, _ in noteOpenPage() }" in tabs and ".onChange(of: settingsTab) { _, _ in noteOpenPage() }" in tabs
+    assert ".onChange(of: scenePhase) { _, _ in if tab != .today || settingsTab == .today { noteOpenPage() } }" in tabs
 
 
 def test_the_phone_summary_shown_before_the_dashboard_waits_too_and_honours_privacy_mode():

@@ -532,7 +532,7 @@ final class RingSyncModel: ObservableObject {
     /// asked for, so a phone set up for someone else never sees another's backups.
     func startWithRing() {
         if setupStep == .tour { noteFeaturesSeen() }   // its last page: not again after the ring
-        clearRingList()
+        if connectingTo == nil { clearRingList() }     // one tapped on the Ring tab: Cancel brings that list back
         setSetupStep(.ring)
     }
 

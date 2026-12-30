@@ -23,8 +23,9 @@ struct MainTabs: View {
     @AppStorage(CheckInFirst.openDayKey) private var scoresOpenDay = ""
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Trends and the Ring tab aren't covered for the check-in: a check-in after them is not before the score.
-    private func noteOtherTab() {
+    /// Trends, the Ring tab and Settings (its file with all your days holds the scores) aren't covered for the check-in: a
+    /// check-in after them is not before the score.
+    private func noteOpenPage() {
         if !model.isDemo, let day = DashboardDates.wallDay(Date()) { scoresOpenDay = CheckInFirst.noted(day, was: scoresOpenDay) }
     }
 
@@ -89,8 +90,9 @@ struct MainTabs: View {
             ring.requestedTab = nil
         }
         // Coming from another tab counts as well: it may have been open since the day before.
-        .onChange(of: tab) { _, _ in noteOtherTab() }
-        .onChange(of: scenePhase) { _, _ in if tab != .today { noteOtherTab() } }
+        .onChange(of: tab) { _, _ in noteOpenPage() }
+        .onChange(of: settingsTab) { _, _ in noteOpenPage() }
+        .onChange(of: scenePhase) { _, _ in if tab != .today || settingsTab == .today { noteOpenPage() } }
         // A tap on the home screen widget: Today, on the day the tile showed. Opening the app this way runs
         // exactly what opening it from its icon runs; no sync rule changes.
         .onOpenURL { url in
@@ -242,8 +244,7 @@ struct TodayView: View {
     /// For `CheckInFirst.order`.
     private var openDay: String? {
         CheckInFirst.openDay(source: TodaySource.shown(source, problem: ring.syncProblem), clockDay: DashboardDates.wallDay(Date()),
-                             today: dash.index?.today, selected: dash.selected, asking: asking || showingSettings,
-                             summary: ring.phoneSummary != nil,
+                             today: dash.index?.today, selected: dash.selected, asking: asking, summary: ring.phoneSummary != nil,
                              waits: { checkInWaits(day: $0, isToday: true) })
     }
 

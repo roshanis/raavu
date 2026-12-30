@@ -53,7 +53,9 @@ tests, screenshots, logs, issues or pull request text:
   `tests/vectors-private/`);
 - device identifiers: a ring's Bluetooth address, a CoreBluetooth UUID, a
   ring's advertised name (`R09_` followed by four characters);
-- home-folder paths, personal names, email addresses or phone numbers;
+- home-folder paths, personal names, email addresses or phone numbers (the one
+  exception is the company's public address, `info@missiontheorylabs.com`, which
+  the app shows);
 - Apple team ids, bundle ids, provisioning profiles, API keys or any other
   secret.
 

@@ -61,11 +61,10 @@ public enum CheckInFirst {
         return openDay.isEmpty || openDay >= day || widget ? nil : .before
     }
 
-    /// The day whose scores Today has open: nil while they are covered or nothing is read yet. Another day's page, Ask
-    /// Raavu and Settings (its report and its file of all days) count as today's, since they can show them.
+    /// The day whose scores Today has open: nil while they are covered or nothing is read yet. Another day's page and Ask
+    /// Raavu count as today's, since both can show them.
     /// - Parameters:
     ///   - today: the newest day of the day list, nil until it is read. `summary`: the short page is there before it.
-    ///   - asking: Ask Raavu or Settings is open over the page.
     ///   - waits: whether today's page is covered.
     public static func openDay(source: TodaySource, clockDay: String?, today: String?, selected: String?, asking: Bool,
                                summary: Bool, waits: (String) -> Bool) -> String? {
