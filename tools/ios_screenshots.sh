@@ -262,6 +262,16 @@ for look in light dark; do
   moment_shots "$look"
   DEMO_DB="$DATA/sample-ring.db"
   xcrun simctl status_bar "$UDID" override --time "8:15"
+  if [ "$look" = light ]; then
+    # The layout switches in Display set the other way (#305), each for this launch only. The same pages as a new install
+    # has them are 15-moment-morning, 11-folded-cards and 15-moment-evening.
+    shot 11l-compact moment-morning -display.compact-dashboard YES
+    shot 11l2-compact-cards folded -display.compact-dashboard YES
+    shot 11m-unfolded-cards folded -display.fold-cards NO
+    bar_clock 20:30
+    DEMO_DB="$DATA/sample-moment-evening.db" shot 11n-same-order-evening moment-evening -display.same-order-all-day YES
+    xcrun simctl status_bar "$UDID" override --time "8:15"
+  fi
   # Trends tab
   shot "08-trends-$look" trends             # the Last week card (closed) and the top of the 7-day scores
   shot "08a-trends-week-$look" trends-week  # the Last week card with "More about last week" open
