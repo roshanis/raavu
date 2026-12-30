@@ -670,6 +670,46 @@ object BackupAndRestoreHost {
         )
     }
 
+    internal const val BACKUP_FOLDER_PHONE_ONLY_MESSAGE =
+        "Choose a folder on this phone. Raavu can't save backups straight to an online drive yet."
+
+    private fun rejectNonLocalBackupFolder(): BackupRestoreUiState = updateState {
+        it.copy(
+            backupBusy = false,
+            backupSaving = false,
+            backupProblem = BACKUP_FOLDER_PHONE_ONLY_MESSAGE,
+            backupProblemCode = "not_local_folder",
+            backupProblemDayIso = null,
+            backupNote = null,
+            activePasswordPrompt = BackupPasswordPromptKind.NONE,
+            backupKeyFileCorrupt = false,
+            passwordDialogError = null
+        )
+    }
+
+    private fun rejectNonLocalIfIdle(): Boolean {
+        val next = synchronized(stateLock) {
+            if (isEraseBlocked() || state.backupBusy || state.restoreBusy) {
+                null
+            } else {
+                state = state.copy(
+                    backupBusy = false,
+                    backupSaving = false,
+                    backupProblem = BACKUP_FOLDER_PHONE_ONLY_MESSAGE,
+                    backupProblemCode = "not_local_folder",
+                    backupProblemDayIso = null,
+                    backupNote = null,
+                    activePasswordPrompt = BackupPasswordPromptKind.NONE,
+                    backupKeyFileCorrupt = false,
+                    passwordDialogError = null
+                )
+                state
+            }
+        } ?: return false
+        for (l in listeners) l(next)
+        return true
+    }
+
     internal fun handlePickedBackupFolderUri(
         appCtx: Context,
         storageDir: File,
@@ -684,6 +724,12 @@ object BackupAndRestoreHost {
         allowLocal: Boolean
     ) {
         if (isEraseBlocked()) return
+        // Part A1: Refuse any non-local provider BEFORE taking a persistable grant, querying its
+        // display name, creating a bridge, or reading/writing anything. Earlier chosen folder stays.
+        if (!RestoreFileStaging.isAllowedBackupFolderUri(uriString, allowLocal)) {
+            rejectNonLocalIfIdle()
+            return
+        }
         val started = synchronized(stateLock) {
             if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
@@ -799,6 +845,12 @@ object BackupAndRestoreHost {
         allowLocal: Boolean
     ) {
         if (isEraseBlocked()) return
+        // Part A1: Re-check that the chosen folder is on this phone BEFORE keystore/password or any
+        // folder read/write.
+        if (!RestoreFileStaging.isAllowedBackupFolderUri(folderUriString, allowLocal)) {
+            rejectNonLocalIfIdle()
+            return
+        }
         val started = synchronized(stateLock) {
             if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
@@ -937,6 +989,10 @@ object BackupAndRestoreHost {
         saltBytes: ByteArray,
         rounds: Int
     ) {
+        if (!RestoreFileStaging.isAllowedBackupFolderUri(folderUriString, allowLocal)) {
+            rejectNonLocalBackupFolder()
+            return
+        }
         updateState { it.copy(backupBusy = true, backupSaving = true) }
         val delayMs = TodayTestOverrides.backupDelayMs
         if (delayMs > 0L) {
@@ -1013,6 +1069,12 @@ object BackupAndRestoreHost {
         if (folderUri.isNullOrBlank()) {
             passwordChars.fill('\u0000')
             dismissBackupPasswordCreate()
+            return
+        }
+        if (!RestoreFileStaging.isAllowedBackupFolderUri(folderUri, allowLocal)) {
+            passwordChars.fill('\u0000')
+            synchronized(stateLock) { pendingBackupFolderUri = null }
+            rejectNonLocalBackupFolder()
             return
         }
         val started = synchronized(stateLock) {
@@ -1098,6 +1160,12 @@ object BackupAndRestoreHost {
         if (folderUri.isNullOrBlank()) {
             passwordChars.fill('\u0000')
             dismissBackupPasswordReenter()
+            return
+        }
+        if (!RestoreFileStaging.isAllowedBackupFolderUri(folderUri, allowLocal)) {
+            passwordChars.fill('\u0000')
+            synchronized(stateLock) { pendingBackupFolderUri = null }
+            rejectNonLocalBackupFolder()
             return
         }
         val started = synchronized(stateLock) {

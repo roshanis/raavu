@@ -151,6 +151,44 @@ internal interface SafDocumentOps {
     fun queryAssetLength(handle: Any): Long?
 }
 
+internal fun parseChildDocumentsCursor(
+    cursor: android.database.Cursor,
+    entryFactory: (docId: String, name: String, mime: String, size: Long?) -> SafChildEntry
+): List<SafChildEntry>? {
+    // Round 5 B1 (Codex 1): An incomplete/loading cursor, an error cursor, or a cursor missing
+    // required columns or any row's id/name counts as a failed listing (null).
+    val extras = cursor.extras
+    if (extras != null) {
+        if (extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)) {
+            return null
+        }
+        val err = extras.getCharSequence(DocumentsContract.EXTRA_ERROR)
+        if (!err.isNullOrEmpty()) {
+            return null
+        }
+    }
+    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+    if (idIdx < 0 || nameIdx < 0) return null
+    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+    val out = ArrayList<SafChildEntry>()
+    while (cursor.moveToNext()) {
+        val docId = cursor.getString(idIdx)
+        val name = cursor.getString(nameIdx)
+        if (docId.isNullOrEmpty() || name.isNullOrEmpty()) return null
+        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
+        val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+            val raw = cursor.getLong(sizeIdx)
+            if (raw >= 0L) raw else null
+        } else {
+            null
+        }
+        out.add(entryFactory(docId, name, mime, size))
+    }
+    return out
+}
+
 internal class ContentResolverSafDocumentOps(
     private val resolver: ContentResolver,
     private val treeUri: Uri
@@ -167,28 +205,12 @@ internal class ContentResolverSafDocumentOps(
             DocumentsContract.Document.COLUMN_SIZE
         )
         return try {
-            val out = ArrayList<SafChildEntry>()
             resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                while (cursor.moveToNext()) {
-                    val docId = if (idIdx >= 0) cursor.getString(idIdx) else null
-                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
-                    if (docId.isNullOrEmpty() || name.isNullOrEmpty()) continue
-                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
-                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        val raw = cursor.getLong(sizeIdx)
-                        if (raw >= 0L) raw else null
-                    } else {
-                        null
-                    }
+                parseChildDocumentsCursor(cursor) { docId, name, mime, size ->
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    out.add(SafChildEntry(docId, docUri, name, mime, size))
+                    SafChildEntry(docId, docUri, name, mime, size)
                 }
-            } ?: return null
-            out
+            }
         } catch (_: Throwable) {
             null
         }
@@ -287,13 +309,45 @@ class SafBackupFolderBridge internal constructor(
 
     private val opLock = Any()
     private val runHandles = HashMap<String, TrackedDoc>()
+    private val seenReservedNames = HashSet<String>()
+    private val observedExistingDocs = HashMap<String, Pair<Any, String?>>()
     private var lastRenamedTargetName: String? = null
     private var lastRenamedDoc: TrackedDoc? = null
 
-    private fun queryChildren(): List<SafChildEntry>? = try {
-        ops.queryChildren()
-    } catch (_: Throwable) {
-        null
+    private fun isReservedSlotName(name: String): Boolean =
+        name.contains(".set-aside-") ||
+            name.contains(".aborted-") ||
+            (name.startsWith(".") && name.endsWith(".tmp"))
+
+    private fun recordReservedIfSpecial(name: String) {
+        if (isReservedSlotName(name)) {
+            seenReservedNames.add(name)
+        }
+    }
+
+    private fun isTrackedAnywhereInRunHandles(entry: SafChildEntry): Boolean =
+        runHandles.values.any { doc ->
+            entry.handle == doc.handle || (doc.documentId != null && entry.documentId == doc.documentId)
+        }
+
+    private fun queryChildren(): List<SafChildEntry>? {
+        val raw = try {
+            ops.queryChildren()
+        } catch (_: Throwable) {
+            return null
+        } ?: return null
+        // Round 5 B1 (Codex 1): Reject any listing row missing an id or name, and remember every
+        // pre-existing/external set-aside, aborted, or temporary name seen in use for the rest of
+        // this run (our own currently-active handles are already tracked in `runHandles`).
+        for (entry in raw) {
+            if (entry.documentId.isEmpty() || entry.name.isEmpty()) {
+                return null
+            }
+            if (!isTrackedAnywhereInRunHandles(entry)) {
+                recordReservedIfSpecial(entry.name)
+            }
+        }
+        return raw
     }
 
     private fun queryDisplayName(handle: Any): String? = try {
@@ -383,6 +437,7 @@ class SafBackupFolderBridge internal constructor(
             it.name == name && !it.isDirectory && !isTrackedUnderAnotherName(it, name)
         }
         if (matches.size != 1) return null
+        observedExistingDocs.putIfAbsent(name, matches[0].handle to matches[0].documentId)
         return matches[0].handle
     }
 
@@ -418,11 +473,21 @@ class SafBackupFolderBridge internal constructor(
         for ((name, entries) in grouped) {
             val obj = JSONObject().put("name", name)
             if (entries.size == 1 && !entries[0].isDirectory && entries[0].size != null) {
+                if (!runHandles.containsKey(name)) {
+                    observedExistingDocs.putIfAbsent(name, entries[0].handle to entries[0].documentId)
+                }
                 obj.put("bytes", entries[0].size)
             } else {
                 obj.put("bytes", JSONObject.NULL)
             }
             arr.put(obj)
+        }
+        // Round 5 B1: Keep any set-aside, aborted, or temp name already seen in use during this
+        // run visible as occupied (bytes = null) even if a later listing omits it.
+        for (reserved in seenReservedNames) {
+            if (!grouped.containsKey(reserved)) {
+                arr.put(JSONObject().put("name", reserved).put("bytes", JSONObject.NULL))
+            }
         }
         arr.toString()
     }
@@ -478,14 +543,21 @@ class SafBackupFolderBridge internal constructor(
 
     override fun create(name: String, contents: ByteArray): String? = synchronized(opLock) {
         val children = queryChildren() ?: return "list_failed"
-        if (children.any { it.name == name && !isTrackedUnderAnotherName(it, name) } || runHandles.containsKey(name)) {
+        if (children.any { it.name == name && !isTrackedUnderAnotherName(it, name) } ||
+            runHandles.containsKey(name) ||
+            name in seenReservedNames
+        ) {
             return "already_exists"
         }
         val createdUri = try {
             ops.createDocument("application/octet-stream", name)
         } catch (_: Throwable) {
             null
-        } ?: return "create_failed"
+        } ?: run {
+            // A lost answer after createDocument may have left a ghost reserved file on the drive.
+            recordReservedIfSpecial(name)
+            return "create_failed"
+        }
 
         val (nameOk, createdDocId) = confirmNameMatch(createdUri, name)
         if (!nameOk) {
@@ -519,7 +591,10 @@ class SafBackupFolderBridge internal constructor(
         val sourceFile = File(localPath)
         if (!sourceFile.isFile) return "missing_local_source"
         val children = queryChildren() ?: return "list_failed"
-        if (children.any { it.name == destName && !isTrackedUnderAnotherName(it, destName) } || runHandles.containsKey(destName)) {
+        if (children.any { it.name == destName && !isTrackedUnderAnotherName(it, destName) } ||
+            runHandles.containsKey(destName) ||
+            destName in seenReservedNames
+        ) {
             return "already_exists"
         }
 
@@ -527,7 +602,10 @@ class SafBackupFolderBridge internal constructor(
             ops.createDocument("application/octet-stream", destName)
         } catch (_: Throwable) {
             null
-        } ?: return "create_failed"
+        } ?: run {
+            recordReservedIfSpecial(destName)
+            return "create_failed"
+        }
 
         val (nameOk, createdDocId) = confirmNameMatch(createdUri, destName)
         if (!nameOk) {
@@ -620,15 +698,35 @@ class SafBackupFolderBridge internal constructor(
             srcCreatedByRun = false
         }
 
-        // Round 4 A4: Ask the listing directly right before renaming whether another document
-        // already occupies the destination.
+        // Round 4 A4 + Round 5 B1 & B2: Ask the listing directly right before renaming whether
+        // another document (or a slot already seen in use this run) occupies the destination; when
+        // moving today's copy to a set-aside name, also require that the fresh listing still shows
+        // this exact same source document under `fromName` (and no other document there).
         val existingTrackedDest = runHandles[toName]
         if (existingTrackedDest != null && existingTrackedDest.handle != srcHandle) {
+            return "destination_exists"
+        }
+        if (toName in seenReservedNames && runHandles[toName]?.handle != srcHandle) {
             return "destination_exists"
         }
         val preChildren = queryChildren() ?: return "list_failed"
         val srcOwnHandles = setOf(srcHandle)
         val srcOwnDocIds = setOfNotNull(srcDocId)
+        if (toName.contains(".set-aside-")) {
+            val observed = observedExistingDocs[fromName]
+            if (trackedSrc == null && observed != null) {
+                val obsMatch = srcHandle == observed.first || (observed.second != null && srcDocId == observed.second)
+                if (!obsMatch) {
+                    return "source_changed"
+                }
+            }
+            val srcShownAtFrom = preChildren.any {
+                it.name == fromName && isKnownOwnEntry(it, srcOwnHandles, srcOwnDocIds)
+            }
+            if (!srcShownAtFrom || hasOtherDocumentNamed(preChildren, fromName, srcOwnHandles, srcOwnDocIds)) {
+                return "source_moved_or_missing"
+            }
+        }
         if (hasOtherDocumentNamed(preChildren, toName, ownHandles = srcOwnHandles, ownDocIds = srcOwnDocIds)) {
             return "destination_exists"
         }
@@ -662,6 +760,7 @@ class SafBackupFolderBridge internal constructor(
                 confirmedDocId = matched.documentId
             }
             runHandles.remove(fromName)
+            recordReservedIfSpecial(toName)
             val nextTracked = TrackedDoc(
                 handle = confirmedHandle,
                 documentId = confirmedDocId,
@@ -702,7 +801,7 @@ class SafBackupFolderBridge internal constructor(
         val curNames = cur.mapTo(HashSet()) { it.name }
         val abortedName = (1..99)
             .map { ".$name.aborted-$it.tmp" }
-            .firstOrNull { it !in curNames && !runHandles.containsKey(it) }
+            .firstOrNull { it !in curNames && !runHandles.containsKey(it) && it !in seenReservedNames }
             ?: return "no_aborted_name"
         return try {
             val moved = try {
@@ -717,6 +816,7 @@ class SafBackupFolderBridge internal constructor(
                 } == true
             if (movedOk) {
                 runHandles.remove(name)
+                recordReservedIfSpecial(abortedName)
                 runHandles[abortedName] = TrackedDoc(
                     handle = cand,
                     documentId = resolveDocId(cand, doc.documentId),
@@ -795,6 +895,12 @@ class SafBackupFolderBridge internal constructor(
                 val matches = list.filter { it.name == targetName && !isTrackedUnderAnotherName(it, targetName) }
                 if (matches.isEmpty()) return "target_missing"
                 if (matches.size > 1) return "target_ambiguous"
+                val observed = observedExistingDocs[targetName]
+                if (observed != null) {
+                    val obsMatch = matches[0].handle == observed.first ||
+                        (observed.second != null && matches[0].documentId == observed.second)
+                    if (!obsMatch) return "target_changed"
+                }
                 targetHandle = matches[0].handle
                 oldDocId = matches[0].documentId
             }
@@ -826,13 +932,25 @@ class SafBackupFolderBridge internal constructor(
                 return "new_file_mismatch"
             }
 
-            // R3 (A2 & A4): Fresh listing AFTER all reading of bytes is done, right before staging
-            // old copy to a free visible set-aside name.
+            // R3 (A2, A4 & Round 5 B1, B2): Fresh listing AFTER all reading of bytes is done, right
+            // before staging old copy to a free visible set-aside name:
+            // - Skip any slot already seen in use during this run (B1 / Codex 1).
+            // - Require that this SAME target document is still shown under `targetName` with no
+            //   other document there (B2 / Codex 2).
             val preStageChildren = queryChildren() ?: return "list_failed"
             val preStageNames = preStageChildren.mapTo(HashSet()) { it.name }
-            val setAsideName = setAsideCandidates.firstOrNull { it !in preStageNames && !runHandles.containsKey(it) }
-                ?: return "no_set_aside_name"
-            if (hasOtherDocumentNamed(preStageChildren, targetName, setOf(targetHandle), setOfNotNull(oldDocId))) {
+            val setAsideName = setAsideCandidates.firstOrNull {
+                it !in preStageNames && !runHandles.containsKey(it) && it !in seenReservedNames
+            } ?: return "no_set_aside_name"
+            val targetOwnHandles = setOf(targetHandle)
+            val targetOwnDocIds = setOfNotNull(oldDocId)
+            val targetShownAtName = preStageChildren.any {
+                it.name == targetName && isKnownOwnEntry(it, targetOwnHandles, targetOwnDocIds)
+            }
+            if (!targetShownAtName) {
+                return "target_moved_or_missing"
+            }
+            if (hasOtherDocumentNamed(preStageChildren, targetName, targetOwnHandles, targetOwnDocIds)) {
                 return "target_ambiguous"
             }
 
@@ -907,13 +1025,15 @@ class SafBackupFolderBridge internal constructor(
                         }
                     }
                     if (!movedBack) {
+                        recordReservedIfSpecial(setAsideName)
                         return "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
                     }
                 }
                 return "stage_rename_failed"
             }
 
-            // A1: Record our verified staged old copy in runHandles.
+            // A1: Record our verified staged old copy in runHandles (kept in runHandles while at
+            // setAsideName, and promoted to seenReservedNames if rollback fails).
             val stagedOldHandle = confirmedOldHandle
             val stagedOldDocId = confirmedOldDocId
             val ownOldHandles = setOf(stagedOldHandle)
@@ -956,7 +1076,7 @@ class SafBackupFolderBridge internal constructor(
                     for (ownH in handlesToMoveAside) {
                         val abortedName = (1..99)
                             .map { ".$targetName.aborted-$it.tmp" }
-                            .firstOrNull { it !in curNames && !runHandles.containsKey(it) }
+                            .firstOrNull { it !in curNames && !runHandles.containsKey(it) && it !in seenReservedNames }
                         var cleared = false
                         if (abortedName != null) {
                             curNames.add(abortedName)
@@ -974,6 +1094,7 @@ class SafBackupFolderBridge internal constructor(
                                 cleared = true
                                 runHandles.remove(fromName)
                                 runHandles.remove(targetName)
+                                recordReservedIfSpecial(abortedName)
                                 runHandles[abortedName] = TrackedDoc(
                                     handle = movedCand,
                                     documentId = resolveDocId(movedCand, newDocId),
@@ -1034,6 +1155,7 @@ class SafBackupFolderBridge internal constructor(
             if (preSwap == null || hasOtherDocumentNamed(preSwap, targetName, ownOldHandles, ownOldDocIds)) {
                 // Another document is at targetName (or listing failed -> A5). Do NOT rename source!
                 val rolledBack = if (preSwap == null) rollbackOldFromSetAside(swappedNewHandle = null) else false
+                if (!rolledBack) recordReservedIfSpecial(setAsideName)
                 return if (rolledBack) "swap_rename_failed" else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
             }
 
@@ -1076,18 +1198,26 @@ class SafBackupFolderBridge internal constructor(
 
             if (finalHandle == null) {
                 val rolledBack = rollbackOldFromSetAside(swappedNewHandle = swappedUri)
+                if (!rolledBack) recordReservedIfSpecial(setAsideName)
                 val code = if (swappedUri == null || !swapPlacedAtTarget) "swap_rename_failed" else "final_verify_failed"
                 return if (rolledBack) code else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
             }
 
-            // A4: Check fresh listing AGAIN after swap, BEFORE deleting the old copy:
-            // if ANOTHER document also has today's name (or listing fails -> A5), don't delete
-            // the old copy and don't report saved!
+            // A4 & Round 5 B3 (Codex 3): Check fresh listing AGAIN after swap, right BEFORE
+            // deleting the old copy:
+            // - If listing fails -> roll back or keep old copy (never delete).
+            // - If another document also has `targetName` -> keep old copy and don't report saved.
+            // - If the new document (by its own handle/id) is NOT shown under `targetName` (for
+            //   example the provider resolved it to a conflict name) -> keep old copy and don't
+            //   report saved!
             val postSwapChildren = queryChildren()
-            val allOwnHandles = setOfNotNull(finalHandle, swappedUri, sourceHandle, stagedOldHandle)
-            val allOwnDocIds = setOfNotNull(finalDocId, newDocId, stagedOldDocId)
+            val ownNewHandles = setOfNotNull(finalHandle, swappedUri, sourceHandle)
+            val ownNewDocIds = setOfNotNull(finalDocId, newDocId)
+            val allOwnHandles = ownNewHandles + stagedOldHandle
+            val allOwnDocIds = ownNewDocIds + setOfNotNull(stagedOldDocId)
             if (postSwapChildren == null) {
                 val rolledBack = rollbackOldFromSetAside(swappedNewHandle = finalHandle)
+                if (!rolledBack) recordReservedIfSpecial(setAsideName)
                 return if (rolledBack) "final_verify_failed" else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
             }
             if (hasOtherDocumentNamed(postSwapChildren, targetName, allOwnHandles, allOwnDocIds)) {
@@ -1097,12 +1227,13 @@ class SafBackupFolderBridge internal constructor(
                 val curNames = postSwapChildren.mapTo(HashSet()) { it.name }
                 val abortedName = (1..99)
                     .map { ".$targetName.aborted-$it.tmp" }
-                    .firstOrNull { it !in curNames && !runHandles.containsKey(it) }
+                    .firstOrNull { it !in curNames && !runHandles.containsKey(it) && it !in seenReservedNames }
                 if (abortedName != null) {
                     try {
                         val moved = ops.renameDocument(finalHandle, abortedName)
                         if (moved != null && queryDisplayName(moved) == abortedName) {
                             runHandles.remove(fromName)
+                            recordReservedIfSpecial(abortedName)
                             runHandles[abortedName] = TrackedDoc(
                                 handle = moved,
                                 documentId = resolveDocId(moved, finalDocId),
@@ -1113,7 +1244,16 @@ class SafBackupFolderBridge internal constructor(
                     } catch (_: Throwable) {
                     }
                 }
+                recordReservedIfSpecial(setAsideName)
                 return "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
+            }
+            val newShownAtTarget = postSwapChildren.any {
+                it.name == targetName && isKnownOwnEntry(it, ownNewHandles, ownNewDocIds)
+            }
+            if (!newShownAtTarget) {
+                val rolledBack = rollbackOldFromSetAside(swappedNewHandle = finalHandle)
+                if (!rolledBack) recordReservedIfSpecial(setAsideName)
+                return if (rolledBack) "final_verify_failed" else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
             }
 
             // R7 (A1 + A2 + B + Round 3 Point 2): Re-verify our staged old copy handle's bytes
@@ -1181,8 +1321,18 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
 
     private val opLock = Any()
     private val runFileKeys = HashMap<String, TrackedLocalFile>()
+    private val seenReservedNames = HashSet<String>()
+    private val observedExistingFileKeys = HashMap<String, Any>()
     private var lastRenamedTargetName: String? = null
     private var lastRenamedFileKey: Any? = null
+
+    private fun isReservedSlotName(name: String): Boolean =
+        name.contains(".set-aside-") ||
+            name.contains(".aborted-") ||
+            (name.startsWith(".") && name.endsWith(".tmp"))
+
+    private fun isTrackedLocalKey(key: Any?): Boolean =
+        key != null && runFileKeys.values.any { it.fileKey == key }
 
     private fun child(name: String): File {
         require(!name.contains('/') && !name.contains('\\') && name != "." && name != "..") {
@@ -1194,15 +1344,29 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
     override fun listJson(): String? = synchronized(opLock) {
         if (!directory.isDirectory) return null
         val files = directory.listFiles() ?: return null
+        val listedNames = HashSet<String>(files.size)
         val arr = JSONArray()
         for (f in files) {
+            listedNames.add(f.name)
+            val fk = fileKeyOf(f)
+            if (isReservedSlotName(f.name) && !isTrackedLocalKey(fk)) {
+                seenReservedNames.add(f.name)
+            }
             val obj = JSONObject().put("name", f.name)
             if (f.isFile) {
+                if (fk != null && !runFileKeys.containsKey(f.name)) {
+                    observedExistingFileKeys.putIfAbsent(f.name, fk)
+                }
                 obj.put("bytes", f.length())
             } else {
                 obj.put("bytes", JSONObject.NULL)
             }
             arr.put(obj)
+        }
+        for (reserved in seenReservedNames) {
+            if (reserved !in listedNames) {
+                arr.put(JSONObject().put("name", reserved).put("bytes", JSONObject.NULL))
+            }
         }
         arr.toString()
     }
@@ -1233,7 +1397,7 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
 
     override fun create(name: String, contents: ByteArray): String? = synchronized(opLock) {
         val f = child(name)
-        if (f.exists()) return "already_exists"
+        if (f.exists() || name in seenReservedNames) return "already_exists"
         return try {
             if (!f.createNewFile()) return "already_exists"
             FileOutputStream(f).use {
@@ -1252,7 +1416,7 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
         val src = File(localPath)
         if (!src.isFile) return "missing_local_source"
         val dst = child(destName)
-        if (dst.exists()) return "already_exists"
+        if (dst.exists() || destName in seenReservedNames) return "already_exists"
         return try {
             if (!dst.createNewFile()) return "already_exists"
             FileInputStream(src).use { input ->
@@ -1314,13 +1478,21 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
         val src = child(fromName)
         val dst = child(toName)
         if (!src.exists()) return "source_missing"
-        if (dst.exists()) return "destination_exists"
+        if (dst.exists() || toName in seenReservedNames) return "destination_exists"
         val tracked = runFileKeys[fromName]
-        if (tracked != null && fileKeyOf(src) != tracked.fileKey) {
+        val srcKey = fileKeyOf(src)
+        if (tracked != null && srcKey != tracked.fileKey) {
             return "source_handle_mismatch"
+        }
+        if (toName.contains(".set-aside-")) {
+            val observed = observedExistingFileKeys[fromName]
+            if (tracked == null && observed != null && srcKey != observed) {
+                return "source_changed"
+            }
         }
         return if (src.renameTo(dst)) {
             runFileKeys.remove(fromName)
+            if (isReservedSlotName(toName)) seenReservedNames.add(toName)
             val newKey = fileKeyOf(dst) ?: tracked?.fileKey
             val createdByRun = tracked?.createdByThisRun == true
             if (newKey != null) {
@@ -1350,10 +1522,11 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
         }
         val aborted = (1..99)
             .map { child(".$name.aborted-$it.tmp") }
-            .firstOrNull { !it.exists() }
+            .firstOrNull { !it.exists() && it.name !in seenReservedNames }
             ?: return "no_aborted_name"
         return if (target.renameTo(aborted) && aborted.isFile && !target.exists()) {
             runFileKeys.remove(name)
+            seenReservedNames.add(aborted.name)
             fileKeyOf(aborted)?.let { runFileKeys[aborted.name] = TrackedLocalFile(it, createdByThisRun = true) }
             null
         } else {
@@ -1423,16 +1596,24 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
             }
             val expectedOldBytes = oldCheck.first
             val oldFileKey = fileKeyOf(target)
+            val observedOldKey = observedExistingFileKeys[targetName]
+            if (!runFileKeys.containsKey(targetName) && observedOldKey != null && oldFileKey != observedOldKey) {
+                return "target_changed"
+            }
             val srcCheck = streamSizeAndDigest(src) ?: return "source_verify_failed"
             if (srcCheck.first != expectedNewBytes || srcCheck.second != expectedNewDigest) {
                 return "new_file_mismatch"
             }
             val newFileKey = fileKeyOf(src)
 
-            // A2: Stage old copy under a free visible name from shared PhoneBackupName.setAsideNames.
+            // A2 & Round 5 B1/B2: Stage old copy under a free visible name from shared
+            // PhoneBackupName.setAsideNames, verifying target is still this same file right before staging.
             val setAsideName = setAsideCandidates.firstOrNull { cand ->
-                !child(cand).exists()
+                !child(cand).exists() && !runFileKeys.containsKey(cand) && cand !in seenReservedNames
             } ?: return "no_set_aside_name"
+            if (!target.isFile || (oldFileKey != null && fileKeyOf(target) != oldFileKey)) {
+                return "target_moved_or_missing"
+            }
             val staging = child(setAsideName)
             if (!target.renameTo(staging) || !staging.isFile || target.exists()) {
                 if (staging.isFile && !target.exists()) {
@@ -1510,12 +1691,17 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
                 return if (rolledBack) "swap_rename_failed" else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
             }
             onAfterSwapForTest?.invoke()
+            // Round 5 B3: Verify our new file (by its fileKey/inode and bytes) is shown under targetName
+            // right before deleting the old copy.
             val finalCheck = streamSizeAndDigest(target)
-            if (finalCheck == null ||
+            if (!target.isFile ||
+                (newFileKey != null && fileKeyOf(target) != newFileKey) ||
+                finalCheck == null ||
                 finalCheck.first != expectedNewBytes ||
                 finalCheck.second != expectedNewDigest
             ) {
                 val rolledBack = rollback()
+                if (!rolledBack) seenReservedNames.add(setAsideName)
                 return if (rolledBack) "final_verify_failed" else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
             }
 
@@ -1579,6 +1765,28 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
  */
 object RestoreFileStaging {
     const val MAX_STAGED_RESTORE_BYTES: Long = 4L * 1024L * 1024L * 1024L + 64L * 1024L * 1024L
+    const val LOCAL_STORAGE_AUTHORITY: String = "com.android.externalstorage.documents"
+
+    /**
+     * Part A1 / A4: Accepts backup folders ONLY on this phone (`com.android.externalstorage.documents`:
+     * internal storage, SD card, USB), plus debug-only `file://` test folders when [allowLocalFileUri]
+     * is explicitly enabled. Uses pure JDK URI parsing so both Android runtime and JVM unit tests
+     * execute the exact same rule.
+     */
+    fun isAllowedBackupFolderUri(uriString: String, allowLocalFileUri: Boolean): Boolean {
+        val trimmed = uriString.trim()
+        if (trimmed.isEmpty()) return false
+        val parsed = try {
+            java.net.URI(trimmed)
+        } catch (_: Throwable) {
+            return false
+        }
+        return when (parsed.scheme) {
+            "content" -> parsed.rawAuthority == LOCAL_STORAGE_AUTHORITY
+            "file" -> allowLocalFileUri && !parsed.path.isNullOrBlank()
+            else -> false
+        }
+    }
 
     data class StagedFile(
         val workDir: File,
@@ -1596,6 +1804,7 @@ object RestoreFileStaging {
     }
 
     fun folderBridgeForUri(context: Context, uriString: String, allowLocalFileUri: Boolean): BackupFolderCallbacks? {
+        if (!isAllowedBackupFolderUri(uriString, allowLocalFileUri)) return null
         val uri = Uri.parse(uriString)
         return when (uri.scheme) {
             "content" -> SafBackupFolderBridge(context, uri)

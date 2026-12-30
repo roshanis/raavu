@@ -2008,4 +2008,391 @@ class BackupFolderAndParserUnitTest {
             BackupAndRestoreHost.resetForTest()
         }
     }
+
+    @Test
+    fun round5PointA1NonLocalFolderRefusedAtChooseAndBeforeBackupWithoutReadingOrWriting() {
+        val storage = tempFolder.newFolder("r5-a1-storage")
+        val dbPath = File(storage, "ring.db").absolutePath
+        val ctx = selfAppContext()
+        val prevCheck = BackupAndRestoreHost.checkBackupFolderCall
+        val prevRun = BackupAndRestoreHost.runBackupCall
+        val prevBridge = BackupAndRestoreHost.folderBridgeFactory
+        val prevKeys = BackupAndRestoreHost.keyStoreFactory
+        val prevRelease = BackupAndRestoreHost.releaseUnusedTreePermissions
+
+        val expectedMsg =
+            "Choose a folder on this phone. Raavu can't save backups straight to an online drive yet."
+        val disallowedUris = listOf(
+            "content://com.google.android.apps.docs.storage/tree/acc%3Afolder",
+            "content://org.nextcloud.documents/tree/user%40host%2FBackups",
+            "content://com.android.providers.downloads.documents/tree/raw%3A%2Fstorage%2Femulated%2F0%2FDownload",
+            "content://evil" + "@" + "com.android.externalstorage.documents/tree/primary%3ABackups",
+            "file:///tmp/backups-when-disallowed"
+        )
+        try {
+            var startedCalls = 0
+            var nameQueries = 0
+            var bridgeCalls = 0
+            var checkCalls = 0
+            var runCalls = 0
+            var keystoreCalls = 0
+            BackupAndRestoreHost.folderBridgeFactory = { _, _, _ ->
+                bridgeCalls += 1
+                error("folderBridgeFactory must never be called for non-local folder")
+            }
+            BackupAndRestoreHost.checkBackupFolderCall = { _, _, _, _, _, _ ->
+                checkCalls += 1
+                error("checkBackupFolderCall must never be called for non-local folder")
+            }
+            BackupAndRestoreHost.runBackupCall = { _, _, _, _, _, _, _, _, _, _, _ ->
+                runCalls += 1
+                error("runBackupCall must never be called for non-local folder")
+            }
+            BackupAndRestoreHost.keyStoreFactory = {
+                keystoreCalls += 1
+                error("keyStoreFactory must never be called for non-local folder")
+            }
+            BackupAndRestoreHost.releaseUnusedTreePermissions = { _, _ -> true }
+
+            // 1. Choose-folder check refuses every non-local URI without reading, writing, or taking grants.
+            for (badUri in disallowedUris) {
+                BackupAndRestoreHost.resetForTest()
+                val done = CountDownLatch(1)
+                val listener: (BackupRestoreUiState) -> Unit = { s ->
+                    if (!s.backupBusy && s.backupProblem != null) done.countDown()
+                }
+                BackupAndRestoreHost.addListener(listener)
+                try {
+                    BackupAndRestoreHost.handlePickedBackupFolderUri(
+                        appCtx = ctx,
+                        storageDir = storage,
+                        dbPath = dbPath,
+                        uriString = badUri,
+                        onStarted = { startedCalls += 1 },
+                        folderNameProvider = {
+                            nameQueries += 1
+                            "Cloud"
+                        },
+                        releaseIfRejected = {},
+                        tzId = "America/Chicago",
+                        use24h = true,
+                        localeId = "en-US",
+                        allowLocal = false
+                    )
+                    assertTrue("Expected non-local choose check to finish for $badUri", done.await(5, TimeUnit.SECONDS))
+                } finally {
+                    BackupAndRestoreHost.removeListener(listener)
+                }
+                val st = BackupAndRestoreHost.currentState()
+                assertEquals("Wrong message on choose for $badUri", expectedMsg, st.backupProblem)
+                assertFalse(st.backupBusy)
+                assertFalse(st.backupSaving)
+            }
+            assertEquals("Must not take persistable grant on rejected non-local folder", 0, startedCalls)
+            assertEquals("Must not query display name on rejected non-local folder", 0, nameQueries)
+            assertEquals("Must not create bridge on rejected non-local folder", 0, bridgeCalls)
+            assertEquals("Must not check folder on rejected non-local folder", 0, checkCalls)
+
+            // 2. Pre-backup check ALSO refuses every non-local URI before keystore or folder access.
+            for (badUri in disallowedUris) {
+                BackupAndRestoreHost.resetForTest()
+                val done = CountDownLatch(1)
+                val listener: (BackupRestoreUiState) -> Unit = { s ->
+                    if (!s.backupBusy && s.backupProblem != null) done.countDown()
+                }
+                BackupAndRestoreHost.addListener(listener)
+                try {
+                    BackupAndRestoreHost.startBackupFlow(
+                        context = ctx,
+                        storageDir = storage,
+                        dbPath = dbPath,
+                        folderUriString = badUri,
+                        tzId = "America/Chicago",
+                        use24h = true,
+                        localeId = "en-US",
+                        allowLocal = false
+                    )
+                    assertTrue("Expected non-local pre-backup check to finish for $badUri", done.await(5, TimeUnit.SECONDS))
+                } finally {
+                    BackupAndRestoreHost.removeListener(listener)
+                }
+                val st = BackupAndRestoreHost.currentState()
+                assertEquals("Wrong message before backup for $badUri", expectedMsg, st.backupProblem)
+                assertEquals(BackupPasswordPromptKind.NONE, st.activePasswordPrompt)
+                assertFalse(st.backupBusy)
+                assertFalse(st.backupSaving)
+            }
+            assertEquals("Must not touch keystore for rejected non-local folder", 0, keystoreCalls)
+            assertEquals("Must not create bridge before backup for non-local folder", 0, bridgeCalls)
+            assertEquals("Must not call runBackup for rejected non-local folder", 0, runCalls)
+
+            // 3. Phone storage authority (com.android.externalstorage.documents) IS accepted into checkBackupFolderCall.
+            BackupAndRestoreHost.resetForTest()
+            val acceptedCalled = CountDownLatch(1)
+            val localDir = tempFolder.newFolder("r5-a1-extstorage-mock")
+            BackupAndRestoreHost.folderBridgeFactory = { _, _, _ -> LocalDirBackupFolderBridge(localDir) }
+            BackupAndRestoreHost.checkBackupFolderCall = { _, _, uri, _, _, _ ->
+                assertEquals("content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu", uri)
+                acceptedCalled.countDown()
+                EngineResult.Success(
+                    local.example.raavu.engine.BackupFolderCheckResult(
+                        accepted = true,
+                        folderName = "Raavu",
+                        problemCode = null,
+                        problemMessage = null,
+                        readyForBackup = false,
+                        hasRingData = true
+                    )
+                )
+            }
+            BackupAndRestoreHost.handlePickedBackupFolderUri(
+                appCtx = ctx,
+                storageDir = storage,
+                dbPath = dbPath,
+                uriString = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu",
+                onStarted = {},
+                folderNameProvider = { "Raavu" },
+                releaseIfRejected = {},
+                tzId = "America/Chicago",
+                use24h = true,
+                localeId = "en-US",
+                allowLocal = false
+            )
+            assertTrue("Phone storage authority must be accepted", acceptedCalled.await(5, TimeUnit.SECONDS))
+        } finally {
+            BackupAndRestoreHost.checkBackupFolderCall = prevCheck
+            BackupAndRestoreHost.runBackupCall = prevRun
+            BackupAndRestoreHost.folderBridgeFactory = prevBridge
+            BackupAndRestoreHost.keyStoreFactory = prevKeys
+            BackupAndRestoreHost.releaseUnusedTreePermissions = prevRelease
+            BackupAndRestoreHost.resetForTest()
+        }
+    }
+
+    @Test
+    fun round5PointB1Codex1IncompleteListingOmittedSlotNeverOverwritesExistingSetAsideAndMissingRowFails() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val setAside2 = "ring-phone-2026-11-16.set-aside-2.db.gz"
+        val keptOldBytes = "earlier-set-aside-1-must-stay-intact".toByteArray(StandardCharsets.UTF_8)
+        val todayBytes = "today-old-copy".toByteArray(StandardCharsets.UTF_8)
+        val newBytes = "today-new-copy-bytes".toByteArray(StandardCharsets.UTF_8)
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        val docs = LinkedHashMap<String, Pair<String, ByteArray>>()
+        docs["doc-sa1"] = setAside1 to keptOldBytes.copyOf()
+        docs["doc-old"] = todayName to todayBytes.copyOf()
+        docs["doc-new"] = tmpName to newBytes.copyOf()
+
+        var listCount = 0
+        var injectBlankRow = false
+        val ops = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> {
+                listCount += 1
+                if (injectBlankRow) {
+                    return listOf(
+                        SafChildEntry("", "bad", todayName, "application/octet-stream", todayBytes.size.toLong())
+                    )
+                }
+                // On the 2nd listing inside replace (preStageChildren), omit doc-sa1 (Codex 1!).
+                return docs.entries
+                    .filter { (id, _) -> !(listCount == 2 && id == "doc-sa1") }
+                    .map { (id, p) -> SafChildEntry(id, id, p.first, "application/octet-stream", p.second.size.toLong()) }
+            }
+            override fun queryDisplayName(handle: Any): String? = docs[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val cur = docs[id] ?: return null
+                // Provider overwrites an occupied destination on rename!
+                val collided = docs.entries.filter { it.key != id && it.value.first == displayName }.map { it.key }
+                for (cid in collided) docs.remove(cid)
+                docs[id] = displayName to cur.second
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = docs[handle as String]?.second?.size?.toLong()
+        }
+
+        val bridge = SafBackupFolderBridge(ops)
+        val err = bridge.replace(
+            targetName = todayName,
+            fromName = tmpName,
+            expectedOldDigest = sha256(todayBytes),
+            expectedNewDigest = sha256(newBytes),
+            expectedNewBytes = newBytes.size.toLong(),
+            setAsideCandidates = arrayOf(setAside1, setAside2)
+        )
+        assertNull("Replace must succeed using free slot 2 when slot 1 was already seen in use: err=$err", err)
+        assertTrue("Existing set-aside-1 MUST NOT be overwritten or deleted!", docs.containsKey("doc-sa1"))
+        assertEquals(setAside1, docs["doc-sa1"]?.first)
+        assertEquals(keptOldBytes.toList(), docs["doc-sa1"]?.second?.toList())
+        assertEquals(newBytes.toList(), docs["doc-new"]?.second?.toList())
+        assertEquals(todayName, docs["doc-new"]?.first)
+
+        // Part 2: A row missing documentId or displayName must fail the listing (return null).
+        injectBlankRow = true
+        assertNull("Listing with empty documentId must fail cleanly (null)", bridge.listJson())
+    }
+
+    @Test
+    fun round5PointB2Codex2ReplaceAndSetAsideRenameRefuseWhenSourceMovedAwayFromTodayName() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val archiveName = "MyArchive.db.gz"
+        val oldBytes = "user-renamed-archive-bytes".toByteArray(StandardCharsets.UTF_8)
+        val newBytes = "new-copy-bytes-today".toByteArray(StandardCharsets.UTF_8)
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        // 1. Codex 2 first case: replace() first listing shows doc-old at todayName; right before staging
+        //    preStageChildren shows doc-old was renamed to MyArchive.db.gz and nothing is at todayName!
+        val docs1 = LinkedHashMap<String, Pair<String, ByteArray>>()
+        docs1["doc-old"] = todayName to oldBytes.copyOf()
+        docs1["doc-new"] = tmpName to newBytes.copyOf()
+        var listCalls1 = 0
+        val ops1 = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> {
+                listCalls1 += 1
+                if (listCalls1 == 2) {
+                    // User renamed today's copy to MyArchive.db.gz before staging!
+                    docs1["doc-old"] = archiveName to docs1["doc-old"]!!.second
+                }
+                return docs1.entries.map { (id, p) ->
+                    SafChildEntry(id, id, p.first, "application/octet-stream", p.second.size.toLong())
+                }
+            }
+            override fun queryDisplayName(handle: Any): String? = docs1[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val cur = docs1[id] ?: return null
+                docs1[id] = displayName to cur.second
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs1.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs1[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = docs1[handle as String]?.second?.size?.toLong()
+        }
+        val bridge1 = SafBackupFolderBridge(ops1)
+        val err1 = bridge1.replace(
+            targetName = todayName,
+            fromName = tmpName,
+            expectedOldDigest = sha256(oldBytes),
+            expectedNewDigest = sha256(newBytes),
+            expectedNewBytes = newBytes.size.toLong(),
+            setAsideCandidates = arrayOf(setAside1)
+        )
+        assertNotNull("replace() MUST refuse when source moved to MyArchive.db.gz before staging", err1)
+        assertTrue("MyArchive.db.gz must NOT be deleted!", docs1.containsKey("doc-old"))
+        assertEquals("MyArchive.db.gz must keep its name!", archiveName, docs1["doc-old"]?.first)
+        assertEquals(oldBytes.toList(), docs1["doc-old"]?.second?.toList())
+
+        // 2. B2 on set-aside rename(): source doc-old was read at todayName, then moved to MyArchive.db.gz
+        //    and replaced at todayName by an unrelated doc-foreign before rename(todayName -> setAside1)!
+        val foreignBytes = "small-unrelated-file".toByteArray(StandardCharsets.UTF_8)
+        val docs2 = LinkedHashMap<String, Pair<String, ByteArray>>()
+        docs2["doc-old"] = todayName to oldBytes.copyOf()
+        val ops2 = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> =
+                docs2.entries.map { (id, p) ->
+                    SafChildEntry(id, id, p.first, "application/octet-stream", p.second.size.toLong())
+                }
+            override fun queryDisplayName(handle: Any): String? = docs2[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val cur = docs2[id] ?: return null
+                docs2[id] = displayName to cur.second
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs2.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs2[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = docs2[handle as String]?.second?.size?.toLong()
+        }
+        val bridge2 = SafBackupFolderBridge(ops2)
+        // Initial read observes doc-old under todayName.
+        assertEquals(sha256(oldBytes), bridge2.digestOf(todayName))
+        // During temp upload, drive moves doc-old to MyArchive.db.gz and places unrelated doc-foreign at todayName!
+        docs2["doc-old"] = archiveName to oldBytes.copyOf()
+        docs2["doc-foreign"] = todayName to foreignBytes.copyOf()
+        val err2 = bridge2.rename(todayName, setAside1)
+        assertNotNull("rename(today -> set-aside) MUST refuse when todayName is no longer the same document", err2)
+        assertEquals(archiveName, docs2["doc-old"]?.first)
+        assertEquals(todayName, docs2["doc-foreign"]?.first)
+        assertEquals(foreignBytes.toList(), docs2["doc-foreign"]?.second?.toList())
+    }
+
+    @Test
+    fun round5PointB3Codex3ReplaceKeepsOldCopyAndDoesNotReportSavedWhenPostSwapListingShowsNewDocRenamed() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val conflictName = "conflict.db.gz"
+        val oldBytes = "old-copy-must-never-be-deleted".toByteArray(StandardCharsets.UTF_8)
+        val newBytes = "new-copy-renamed-to-conflict".toByteArray(StandardCharsets.UTF_8)
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        val docs = LinkedHashMap<String, Pair<String, ByteArray>>()
+        docs["doc-old"] = todayName to oldBytes.copyOf()
+        docs["doc-new"] = tmpName to newBytes.copyOf()
+
+        var swapped = false
+        var renamedToConflict = false
+        val ops = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> {
+                if (swapped && !renamedToConflict) {
+                    // Right at postSwapChildren, drive resolves doc-new to conflict.db.gz with nothing at todayName!
+                    renamedToConflict = true
+                    docs["doc-new"] = conflictName to docs["doc-new"]!!.second
+                }
+                return docs.entries.map { (id, p) ->
+                    SafChildEntry(id, id, p.first, "application/octet-stream", p.second.size.toLong())
+                }
+            }
+            override fun queryDisplayName(handle: Any): String? = docs[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val cur = docs[id] ?: return null
+                docs[id] = displayName to cur.second
+                if (id == "doc-new" && displayName == todayName) {
+                    swapped = true
+                }
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = docs[handle as String]?.second?.size?.toLong()
+        }
+
+        val bridge = SafBackupFolderBridge(ops)
+        val err = bridge.replace(
+            targetName = todayName,
+            fromName = tmpName,
+            expectedOldDigest = sha256(oldBytes),
+            expectedNewDigest = sha256(newBytes),
+            expectedNewBytes = newBytes.size.toLong(),
+            setAsideCandidates = arrayOf(setAside1)
+        )
+        assertNotNull("replace() MUST NOT report saved when postSwapChildren shows new doc under conflict.db.gz", err)
+        assertTrue("Old copy MUST NOT be deleted!", docs.containsKey("doc-old"))
+        assertEquals(oldBytes.toList(), docs["doc-old"]?.second?.toList())
+        assertTrue("Old copy must stay at todayName or setAside1", docs["doc-old"]?.first in setOf(todayName, setAside1))
+        assertEquals(conflictName, docs["doc-new"]?.first)
+        assertEquals(newBytes.toList(), docs["doc-new"]?.second?.toList())
+    }
 }

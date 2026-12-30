@@ -220,8 +220,16 @@ class MainActivity : ComponentActivity() {
     private val anyPasswordDialogOpen: Boolean
         get() = backupRestoreState.hasSensitivePasswordDialogOpen
 
+    internal class LocalOnlyOpenDocumentTreeContract : ActivityResultContracts.OpenDocumentTree() {
+        override fun createIntent(context: Context, input: Uri?): Intent =
+            super.createIntent(context, input).apply {
+                // Part A1: Ask the folder picker for folders on this phone only.
+                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            }
+    }
+
     private val backupFolderPicker = registerForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
+        LocalOnlyOpenDocumentTreeContract()
     ) { uri ->
         if (uri != null) {
             handlePickedBackupFolder(uri)

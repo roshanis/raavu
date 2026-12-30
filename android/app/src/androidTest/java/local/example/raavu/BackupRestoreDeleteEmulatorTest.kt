@@ -324,7 +324,7 @@ class BackupRestoreDeleteEmulatorTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             openSettingsFromMainTabs()
 
-            // Tap Choose a folder -> info alert mentions MB size, no password recovery, online drive.
+            // Tap Choose a folder -> info alert mentions MB size, no password recovery, copies stay on phone.
             composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo().performClick()
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
@@ -332,7 +332,16 @@ class BackupRestoreDeleteEmulatorTest {
             val inAlert = hasAnyAncestor(hasTestTag("backup_folder_alert_dialog"))
             composeRule.onNode(hasText("MB", substring = true) and inAlert).assertExists()
             composeRule.onNode(hasText("Nobody can recover that password", substring = true) and inAlert).assertExists()
-            composeRule.onNode(hasText("online drive", substring = true) and inAlert).assertExists()
+            composeRule.onNode(
+                hasText(
+                    "The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself.",
+                    substring = true
+                ) and inAlert
+            ).assertExists()
+            assertTrue(
+                "backupAlertMessage must not mention online drives",
+                composeRule.onAllNodes(hasText("online drive", substring = true) and inAlert).fetchSemanticsNodes().isEmpty()
+            )
 
             // Confirm alert -> folder picker override returns backupDir -> password creation opens.
             composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
@@ -2363,6 +2372,193 @@ class BackupRestoreDeleteEmulatorTest {
                     BackupAndRestoreHost.currentState().backupProblem == null &&
                         composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty()
                 }
+            }
+        } finally {
+            BackupAndRestoreHost.folderBridgeFactory = prevFactory
+        }
+    }
+
+    @Test
+    fun round5PhoneOnlyFolderWordingAndCursorGuardsOnAndroid() {
+        // 1. Round 5 B1 (Codex 1): Real Android MatrixCursor + Bundle checks in parseChildDocumentsCursor!
+        val cols = arrayOf(
+            android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+            android.provider.DocumentsContract.Document.COLUMN_SIZE
+        )
+        val mkEntry = { id: String, name: String, mime: String, size: Long? ->
+            local.example.raavu.backup.SafChildEntry(id, id, name, mime, size)
+        }
+        android.database.MatrixCursor(cols).apply {
+            addRow(arrayOf<Any?>("doc-1", "ring-phone-2026-11-16.db.gz", "application/octet-stream", 123L))
+            extras = android.os.Bundle().apply {
+                putBoolean(android.provider.DocumentsContract.EXTRA_LOADING, true)
+            }
+        }.use { loadingCursor ->
+            assertNull(
+                "Cursor with EXTRA_LOADING=true MUST count as a failed listing (null)",
+                local.example.raavu.backup.parseChildDocumentsCursor(loadingCursor, mkEntry)
+            )
+        }
+        android.database.MatrixCursor(cols).apply {
+            addRow(arrayOf<Any?>("doc-1", "ring-phone-2026-11-16.db.gz", "application/octet-stream", 123L))
+            extras = android.os.Bundle().apply {
+                putString(android.provider.DocumentsContract.EXTRA_ERROR, "Provider failed")
+            }
+        }.use { errorCursor ->
+            assertNull(
+                "Cursor with EXTRA_ERROR MUST count as a failed listing (null)",
+                local.example.raavu.backup.parseChildDocumentsCursor(errorCursor, mkEntry)
+            )
+        }
+        android.database.MatrixCursor(cols).apply {
+            addRow(arrayOf<Any?>("", "ring-phone-2026-11-16.db.gz", "application/octet-stream", 123L))
+        }.use { emptyIdCursor ->
+            assertNull(
+                "Cursor row with empty document_id MUST count as a failed listing (null)",
+                local.example.raavu.backup.parseChildDocumentsCursor(emptyIdCursor, mkEntry)
+            )
+        }
+        android.database.MatrixCursor(cols).apply {
+            addRow(arrayOf<Any?>("doc-1", "", "application/octet-stream", 123L))
+        }.use { emptyNameCursor ->
+            assertNull(
+                "Cursor row with empty display_name MUST count as a failed listing (null)",
+                local.example.raavu.backup.parseChildDocumentsCursor(emptyNameCursor, mkEntry)
+            )
+        }
+        android.database.MatrixCursor(arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)).apply {
+            addRow(arrayOf<Any?>("doc-1"))
+        }.use { missingColCursor ->
+            assertNull(
+                "Cursor missing COLUMN_DISPLAY_NAME MUST count as a failed listing (null)",
+                local.example.raavu.backup.parseChildDocumentsCursor(missingColCursor, mkEntry)
+            )
+        }
+        android.database.MatrixCursor(cols).apply {
+            addRow(arrayOf<Any?>("doc-1", "ring-phone-2026-11-16.db.gz", "application/octet-stream", 123L))
+        }.use { okCursor ->
+            val parsed = local.example.raavu.backup.parseChildDocumentsCursor(okCursor, mkEntry)
+            assertNotNull(parsed)
+            assertEquals(1, parsed!!.size)
+            assertEquals("doc-1", parsed[0].documentId)
+            assertEquals("ring-phone-2026-11-16.db.gz", parsed[0].name)
+        }
+
+        // 2. Round 5 A1 / A2 / A3 / A4: Verify EXTRA_LOCAL_ONLY on backup folder picker (and NOT on
+        //    restore picker), live Settings UI phone-only wording, and non-local provider rejection
+        //    before reading/writing while preserving any earlier chosen local folder.
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val treeIntent = MainActivity.LocalOnlyOpenDocumentTreeContract().createIntent(context, null)
+        assertTrue(
+            "Backup folder picker MUST set Intent.EXTRA_LOCAL_ONLY = true (Part A1)",
+            treeIntent.getBooleanExtra(android.content.Intent.EXTRA_LOCAL_ONLY, false)
+        )
+        val restoreIntent = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+            .createIntent(context, arrayOf("*/*"))
+        assertFalse(
+            "Restore file picker MUST NOT restrict to EXTRA_LOCAL_ONLY (Part A2)",
+            restoreIntent.getBooleanExtra(android.content.Intent.EXTRA_LOCAL_ONLY, false)
+        )
+        val backupDir = newExternalTempDir(context, "ext-r5-phone-only")
+        seedRealSyncDatabase(context, SAMPLE_DAY)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        val noonUnix = unixSeconds(2026, 11, 16, 12, 0, TIME_ZONE_CHICAGO)
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { noonUnix }
+        TodayTestOverrides.use24HourClockOverride = true
+        TodayTestOverrides.allowLocalBackupFileUris = true
+        TodayTestOverrides.deviceSecureOverride = false
+
+        val phoneStaySentence =
+            "The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself."
+        val phoneOnlyRefusal =
+            "Choose a folder on this phone. Raavu can't save backups straight to an online drive yet."
+
+        val nonLocalUri = Uri.parse("content://com.google.android.apps.docs.storage/tree/acc%3ARaavuBackups")
+        val bridgeCallsForNonLocal = java.util.concurrent.atomic.AtomicInteger(0)
+        val prevFactory = BackupAndRestoreHost.folderBridgeFactory
+        BackupAndRestoreHost.folderBridgeFactory = { appCtx, uriString, allowLocal ->
+            if (uriString.contains("com.google.android.apps.docs.storage")) {
+                bridgeCallsForNonLocal.incrementAndGet()
+            }
+            prevFactory(appCtx, uriString, allowLocal)
+        }
+        try {
+            TodayTestOverrides.pickedBackupFolderUriOverride = { nonLocalUri }
+            ActivityScenario.launch(MainActivity::class.java).use {
+                openSettingsFromMainTabs()
+
+                // Verify backupFooterOff and aboutParagraphs show the updated phone-only text with no online drive wording.
+                composeRule.onNodeWithText(phoneStaySentence, substring = true)
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                composeRule.onNodeWithText(
+                    "Raavu has no internet permission and never sends your data off this phone.",
+                    substring = true
+                ).performScrollTo().assertIsDisplayed()
+                assertTrue(
+                    "Settings before picking must not mention online drives",
+                    composeRule.onAllNodesWithText("online drive", substring = true).fetchSemanticsNodes().isEmpty()
+                )
+
+                // Attempt to choose a non-local folder -> refused immediately, zero bridge calls, no folder saved.
+                composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
+                    .assertTextContains(phoneOnlyRefusal, substring = false)
+                assertEquals("Non-local folder must never instantiate a bridge", 0, bridgeCallsForNonLocal.get())
+                assertTrue(
+                    "No folder should be saved after non-local refusal",
+                    composeRule.onAllNodesWithTag("backup_folder_row").fetchSemanticsNodes().isEmpty()
+                )
+
+                // Now choose a valid local folder and save a real backup -> backupFooterOn updates cleanly.
+                TodayTestOverrides.pickedBackupFolderUriOverride = { Uri.fromFile(backupDir) }
+                composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_password_first_input").performTextInput(MADE_UP_PASS_BACKUP)
+                composeRule.onNodeWithTag("backup_password_second_input").performTextInput(MADE_UP_PASS_BACKUP)
+                composeRule.onNodeWithTag("backup_password_create_confirm").performClick()
+                composeRule.waitUntil(35_000L) {
+                    !BackupAndRestoreHost.currentState().backupBusy &&
+                        composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_folder_row").fetchSemanticsNodes().isNotEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText(phoneStaySentence, substring = true)
+                    .performScrollTo()
+                    .assertIsDisplayed()
+
+                // Tap Choose another folder and pick a non-local URI -> refused, earlier local folder STAYS chosen!
+                TodayTestOverrides.pickedBackupFolderUriOverride = { nonLocalUri }
+                composeRule.onNodeWithTag("backup_choose_another_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
+                composeRule.waitUntil(10_000L) {
+                    composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
+                    .assertTextContains(phoneOnlyRefusal, substring = false)
+                assertEquals("Non-local folder must never instantiate a bridge on change", 0, bridgeCallsForNonLocal.get())
+                composeRule.onNodeWithTag("backup_folder_row").performScrollTo()
+                    .assertTextContains(backupDir.name, substring = true)
             }
         } finally {
             BackupAndRestoreHost.folderBridgeFactory = prevFactory

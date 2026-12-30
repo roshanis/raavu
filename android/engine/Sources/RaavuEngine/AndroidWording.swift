@@ -229,7 +229,7 @@ public enum AndroidWording {
         "These apply on this phone only. Your ring data and scores stay the same."
 
     public static let aboutParagraphs: [String] = [
-        "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, usually once a day, and again if travel or daylight saving changes the local time, or after an update or an interrupted sync. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. Raavu has no internet permission and never sends your data off this phone itself. If you choose a folder in an online drive for backups, that drive's own app uploads the locked copies.",
+        "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, usually once a day, and again if travel or daylight saving changes the local time, or after an update or an interrupted sync. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. Raavu has no internet permission and never sends your data off this phone.",
         "Scores are simple documented estimates, not any ring maker's own. Sleep stages come from the ring.",
         "Deleting this app deletes everything stored inside it: folder backups save your ring history locked with your backup password, not corrected sleep times or settings. Updating Raavu keeps your data.",
         Wording.notMedical,
@@ -252,15 +252,17 @@ public enum AndroidWording {
 
     public static let backupSectionHeader = PhoneBackupWording.sectionHeader
     public static let backupChooseFolder = PhoneBackupWording.chooseFolder
+    public static let backupFolderPhoneOnly =
+        "Choose a folder on this phone. Raavu can't save backups straight to an online drive yet."
     public static let backupFooterOff =
-        "Raavu can keep a copy of this phone's ring history in a folder you choose. Each copy is locked on this phone with a backup password you choose before it is written. If you pick a folder in an online drive, that drive's own app uploads the locked copy. Nothing is copied until you choose a folder."
+        "Raavu can keep a copy of this phone's ring history in a folder you choose. Each copy is locked on this phone with a backup password you choose before it is written. The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself. Nothing is copied until you choose a folder."
 
     public static let backupAlertTitle = PhoneBackupWording.alertTitle
     public static let backupAlertChoose = PhoneBackupWording.alertChoose
     public static let backupAlertCancel = PhoneBackupWording.alertCancel
 
     public static func backupAlertMessage(databaseBytes: Int64) -> String {
-        "Raavu will save a copy of this phone's ring history in the folder you choose: once when you choose it, and again each time you tap Back up now. Each copy is about \(PhoneBackupWording.megabytes(databaseBytes)) MB. Each copy is locked on this phone with your backup password before it is saved. Nobody can recover that password, and without it your backups can't be opened. If you choose a folder in an online drive, that drive's own app uploads the locked copies and may use mobile data for it. Make a new folder that only you use: anyone you share the folder with can see the copies."
+        "Raavu will save a copy of this phone's ring history in the folder you choose: once when you choose it, and again each time you tap Back up now. Each copy is about \(PhoneBackupWording.megabytes(databaseBytes)) MB. Each copy is locked on this phone with your backup password before it is saved. Nobody can recover that password, and without it your backups can't be opened. The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself. Make a new folder that only you use: anyone you share the folder with can see the copies."
     }
 
     public static let backupFolderLabel = PhoneBackupWording.folderLabel
@@ -276,7 +278,7 @@ public enum AndroidWording {
     public static let backupStopConfirm = PhoneBackupWording.stopConfirm
     public static let backupStopCancel = PhoneBackupWording.stopCancel
     public static let backupFooterOn =
-        "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+        "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself."
     public static func backupSetAsideMessage(setAsideName: String) -> String {
         "An earlier backup was kept as \(setAsideName), and the new copy was saved."
     }

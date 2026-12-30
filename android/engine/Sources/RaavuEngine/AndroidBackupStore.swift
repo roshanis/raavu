@@ -599,20 +599,35 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         return marker
     }
     func create(_ name: String, contents: Data) throws {
+        // Round 5 B4 (Codex rare follow-up 1): Compute the expected marker digest BEFORE writing
+        // anything to the folder; if it cannot be computed, stop immediately without creating the
+        // marker temp file.
+        let isTemp = name.hasPrefix(".") && name.hasSuffix(".tmp")
+        let isMarkerTemp = PhoneBackupFolder.markerTempNames.contains(name)
+        let precomputedDigest: String?
+        if isTemp {
+            precomputedDigest = computeDigestForData(contents)
+            if isMarkerTemp {
+                guard let digest = precomputedDigest, !digest.isEmpty else {
+                    throw AndroidBackupFolderError.failed("marker_digest_unavailable")
+                }
+            }
+        } else {
+            precomputedDigest = nil
+        }
         do {
             try base.create(name, contents: contents)
-            if name.hasPrefix(".") && name.hasSuffix(".tmp"),
-               let digest = computeDigestForData(contents) {
+            if isTemp, let digest = precomputedDigest, !digest.isEmpty {
                 lock.withLock {
                     createdTempEntries.append((name: name, digest: digest))
-                    if PhoneBackupFolder.markerTempNames.contains(name) {
+                    if isMarkerTemp {
                         expectedMarkerDigest = digest
                     }
                 }
                 // Round 4 table-test fix: Verify newly written marker temp bytes before renaming
                 // to roshi-ring-backups.json so a 1-byte corruption during create never locks out
                 // the folder as other_owner on every later backup.
-                if PhoneBackupFolder.markerTempNames.contains(name) {
+                if isMarkerTemp {
                     guard (try? base.digest(of: name)) == digest else {
                         throw AndroidBackupFolderError.failed("marker_verify_failed")
                     }
@@ -696,10 +711,13 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
             }
             throw AndroidBackupFolderError.failed("final_verify_failed")
         }
-        // Round 4 table-test fix: Verify marker bytes after renaming markerTemp -> markerName;
-        // if corrupted during rename, move our own just-renamed handle aside so the folder is not
-        // permanently locked out as other_owner.
-        if to == PhoneBackupFolder.markerName, let wantMarkerDigest = lock.withLock({ expectedMarkerDigest }) {
+        // Round 4 table-test fix + Round 5 B4: Require an expected marker digest before renaming
+        // into markerName, and verify marker bytes afterwards; if corrupted during rename, move our
+        // own just-renamed handle aside so the folder is not permanently locked out as other_owner.
+        if to == PhoneBackupFolder.markerName {
+            guard let wantMarkerDigest = lock.withLock({ expectedMarkerDigest }), !wantMarkerDigest.isEmpty else {
+                throw AndroidBackupFolderError.failed("marker_digest_unavailable")
+            }
             var renameSucceeded = false
             do {
                 try base.rename(from, to: to)
