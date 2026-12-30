@@ -815,7 +815,8 @@ struct TodayView: View {
                     DailyTagsCard(day: tags.day, note: tags.note, today: clockDay, lastNightIn: ring.lastNightIn(at: now),
                                   trends: dash.index?.trends ?? [], saves: live && !ring.isDemo, readsFile: !ring.isDemo,
                                   evening: ExperimentAsk.asks(day: tags.day, today: clockDay, minuteOfDay: minute),
-                                  version: ring.entriesVersion)
+                                  version: ring.entriesVersion,
+                                  opensMore: ring.isDemo && model.demoScreen == "all-tags")
                 }
                 .id("tags")
             case .stepsNow:
@@ -979,7 +980,7 @@ struct TodayView: View {
             showExperiments = true
         }
         guard model.isDemo, let screen = model.demoScreen,
-              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-birds", "workouts", "day", "end", "evening-tags",
+              ["note", "scores", "folded", "drift", "night", "sleep-need", "vitals", "activity", "activity-today", "activity-birds", "workouts", "day", "end", "evening-tags", "all-tags",
                "chart-stages", "chart-overnight-hr", "chart-steps", "chart-sleep-need"]
                   .contains(screen)
         else { return }
@@ -997,7 +998,7 @@ struct TodayView: View {
         }
         try? await Task.sleep(for: .milliseconds(400))
         switch screen {
-        case "end", "evening-tags": proxy.scrollTo("end", anchor: .bottom)
+        case "end", "evening-tags", "all-tags": proxy.scrollTo("end", anchor: .bottom)
         // The score cards from the Readiness card down (the hero, now with the vitals strip, is too tall
         // to keep in view as well).
         case "scores", "folded": proxy.scrollTo("Readiness", anchor: .top)

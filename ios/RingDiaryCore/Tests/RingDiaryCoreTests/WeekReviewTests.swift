@@ -1129,6 +1129,42 @@ final class WeekReviewWordingTests: XCTestCase {
         XCTAssertEqual(e.spoken, "Readiness high and low. " + e.caption)
     }
 
+    /// What has no value is named in one line with its reason, and nothing else is.
+    func testMissingLine() {
+        var r = blank([.sleep: fact(94, 99, .lower, 5), .activity: fact(nil, weekCount: 3), .steps: fact(8400)])
+        r.readinessLeftOut = 7
+        XCTAssertEqual(WeekReviewWording.missingLine(WeekReviewWording.mainRows(r)),
+                       "No value for last week: Readiness (still learning your usual on 7 of 7 days) and Activity (3 of the "
+                       + "4 needed days with steps and a score).")
+        r.facts[.asleep] = fact(nil, weekCount: 2)
+        r.regularityNights = 2
+        r.facts[.restingHR] = fact(nil, weekCount: 1)
+        XCTAssertEqual(WeekReviewWording.missingLine(WeekReviewWording.moreRows(r)),
+                       "No value for last week: Time asleep (2 of the 4 needed nights), Bed and wake times (2 of the 4 needed "
+                       + "nights), Resting heart rate (1 of the 4 needed nights with a reading) and HRV (0 of the 4 needed "
+                       + "nights with a reading).")
+        // Readiness without a single day left out is short of days like any other.
+        r.readinessLeftOut = 0
+        r.facts[.readiness] = fact(nil, weekCount: 2)
+        r.facts[.activity] = fact(81, 80, .same, 1)
+        XCTAssertEqual(WeekReviewWording.missingLine(WeekReviewWording.mainRows(r)),
+                       "No value for last week: Readiness (2 of the 4 needed days with a score).")
+        // Once there is a value the row is back and the line is gone.
+        r.facts[.readiness] = fact(78, 71, .higher, 7)
+        XCTAssertNil(WeekReviewWording.missingLine(WeekReviewWording.mainRows(r)))
+        XCTAssertNil(WeekReviewWording.missingLine([]))
+    }
+
+    /// Exactly the rows that read "–" are missing: Readiness high and low has no value either, and stays.
+    func testOnlyARowWithoutItsValueIsMissing() {
+        var r = blank([.sleep: fact(94), .hrv: fact(42)])
+        r.highestReadiness = WeekExtreme(iso: "2026-11-12", value: 88)
+        r.lowestReadiness = WeekExtreme(iso: "2026-11-14", value: 61)
+        let rows = WeekReviewWording.mainRows(r) + WeekReviewWording.moreRows(r)
+        for row in rows { XCTAssertEqual(row.missing != nil, row.value == "–", row.id) }
+        XCTAssertEqual(rows.filter { $0.missing == nil }.map(\.id), ["sleep", "hrv", "extremes"])
+    }
+
     func testNoTextHasAnEmDashOrDoctorOrA12HourClock() throws {
         var g = SplitMix64(state: 1115)
         let clock = try NSRegularExpression(pattern: #"\d+:\d+"#)
@@ -1161,7 +1197,9 @@ final class WeekReviewWordingTests: XCTestCase {
                          WeekReviewWording.range(r), WeekReviewWording.headline(r), WeekReviewWording.coverage(r)]
             for row in WeekReviewWording.mainRows(r) + WeekReviewWording.moreRows(r) {
                 texts += [row.title, row.value, row.caption, row.spoken]
+                XCTAssertEqual(row.missing != nil, row.value == "–", row.id)
             }
+            texts += [WeekReviewWording.mainRows(r), WeekReviewWording.moreRows(r)].compactMap(WeekReviewWording.missingLine)
             for text in texts {
                 XCTAssertFalse(text.contains("\u{2014}"), text)
                 XCTAssertFalse(text.lowercased().contains("doctor"), text)

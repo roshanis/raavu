@@ -541,12 +541,14 @@ saying the card is for yesterday), then the tags as outlined buttons that wrap i
 `DashFont.body`/`Ink.primary`, `Radius.inner` continuous corners, a 1pt `Surface.hairline` edge, at least 44pt tall with `Space.xs` above and
 below the text. A tag that is on shows `checkmark` in place of its symbol (both are laid out, one hidden, so a tap never changes the button's
 width or moves a tag to another row) and a 1.5pt `Ink.primary` edge, and VoiceOver says "Selected", so on and off never differ by colour
-alone. No fills: nothing in a card has a fill of its own. "Nothing to tag" is the last button. A running experiment on a tag has a row under
+alone. No fills: nothing in a card has a fill of its own. The card starts with the tags this person taps most (`TagShortList`), then "Nothing to
+tag", then "More" with a chevron, in `Ink.secondary` and without an edge, so that it doesn't look like one more tag. "More" puts every tag on the
+card, in the same order, and turns into "Less"; VoiceOver says "More, Daily tags". A running experiment on a tag has a row under
 them (`ExperimentAskRow`): "Alcohol experiment · day 6 of 14" in `caption` and, once it asks, its question and four of the same buttons. Under the buttons, in `caption`, a line when
 the day has tags from another version of the app, and a line when a tap could not be saved (VoiceOver also reads it out). Above the prompt, in
 `caption`, a notice while the file is damaged or from a newer version. Then each tag with enough nights: its name in `moduleTitle`, then one
 sentence for each measure in `DashFont.body`, one VoiceOver element, then the footer in `caption`/`Ink.secondary`. Before any tag has enough
-nights, the progress line in `caption` instead. When the file could not be read, the card shows the empty state and a Try again button.
+nights, one sentence in `caption` instead (`progressShort`), or, with "More" open, the whole progress line. When the file could not be read, the card shows the empty state and a Try again button.
 Rules in `docs/SCORES.md` "Daily tags".
 
 ### P5. Last night (04)
@@ -604,7 +606,8 @@ scrolls with the cards. Above the range picker, the Last week card (0); under th
 0. **Last week** (above the range picker, only once the phone has worked out a week): a `DashCard` titled "Last week" with the
    week's dates as its trailing text (`WeekReviewCard.swift`). A short headline in `DashFont.body`/`Ink.primary`, then Readiness, Sleep
    and Activity rows laid out like `VitalRow` lines 1 and 2 without the symbol: the title in `DashFont.body.weight(.semibold)` on the left,
-   the value in `DashFont.rowNumber` in the metric's ink on the right (a missing value is a quiet "–" in `DashFont.body`/`Ink.secondary`),
+   the value in `DashFont.rowNumber` in the metric's ink on the right (a row without a value is left out, and one line in
+   `caption`/`Ink.secondary` at the end of the card, or of the disclosure for its rows, names it with the reason),
    a grey caption under them (`footnote`/`Ink.secondary`), and a `Hairline` between rows. At accessibility sizes the value moves under the title.
    A "More about last week" disclosure, styled like "All contributors", closed by default and remembered with `@SceneStorage`, holds the
    other rows (time asleep and bed and wake times in `sleepInk`, resting heart rate in `heartRateInk`, HRV in `hrvInk`, steps in

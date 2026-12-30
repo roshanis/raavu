@@ -14,6 +14,7 @@ CORE = ROOT / "ios" / "RingDiaryCore" / "Sources" / "RingDiaryCore"
 TAGS = CORE / "DailyTags.swift"
 APP = ROOT / "ios" / "RingDiary" / "RingDiary"
 CARDS = APP / "DashboardCards.swift"
+SHORT = CORE / "TagShortList.swift"
 
 
 def _flat(text):
@@ -87,6 +88,9 @@ def test_the_daily_tags_rules_in_scores_md_match_the_code():
         "from midnight to the wake-up time, the card is for yesterday",
         "`day-tags.json`",
         "`day-tags.json.damaged`",
+        # The one sentence before "More": a tag's days and the others together.
+        f"comparisons start after at least {c['minTagged'] + c['minOther']} days with a tap and a night after them",
+        f"from {c['minTagged'] + c['minOther']} on, that no tag has enough yet",
     ]:
         assert phrase in section, f"{phrase!r} is not in docs/SCORES.md \"Daily tags\""
     # The allowance is the weekly summary's, with a larger factor.
@@ -136,6 +140,34 @@ def test_the_tag_list_in_the_docs_is_the_cards():
     assert "(" + ", ".join(labels) + ")" in iphone
 
 
+def test_the_tags_before_more():
+    """How many tags stand before "More", and the first ones on a new phone, are the same in the code and the guides, and
+    the card gets them from TagShortList with a running experiment's tags."""
+    code = SHORT.read_text()
+    count = int(re.search(r"public static let count = (\d+)$", code, re.M).group(1))
+    cases = re.search(r"static let start: \[TagKind\] = \[(.+)\]$", code, re.M).group(1)
+    names = re.findall(r"\.(\w+)", cases)
+    labels = dict(re.findall(r"case \.(\w+): return \"([^\"]+)\"", TAGS.read_text()[:TAGS.read_text().index("public var symbol")]))
+    first = [labels[n] for n in names]
+    assert len(first) == count
+    listed = ", ".join(first[:-1]) + " and " + first[-1]
+    scores = _section("SCORES.md", "Daily tags")
+    assert f"First the {count} tags tapped on the most other days" in scores
+    assert f"Until {count} different tags have been tapped, {listed} fill the places that are left" in scores
+    assert f'"More" shows all {len(_labels())} tags' in scores
+    iphone = _flat((ROOT / "docs" / "IPHONE.md").read_text())
+    assert f"The card shows the {count} you tap most" in iphone and f"it starts with {listed}." in iphone
+    # The feature tour promises these with one tap, so a new phone has them before "More".
+    tour = re.search(r'Feature\(id: "tags".+?line: "([^"]+)"', (CORE / "FeatureTour.swift").read_text(), re.S).group(1)
+    for label in ("Late meal", "Travel", "Workout"):
+        assert label.lower() in tour.lower() and label in first, label
+    card = _flat(_card())
+    assert "TagShortList.tags(log, on: day, always: tapped.union(asks.map(\\.tag)))" in card
+    # What was tapped here stays on the card until its day changes.
+    assert "tapped.formUnion(previous.tags(on: day).union(log.tags(on: day)))" in card
+    assert ".onChange(of: day) { _, _ in saveFailed = false undo = nil tapped = [] }" in card
+
+
 def test_the_tags_are_kept_in_their_own_file_next_to_ring_db():
     assert 'public static let name = "day-tags.json"' in TAGS.read_text()
     privacy = _flat((ROOT / "docs" / "PRIVACY.md").read_text())
@@ -163,8 +195,9 @@ def test_the_card_saves_only_through_the_file_and_never_in_sample_mode():
     # No other write: the folder is made only by RingFolder, as ring.db's is.
     for word in (".write(", "createDirectory(", "FileHandle", "createFile", "removeItem", "moveItem", "copyItem"):
         assert word not in card, word
-    # The card draws the tags in the order of TagKind, never sorted.
-    assert "ForEach(TagKind.allCases, id: \\.self)" in card
+    # The card draws the tags in the order of TagKind, never sorted: all of them, or TagShortList's.
+    assert "ForEach(more ? TagKind.allCases : TagShortList.tags(" in card
+    assert "return TagKind.allCases.filter(shown.contains)" in SHORT.read_text()
     assert ".sorted" not in card and "sorted(" not in card
     change = card[card.index("private func change("):]
     change = change[:change.index("\n    }\n")]
@@ -184,7 +217,8 @@ def test_the_card_saves_only_through_the_file_and_never_in_sample_mode():
     assert load.index("guard readsFile else {") < load.index("return") < load.index("DayTagStore.read()")
     assert "contents = contents ?? DayTagFile.Contents.none" in load
     # Read when the card appears and when a restored backup added entries.
-    assert ".onAppear { load() }" in card and ".onChange(of: version) { _, _ in load() }" in card
+    assert ".onAppear { load() if opensMore { more = true } }" in _flat(card)
+    assert ".onChange(of: version) { _, _ in load() }" in card
     retry = card[card.index("} else if contents == .unreadable {"):]
     retry = retry[:retry.index('Text("Try again")')]
     assert "Button { load() } label: {" in retry
@@ -207,7 +241,7 @@ def test_the_card_saves_only_through_the_file_and_never_in_sample_mode():
             "DailyTagsCard(day: tags.day, note: tags.note, today: clockDay, lastNightIn: ring.lastNightIn(at: now), "
             "trends: dash.index?.trends ?? [], saves: live && !ring.isDemo, readsFile: !ring.isDemo, "
             "evening: ExperimentAsk.asks(day: tags.day, today: clockDay, minuteOfDay: minute), "
-            "version: ring.entriesVersion) } "
+            'version: ring.entriesVersion, opensMore: ring.isDemo && model.demoScreen == "all-tags") } '
             '.id("tags")') in today
     model = _flat((APP / "RingSyncModel.swift").read_text())
     assert "func lastNightIn(at now: Date) -> Bool { policy.lastNightSynced(log, now: now, nightEnd: night.end) }" in model
@@ -222,7 +256,8 @@ def test_the_card_saves_only_through_the_file_and_never_in_sample_mode():
 def test_the_daily_tags_texts_follow_the_wording_rules():
     literal = re.compile(r'"(?:[^"\\\n]|\\.)*"')
     count = 0
-    for name, text in (("DailyTags.swift", TAGS.read_text()), ("DashboardCards.swift", _card())):
+    for name, text in (("DailyTags.swift", TAGS.read_text()), ("TagShortList.swift", SHORT.read_text()),
+                       ("DashboardCards.swift", _card())):
         assert "—" not in text, f"{name}: an em-dash"
         for lit in literal.findall(text):
             count += 1

@@ -565,6 +565,16 @@ public enum TagComparison {
         return c.dayType?.basis.map { line + " " + $0 } ?? line
     }
 
+    /// `progressLine` in one sentence, while the rest of the tags and the whole rule are behind "More": "Comparisons start
+    /// after at least 21 days with a tap and a night after them. So far: 9." From 21 such days on it is a single tag that
+    /// has too few.
+    public static func progressShort(days: Int) -> String {
+        let least = minTagged + minOther
+        guard days < least else { return "No tag has enough days for a comparison yet." }
+        return "Comparisons start after at least \(least) days with a tap and a night after them."
+            + (days > 0 ? " So far: \(days)." : "")
+    }
+
     /// Why there are fewer other days for a tag that 0.7.0 didn't offer.
     static func laterNote(_ tag: TagKind) -> String { "For \(tag.label), days before you could tag it don't count." }
 

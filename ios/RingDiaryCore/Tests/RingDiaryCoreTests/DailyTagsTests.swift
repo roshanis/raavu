@@ -584,6 +584,15 @@ final class DailyTagsTests: XCTestCase {
         XCTAssertEqual(TagComparison.progressLine(days: 5, tags: [(.lateMeal, 1), (.travel, 3)]),
                        start + " There are 5 such days now: Late meal 1, Travel 3.")
         XCTAssertEqual(TagComparison.progressLine(days: 1, tags: []), start + " There is 1 such day now.")
+        // The same in one sentence, while the rule is behind "More": 7 days with a tag and 14 others are at least 21.
+        XCTAssertEqual(TagComparison.progressShort(days: 0),
+                       "Comparisons start after at least 21 days with a tap and a night after them.")
+        XCTAssertEqual(TagComparison.progressShort(days: 1),
+                       "Comparisons start after at least 21 days with a tap and a night after them. So far: 1.")
+        XCTAssertEqual(TagComparison.progressShort(days: 20),
+                       "Comparisons start after at least 21 days with a tap and a night after them. So far: 20.")
+        XCTAssertEqual(TagComparison.progressShort(days: 21), "No tag has enough days for a comparison yet.")
+        XCTAssertEqual(TagComparison.progressShort(days: 29), "No tag has enough days for a comparison yet.")
         XCTAssertEqual(TagComparison.footer, "These compare your own nights of the last 30 days. Days differ for many "
                            + "reasons, so this does not show what a tag does.")
         XCTAssertEqual(TagComparison.unknownLine(1), "This day also has 1 tag from another version of the app.")
@@ -594,6 +603,7 @@ final class DailyTagsTests: XCTestCase {
     func testWellnessWordingOnly() {
         var texts = [TagComparison.prompt(day: "2026-11-19"), TagComparison.footer, DayTagLog.nothingLabel,
                      TagComparison.progressLine(days: 5, tags: [(.travel, 3)]), TagComparison.damagedNotice,
+                     TagComparison.progressShort(days: 5), TagComparison.progressShort(days: 25),
                      TagComparison.unreadable, TagComparison.saveFailed, TagComparison.unknownLine(2),
                      TagComparison.tagDay(page: "2026-11-21", today: "2026-11-21", minuteOfDay: 0,
                                           wakeMinute: 450).note ?? ""]

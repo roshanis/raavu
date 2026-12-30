@@ -6,9 +6,10 @@ import SwiftUI
 /// WeekReviewWording. Under its title and dates: until the week is ready (`settled`), or with fewer than
 /// 4 days with data, only a grey notice that says so. Otherwise: the headline, the Readiness, Sleep and
 /// Activity rows, "More about last week" (closed by default and remembered per scene, like "All
-/// contributors") with the other rows and the coverage line, and the closing caption. No chart and no
-/// good or bad colour: a value is in its metric's ink (a missing one is a grey "–"), the headline in
-/// Ink.primary, every other sentence in grey.
+/// contributors") with the other rows and the coverage line, and the closing caption. What has no value for the
+/// week gets no row: one grey line at the end of the card, or of the other rows, names it and says why
+/// (`WeekReviewWording.missingLine`). No chart and no good or bad colour: a value is in its metric's ink, the
+/// headline in Ink.primary, every other sentence in grey.
 struct WeekReviewCard: View {
     let review: WeekReview
     let settled: Bool
@@ -29,10 +30,13 @@ struct WeekReviewCard: View {
                     .font(DashFont.body)
                     .foregroundStyle(Ink.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                rows(WeekReviewWording.mainRows(review))
+                let main = WeekReviewWording.mainRows(review)
+                rows(main)
                 DisclosureGroup(isExpanded: $more) {
+                    let others = WeekReviewWording.moreRows(review)
                     VStack(alignment: .leading, spacing: Space.m) {
-                        rows(WeekReviewWording.moreRows(review))
+                        rows(others)
+                        missing(others)
                         ChartCaption(WeekReviewWording.coverage(review))
                     }
                     .padding(.top, Space.s)
@@ -41,6 +45,7 @@ struct WeekReviewCard: View {
                 }
                 .tint(Ink.secondary)
                 .id("trends-week-more")
+                missing(main)
                 ChartCaption(WeekReviewWording.caption)
             }
         }
@@ -57,14 +62,22 @@ struct WeekReviewCard: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Rows with a hairline between each two.
-    private func rows(_ list: [WeekReviewWording.Row]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(list.enumerated()), id: \.element.id) { item in
-                if item.offset > 0 { Hairline() }
-                WeekReviewRow(row: item.element, ink: Self.ink(item.element.id))
+    /// The rows that have a value, with a hairline between each two.
+    @ViewBuilder private func rows(_ list: [WeekReviewWording.Row]) -> some View {
+        let shown = list.filter { $0.missing == nil }
+        if !shown.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(shown.enumerated()), id: \.element.id) { item in
+                    if item.offset > 0 { Hairline() }
+                    WeekReviewRow(row: item.element, ink: Self.ink(item.element.id))
+                }
             }
         }
+    }
+
+    /// The others, in one line that says why.
+    @ViewBuilder private func missing(_ list: [WeekReviewWording.Row]) -> some View {
+        if let line = WeekReviewWording.missingLine(list) { ChartCaption(line) }
     }
 
     /// The ink of a row's value, by the row's id: time asleep and bed and wake times in Sleep's, steps in
@@ -131,12 +144,10 @@ struct WeekReviewRow: View {
         }
     }
 
-    /// The week's value in the metric's ink. Without a week value the wording gives "–", shown quietly in
-    /// grey, so it does not read as a minus sign.
+    /// The week's value in the metric's ink.
     private var value: some View {
-        let none = row.value == "–"
-        return Text(row.value)
-            .font(none ? DashFont.body : DashFont.rowNumber)
-            .foregroundStyle(none ? Ink.secondary : ink)
+        Text(row.value)
+            .font(DashFont.rowNumber)
+            .foregroundStyle(ink)
     }
 }

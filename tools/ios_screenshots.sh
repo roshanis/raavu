@@ -264,6 +264,7 @@ for look in light dark; do
   # Nobody tapped it for 30 seconds: it has left, and the page has moved up. One look is enough to see that.
   if [ "$look" = light ]; then sleep 30; xcrun simctl io "$UDID" screenshot "$OUT/04c3-dream-question-left-$look.png"; fi
   shot "10-today-bottom-$look" end
+  shot "10a-all-tags-$look" all-tags        # Daily tags with "More" open: every tag, and the whole rule
   # The same at 20:30: a running experiment asks how much, or how late, under Daily tags from 18:00 on.
   bar_clock 20:30
   shot "10b-evening-tags-$look" evening-tags
@@ -296,6 +297,7 @@ for look in light dark; do
   shot "08h3-experiments-largest-$look" experiments
   shot "08g2-dream-diary-largest-$look" dream-diary
   shot "04c2-dream-question-largest-$look" dream-question
+  shot "10a2-tags-largest-$look" end       # the tags tapped most and "More", wrapped
   shot "13c-ask-largest-$look" ask                     # Ask Raavu: the ready questions, wrapped (issue 183)
   shot "13d-ask-declined-largest-$look" ask-declined   # a question off the list: the suggestion and the examples
   shot "13e-ask-numbers-largest-$look" ask-numbers     # a comparison with its numbers open (issue 151)

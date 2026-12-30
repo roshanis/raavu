@@ -1,0 +1,105 @@
+import XCTest
+@testable import RingDiaryCore
+
+/// The tags the Daily tags card shows before "More" (docs/SCORES.md "Daily tags").
+final class TagShortListTests: XCTestCase {
+    private let today = "2026-12-30"
+
+    /// A log with each tag on as many days before today as said, "Nothing to tag" on three more.
+    private func log(_ counts: [TagKind: Int]) -> DayTagLog {
+        var log = DayTagLog()
+        for (tag, count) in counts {
+            for k in 0..<count { log.toggle(tag, on: day(k + 1)) }
+        }
+        for k in 40..<43 { log.toggleNothing(on: day(k)) }
+        return log
+    }
+
+    private func day(_ back: Int) -> String { IsoDay.iso(IsoDay.days(today)! - back)! }
+
+    func testAFixedListBeforeAnythingIsTapped() {
+        let first: [TagKind] = [.lateMeal, .lateCaffeine, .alcohol, .workout, .travel, .highStress]
+        XCTAssertEqual(TagShortList.tags(DayTagLog(), on: today), first)
+        // "Nothing to tag" alone says nothing about which tags someone uses.
+        XCTAssertEqual(TagShortList.tags(log([:]), on: today), first)
+        XCTAssertEqual(first.count, TagShortList.count)
+        XCTAssertEqual(Set(TagShortList.start), Set(first))
+    }
+
+    func testTheTagsTappedMostInTheCardsOrder() {
+        let l = log([.eveningMeditation: 9, .magnesium: 8, .lateScreen: 7, .restDay: 6, .morningWalk: 5, .coldShower: 4,
+                     .alcohol: 3, .lateMeal: 1])
+        XCTAssertEqual(TagShortList.tags(l, on: today),
+                       [.morningWalk, .magnesium, .coldShower, .restDay, .lateScreen, .eveningMeditation])
+    }
+
+    /// With fewer than six tapped so far, the fixed list fills the places that are left, its first ones first.
+    func testTheFixedListFillsUp() {
+        XCTAssertEqual(TagShortList.tags(log([.magnesium: 2, .readingBeforeBed: 1]), on: today),
+                       [.lateMeal, .lateCaffeine, .alcohol, .workout, .magnesium, .readingBeforeBed])
+        // One of the fixed list that was tapped keeps its place, although it is the last of them.
+        XCTAssertEqual(TagShortList.tags(log([.highStress: 1, .magnesium: 1, .restDay: 1]), on: today),
+                       [.lateMeal, .lateCaffeine, .alcohol, .magnesium, .highStress, .restDay])
+    }
+
+    /// Equally often: the fixed list goes first, then the card's order, so the list is the same every time.
+    func testATieIsAlwaysTheSame() {
+        let all = Dictionary(uniqueKeysWithValues: TagKind.allCases.map { ($0, 2) })
+        XCTAssertEqual(TagShortList.tags(log(all), on: today), TagShortList.tags(DayTagLog(), on: today))
+        let others: [TagKind: Int] = [.morningWalk: 2, .morningSunlight: 2, .magnesium: 2, .coldShower: 2, .restDay: 2,
+                                      .lateScreen: 2, .eveningWalk: 2]
+        XCTAssertEqual(TagShortList.tags(log(others), on: today),
+                       [.morningWalk, .morningSunlight, .magnesium, .coldShower, .restDay, .lateScreen])
+    }
+
+    func testARunningExperimentAndTheDaysOwnTagsAreAlwaysThere() {
+        var l = log([.lateMeal: 9])
+        XCTAssertEqual(TagShortList.tags(l, on: today, always: [.coldShower]),
+                       [.lateMeal, .lateCaffeine, .alcohol, .workout, .coldShower, .travel, .highStress])
+        l.toggle(.lateScreen, on: today)
+        XCTAssertEqual(TagShortList.tags(l, on: today, always: [.coldShower]),
+                       [.lateMeal, .lateCaffeine, .alcohol, .workout, .coldShower, .travel, .highStress, .lateScreen])
+        // On the page of another day it is one tap among others again, and here once is enough for a place.
+        XCTAssertEqual(TagShortList.tags(l, on: day(1)),
+                       [.lateMeal, .lateCaffeine, .alcohol, .workout, .travel, .lateScreen])
+    }
+
+    /// A tap never takes another tag off the card, whatever was tapped before: the shown day doesn't count.
+    func testATapMovesNoOtherTag() {
+        let all = TagKind.allCases
+        for round in 0..<60 {
+            // Each round another mix of counts from 0 to 4.
+            var l = log(Dictionary(uniqueKeysWithValues: all.enumerated().map { ($0.element, ($0.offset * (round + 3) + round) % 5) }))
+            let before = TagShortList.tags(l, on: today)
+            XCTAssertGreaterThanOrEqual(before.count, TagShortList.count)
+            let tag = all[round % all.count]
+            l.toggle(tag, on: today)
+            XCTAssertEqual(Set(TagShortList.tags(l, on: today)), Set(before).union([tag]))
+            // "Nothing to tag" takes the tag off; the card keeps what was tapped there (`always`).
+            l.toggleNothing(on: today)
+            XCTAssertEqual(TagShortList.tags(l, on: today), before)
+            XCTAssertEqual(Set(TagShortList.tags(l, on: today, always: [tag])), Set(before).union([tag]))
+        }
+    }
+
+    /// It only reads: the days stay as they are, and a tag behind "More" is compared as before.
+    func testATagBehindMoreIsStillCompared() {
+        var l = DayTagLog(), nights: [TagComparison.Night] = []
+        for k in 1...28 {
+            // Ten days with six other tags each, seven with the one behind "More", eleven with nothing.
+            if k <= 10 {
+                for tag in [TagKind.lateMeal, .alcohol, .workout, .magnesium, .restDay, .lateScreen] { l.toggle(tag, on: day(k)) }
+            } else if k <= 17 {
+                l.toggle(.coldShower, on: day(k))
+            } else {
+                l.toggleNothing(on: day(k))
+            }
+            nights.append(.init(day: day(k - 1), inBedMinutes: (11...17).contains(k) ? 300 : 440 + k % 3, restingHR: 55))
+        }
+        let before = l
+        XCTAssertFalse(TagShortList.tags(l, on: today).contains(.coldShower))
+        XCTAssertEqual(l, before)
+        let rows = TagComparison.rows(log: l, nights: nights, today: today, lastNightIn: true)
+        XCTAssertTrue(rows.contains { $0.tag == .coldShower })
+    }
+}

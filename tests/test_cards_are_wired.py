@@ -136,7 +136,7 @@ def test_only_the_tag_that_is_open_shows_a_first_look():
 
 def test_a_running_experiment_asks_on_the_daily_tags_card():
     card = CARDS[CARDS.index("struct DailyTagsCard"):CARDS.index("private struct ExperimentAskRow")]
-    assert "ForEach(ExperimentAsk.all(experiments, on: day)) { ask in" in card
+    assert "let asks = ExperimentAsk.all(experiments, on: day)" in card and "ForEach(asks) { ask in" in card
     assert "isOpen: ask.isOpen(log, on: day, evening: evening)" in card
     assert "change { $0.pick(answer, for: ask.tag, on: day) }" in card
     row = CARDS[CARDS.index("private struct ExperimentAskRow"):]
