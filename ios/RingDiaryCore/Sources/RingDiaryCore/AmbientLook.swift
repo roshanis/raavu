@@ -1,7 +1,7 @@
 import Foundation
 
-/// The look of the top of Today: Plain (as before) or Ambient, a faint tint and horizon behind the scores
-/// that follow the day. Ambient reads only where Readiness stands next to the person's own usual
+/// The look of the top of Today: Plain (as before) or Ambient, a faint tint behind the scores that follows
+/// the day. Ambient reads only where Readiness stands next to the person's own usual
 /// (`UsualComparison.Standing`), never the score itself, and the clock for the evening. Colour is never the
 /// only carrier of anything: every tint goes with words already on the page. Display only: no score, sync
 /// or stored reading changes. Ring tab > Settings > Display > Look chooses; this iPhone only.
@@ -88,5 +88,5 @@ public enum AmbientLook {
 
     /// The picker and its footnote in Ring tab > Settings.
     public static let pickerTitle = "Look"
-    public static let pickerNote = "Ambient adds a faint tint and horizon behind the scores on Today. Plain leaves them out."
+    public static let pickerNote = "Ambient adds a faint tint behind the scores on Today. Plain leaves it out."
 }

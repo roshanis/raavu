@@ -1,7 +1,7 @@
-// RingDiaryCore: what flies into the first thing on Today at each time of day: starlings into the morning's Readiness,
-// butterflies into the afternoon's steps, water into the evening's, fireflies into the night page's moon. Each plays once by
-// itself, and again when somebody asks for it; the number shows only once they are done. Plain rules, so all of it can be
-// tested without a phone.
+// RingDiaryCore: what flies into the first thing on Today at each time of day: butterflies into the afternoon's steps, water into
+// the evening's, fireflies into the night page's moon. The morning's starlings make a ring around Readiness, and stay. Each
+// plays once by itself, and again when somebody asks for it; the number shows only once they are done. Plain rules, so all of it
+// can be tested without a phone.
 import Foundation
 
 public enum Arrival: String, CaseIterable, Sendable {
@@ -30,7 +30,7 @@ public enum Arrival: String, CaseIterable, Sendable {
     /// How long the number (at night the moon) waits from when they know it, in seconds.
     public var lands: Double {
         switch self {
-        case .starlings: Flock.Flight.number.lands
+        case .starlings: Flock.Flight.ring.lands
         case .butterflies: Butterflies.lands
         case .water: Water.lands
         case .fireflies: Fireflies.seconds
@@ -40,7 +40,7 @@ public enum Arrival: String, CaseIterable, Sendable {
     /// When nothing moves any more.
     public var seconds: Double {
         switch self {
-        case .starlings: Flock.Flight.number.seconds
+        case .starlings: Flock.Flight.ring.seconds
         case .butterflies: Butterflies.seconds
         case .water: Water.seconds
         case .fireflies: Fireflies.seconds

@@ -42,8 +42,14 @@ final class SwarmFlight {
 
     // MARK: what flies
 
-    /// The canvas of a number's arrival: as wide as the card, and this high around the number.
-    static let height: CGFloat = 164
+    /// The canvas of an arrival: as wide as the card, and this high around the number, or around the moon of the night page.
+    static func height(of arrival: Arrival) -> CGFloat {
+        switch arrival {
+        case .starlings: StandingFlock.height
+        case .butterflies, .water: 164
+        case .fireflies: sky
+        }
+    }
     /// The night page's sky, and half the height of its moon.
     static let sky: CGFloat = 264
     static let moon: CGFloat = 70
@@ -53,17 +59,17 @@ final class SwarmFlight {
         guard arrival == .starlings else {
             return SwarmFlight(.none, aimed: false, gap: arrival == .butterflies ? SwarmFlight.sixty : SwarmFlight.thirty, asked: asked)
         }
-        return SwarmFlight(.birds(Flock(count: 3_600, shape: .places([]), wide: 2), .number, colors: [Metric.readinessInk]),
-                           aimed: false, asked: asked)
+        // As many birds as stand around the score afterwards, in the same colour.
+        let flock = Flock(count: Flock.aroundScore, shape: .places([]), wide: 1.5)
+        return SwarmFlight(.birds(flock, .ring, colors: [Metric.readiness]), aimed: false, asked: asked)
     }
 
-    /// From here on they know the number they are flying into. `width`: the canvas's.
-    func aim(at places: [SwarmPlace], arrival: Arrival, width: CGFloat) {
+    /// From here on they know where to: into the number's strokes (`places`), or around the `score`. `width`: the canvas's.
+    func aim(at places: [SwarmPlace], around score: Int?, arrival: Arrival, width: CGFloat) {
         switch arrival {
         case .starlings:
-            guard case .birds(var flock, let flight, let colors) = kind else { return }
-            let unit = Self.height / 2
-            flock.aim(at: .places(places.map { SwarmPlace(x: $0.x / unit, y: $0.y / unit) }))
+            guard case .birds(var flock, let flight, let colors) = kind, let score else { return }
+            flock.aim(at: .ring(score: score))
             kind = .birds(flock, flight, colors: colors)
         case .butterflies: kind = .butterflies(Butterflies(places: places, width: width))
         case .water: kind = .water(Water(places: places, width: width))
@@ -402,9 +408,9 @@ extension View {
 
 extension View {
     /// The number is hidden until what flies into it at this time of day has landed. `number`: its text, in
-    /// `DashFont.leadNumber`; nil for the night page's moon.
-    func arrives(_ moment: Arrival.Moment?, _ arriving: Arriving, number: String?) -> some View {
-        modifier(ArrivesModifier(moment: moment, arriving: arriving, number: number))
+    /// `DashFont.leadNumber`; nil for the night page's moon. `score`: the number the starlings gather around.
+    func arrives(_ moment: Arrival.Moment?, _ arriving: Arriving, number: String?, around score: Int? = nil) -> some View {
+        modifier(ArrivesModifier(moment: moment, arriving: arriving, number: number, score: score))
     }
 
     /// Words under the number that show with it.
@@ -428,6 +434,7 @@ private struct ArrivesModifier: ViewModifier {
     let moment: Arrival.Moment?
     let arriving: Arriving
     let number: String?
+    let score: Int?
     /// The room for the number: the card without its padding.
     @State private var room: CGFloat = 0
 
@@ -454,9 +461,9 @@ private struct ArrivesModifier: ViewModifier {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
             .onSight(ofShare: Arriving.sliver) { arriving.numberSeen = $0 }
             .overlay {
-                if let flight = arriving.flight {
+                if let flight = arriving.flight, let moment {
                     SwarmView(flight: flight)
-                        .frame(height: number == nil ? SwarmFlight.sky : SwarmFlight.height)
+                        .frame(height: SwarmFlight.height(of: Arrival(moment.part)))
                         // Over the card's padding, to its edges.
                         .padding(.horizontal, -Space.xl)
                 }
@@ -479,10 +486,11 @@ private struct ArrivesModifier: ViewModifier {
         guard let moment = now.moment, let flight = arriving.flight else { return }
         let arrival = Arrival(moment.part)
         if orders.aim {
-            let places = now.number.map { Self.places(of: $0, room: room) } ?? []
-            // A number that can't be drawn into a picture stands there at once.
-            if now.number != nil, places.isEmpty { return arriving.finish(moment) }
-            flight.aim(at: places, arrival: arrival, width: room + 2 * Space.xl)
+            // The starlings gather around the number, and everything else flies into its strokes.
+            let places = arrival == .starlings ? [] : now.number.map { Self.places(of: $0, room: room) } ?? []
+            // Without a place to go to there is no flight: the number stands there at once.
+            if arrival == .starlings ? score == nil : now.number != nil && places.isEmpty { return arriving.finish(moment) }
+            flight.aim(at: places, around: score, arrival: arrival, width: room + 2 * Space.xl)
             arriving.played = moment.noted(played: arriving.played)
         }
         guard flight.aimedAt != nil else { return }

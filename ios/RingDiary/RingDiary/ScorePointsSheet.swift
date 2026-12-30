@@ -23,8 +23,8 @@ struct ScorePointsSheet: View {
 
     /// Starlings around the score: close together for a high one, loose for a low one, always in the score's own colour.
     private func ring(_ score: Int) -> some View {
-        FlockView(shape: .ring(score: score), colors: [request.color], gathers: true, fliesFirst: 0.6, count: 2_400)
-            .frame(height: 220)
+        FlockView(shape: .ring(score: score), colors: [request.color], gathers: true, fliesFirst: 0.6, count: Flock.aroundScore)
+            .frame(height: StandingFlock.height)
             .overlay { Text("\(score)").font(DashFont.leadNumber).foregroundStyle(Ink.primary) }
             // The heading under it says the same.
             .accessibilityHidden(true)
