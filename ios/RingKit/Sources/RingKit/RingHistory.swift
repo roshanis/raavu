@@ -191,8 +191,9 @@ public final class RingHistory {
     public func firstDay() throws -> RingDay? { try database.firstDay() }
 
     /// How many nights of the usual range are learned on `day`, for the line at the top of Today. Only in someone's first
-    /// 35 days, the days the range looks at: in them the number never goes down. Later it could, or stay below the whole for
-    /// good, when the ring stays off for some nights, and would only count the nights left out.
+    /// 35 days, the days the range looks at: in them the number doesn't go down from one morning to the next, unless a stored
+    /// night changes. Later it could, or stay below the whole for good, when the ring stays off for some nights, and would
+    /// only count the nights left out.
     public func learnedNights(_ ranges: ReadinessRanges?, on day: RingDay) throws -> Int? {
         guard let nights = ranges?.learnedNights, let first = try firstDay(),
               day.days(since: first) < Scores.rangeRecentDays + Scores.rangeBaselineDays else { return nil }

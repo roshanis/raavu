@@ -1713,6 +1713,11 @@ def test_app_and_widget_each_have_a_privacy_manifest():
          "NSPrivacyAccessedAPITypeReasons": ["CA92.1"]},
         {"NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
          "NSPrivacyAccessedAPITypeReasons": ["C617.1", "3B52.1"]}]}
+    # Nothing of what else needs a reason: the time since the start, free space, the keyboards (Codex on PR 292).
+    for path in sorted((HERE / "ios").glob("*/**/*.swift")):
+        if ".build" not in path.parts:
+            assert not re.search(r"\b(systemUptime|mach_absolute_time|volumeAvailableCapacity\w*|systemFreeSize|systemSize|statv?fs|activeInputModes)\b",
+                                 _code(path)), path.name
     # The widget reads only the keychain entry: no API that needs a reason (its code never names UserDefaults).
     assert plistlib.loads(WIDGET_PRIVACY.read_bytes()) == {**NO_TRACKING, "NSPrivacyAccessedAPITypes": []}
     for path in _widget_swift():

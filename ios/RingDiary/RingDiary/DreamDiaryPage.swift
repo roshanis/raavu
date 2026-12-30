@@ -14,6 +14,7 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     /// Nil until read, or when the file can't be read just now (`unreadable`).
     @Published private(set) var log: DreamLog?
     @Published private(set) var unreadable = false
+    @Published private(set) var tries = 0
     @Published private(set) var damaged = false
     @Published var problem: String?
     @Published private(set) var notice = RecordingNotice()
@@ -46,6 +47,12 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     }
 
     // MARK: reading and saving
+
+    /// The button on the card. Counted, because a second try that fails changes nothing else that Today could see.
+    func tryAgain(sample: Bool) {
+        tries += 1
+        load(sample: sample)
+    }
 
     func load(sample: Bool) {
         self.sample = sample
@@ -406,6 +413,8 @@ struct DreamCardKey: PreferenceKey {
 /// where 30 seconds may be too short to get to the card.
 struct DreamQuestionStay: ViewModifier {
     let day: String
+    /// Around the wake-up time, no longer the night (`DreamDiary.staysAway`).
+    let morning: Bool
     /// Today is the page that is seen.
     let pageSeen: Bool
     /// The editor is open.
@@ -414,6 +423,7 @@ struct DreamQuestionStay: ViewModifier {
     @ObservedObject private var diary = DreamDiaryModel.shared
     @State private var card = DreamCardState()
     @State private var stay = DreamStay()
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
@@ -421,6 +431,7 @@ struct DreamQuestionStay: ViewModifier {
     private struct Use: Equatable {
         let day: String
         let saved: Int?
+        let tries: Int
         let adding, writing, recording: Bool
         let notice, problem: String?
     }
@@ -428,23 +439,30 @@ struct DreamQuestionStay: ViewModifier {
     private var recording: Bool { diary.recordingSince != nil || diary.starting }
 
     private var use: Use {
-        Use(day: day, saved: diary.log?.dreams(on: day).count, adding: card.adding, writing: writing, recording: recording,
-            notice: diary.notice.text, problem: diary.problem)
+        Use(day: day, saved: diary.log?.dreams(on: day).count, tries: diary.tries, adding: card.adding, writing: writing,
+            recording: recording, notice: diary.notice.text, problem: diary.problem)
     }
 
     private var counts: Bool { pageSeen && card.inSight && !writing && !recording && !voiceOver && !switchControl }
 
-    /// Seconds by a clock that no time change moves.
-    private var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    /// Seconds by a clock that no time change moves. Not `systemUptime`: Apple wants a reason for it in `PrivacyInfo.xcprivacy`.
+    private var clock: TimeInterval { (ContinuousClock.now - Self.start) / .seconds(1) }
+    private static let start = ContinuousClock.now
 
     func body(content: Content) -> some View {
         content
             .onPreferenceChange(DreamCardKey.self) { card = $0 }
             .onChange(of: use) { _, _ in stay.startAfresh(at: clock) }
             .onChange(of: counts, initial: true) { _, on in stay.count(on, at: clock) }
+            .onChange(of: scenePhase) { _, phase in
+                // In the night every look at Raavu is a question of its own, and none takes seconds from the morning's.
+                if phase == .background, !morning { stay.startAfresh(at: clock) }
+            }
             .task(id: stay) {
                 guard let left = stay.left(at: clock) else { return }
                 do { try await Task.sleep(for: .seconds(left)) } catch { return }
+                // "Record it" was tapped in the last moment, and this page hasn't been drawn since.
+                guard counts else { return }
                 stay = DreamStay()
                 leave()
             }
@@ -493,7 +511,7 @@ struct DreamInput: View {
                 }
             } else if diary.unreadable {
                 ChartCaption(DreamWording.unreadable)
-                Button("Try again") { diary.load(sample: sample) }
+                Button("Try again") { diary.tryAgain(sample: sample) }
                     .font(DashFont.body)
             } else {
                 row {

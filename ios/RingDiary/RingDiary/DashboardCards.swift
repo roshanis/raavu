@@ -251,8 +251,9 @@ struct ScoreHero: View {
             // Mid-sync the page can be newer than the trends: no credit then, since the night's words may be the older ones.
             readiness: day.readiness == scores.first?.score ? day.readiness : nil,
             parts: leadBlock?.parts.map { (name: $0.name, value: $0.value) } ?? [],
-            flagged: leadBlock?.flagged ?? [], basis: leadBlock?.basis,
-            learning: learning != nil, day: dayISO, asleepMinutes: day.asleepMinutes,
+            flagged: leadBlock?.flagged ?? [], asksAboutRingFit: leadBlock?.asksAboutRingFit ?? false,
+            basis: leadBlock?.basis, learning: learning != nil,
+            day: dayISO, asleepMinutes: day.asleepMinutes,
             nights: trends.map { OvernightChange.Night(iso: $0.iso, asleepMinutes: $0.asleepMinutes) },
             restingHR: .init(value: day.restingHR, usual: day.restingBand),
             hrv: .init(value: day.hrv, usual: day.hrvBand),

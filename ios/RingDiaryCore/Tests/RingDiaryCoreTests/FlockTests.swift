@@ -187,6 +187,12 @@ final class FlockTests: XCTestCase {
         }
     }
 
+    /// What the guides say about it: tighter with every point from 63 up, and the same ring for every score below.
+    func testTheRingGetsTighterFromSixtyThreeUp() {
+        for score in 63...100 { XCTAssertNotEqual(Flock.Shape.ring(score: score), .ring(score: score - 1), "\(score)") }
+        for score in 0...62 { XCTAssertEqual(Flock.Shape.ring(score: score), .ring(score: 0), "\(score)") }
+    }
+
     /// Another range on Trends: the birds leave the old nights from where they are, and land on the new ones.
     func testTheyFlyFromOneShapeToAnother() {
         let week = (0..<7).map { SwarmPlace(x: Double($0) * 0.5 - 1.5, y: 0.3) }
