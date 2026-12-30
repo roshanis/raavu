@@ -255,6 +255,7 @@ for look in light dark; do
   shot "06b-activity-today-$look" activity-today
   xcrun simctl status_bar "$UDID" override --time "8:15"
   shot "07-through-the-day-$look" day       # yesterday: stress, HRV, skin temperature
+  shot "07a-daily-timeline-$look" timeline   # yesterday: heart rate, steps and stress on one clock, then the events
   # Explainer cards, opened by the app itself 0.8 s after the hero appears; the sheet's ~0.4 s
   # animation is long done within shot's 6 s.
   shot "13-card-readiness-$look" card-readiness   # the Readiness card, as a tap on its ring opens it
