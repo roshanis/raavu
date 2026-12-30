@@ -61,6 +61,60 @@ def test_the_editor_is_dark_on_the_night_page():
     assert ".preferredColorScheme(dream.dark ? .dark : nil)" in _body(PAGE, "func dreamEditor(")
 
 
+def test_the_question_leaves_only_while_it_is_seen_and_nobody_uses_it():
+    """The 30 seconds are DreamStay's (DreamDiaryTests). Here: what stops them, and what starts them again."""
+    stay = _body(PAGE, "struct DreamQuestionStay")
+    counts = " ".join(_body(stay, "private var counts").split())
+    assert "pageSeen && inSight && !writing && !recording && !voiceOver && !switchControl" in counts
+    assert "diary.recordingSince != nil || diary.starting" in _body(stay, "private var recording")
+    assert "@Published private(set) var starting = false" in MODEL
+    for word in ["day: day", "morning: morning", "saved: diary.log?", "taps: diary.taps", "writing: writing", "recording: recording",
+                 "notice: diary.notice.text", "problem: diary.problem"]:
+        assert word in _body(stay, "private var use: Use"), word
+    # A task that was cancelled never takes the question away.
+    assert "do { try await Task.sleep(for: .seconds(left)) } catch { return }" in stay
+    seen = _body(TODAY, "private var dreamPageSeen")
+    assert "nothingInFront && scenePhase == .active && !appCovered" in seen
+    # It stands on the page: a sync that moves the card doesn't start the time again.
+    assert TODAY.count("DreamQuestionStay(") == 1 and "DreamQuestionStay(" not in _body(TODAY, "var dreamCard")
+    assert "writing: newDream != nil" in TODAY
+    # A second try that fails too is a tap all the same.
+    assert PAGE.count("diary.tapped()") == 4
+    for button in ["DreamWording.write,", "DreamWording.record,", '"Try again"', "DreamWording.another"]:
+        assert "diary.tapped()" in PAGE[PAGE.index(button):][:160], button
+    # Time that ends in the moment of a tap, or as the morning begins, doesn't take the question away.
+    assert stay.index("let taps = diary.taps") < stay.index("Task.sleep(") < stay.index("guard diary.taps == taps, leave(day, morning) else { return }")
+    # With "Also at night", 25 seconds in the night would leave the next look, or the morning, only 5.
+    assert "if phase == .background, !morning { stay.startAfresh(at: clock) }" in stay
+    # Inside the TimelineView: with nothing else changing, only that is worked out again when the morning begins.
+    back = TODAY.index(".onChange(of: dreamMorning) { _, _ in dreamLeftForNow = false }")
+    assert TODAY.index("TimelineView(.everyMinute) { _ in") < back < TODAY.index(".dashPage(barAlwaysShown:")
+    assert "morning: dreamMorning" in TODAY and "DreamDiary.staysAway(" in _body(TODAY, "private var dreamMorning")
+    # Before there is a ring, the example morning opens over the question.
+    assert ".opensSheet(showingExample)" in _body(TODAY, "var noneContent")
+
+
+def test_a_question_that_left_is_not_answered():
+    leaves = _body(TODAY, "private func dreamQuestionLeaves(")
+    assert "dreamLeftDay = day" in leaves and "dreamLeftForNow = true" in leaves
+    assert leaves.index("guard day == dreamDay, morning == dreamMorning else { return false }") < leaves.index("dreamLeftDay = day")
+    assert "if !ring.isDemo, morning {" in leaves, "sample mode saves nothing"
+    # A running recording keeps its Stop button all the same.
+    assert "if asks && !dreamLeftForNow || (dreams.recordingSince != nil && !ring.isDemo)" in _body(TODAY, "var dreamCard")
+    # Neither the notification nor "I don't remember" hears of it.
+    assert "dreamSkippedDay" not in leaves and "planDreamNotices" not in leaves
+    assert "leftDayKey" not in _body(MODEL, "func answeredDays(") and "leftDayKey" not in SYNC
+    assert re.search(r"phase == \.background \{[^}]*dreamLeftForNow = false", TODAY)
+
+
+def test_the_diary_is_first_on_trends():
+    """Once the question has left Today, a dream is added there: its line stood below every chart."""
+    trends = _code(APP / "TrendsScreen.swift")
+    body = trends[trends.index("var body: some View"):trends.index("func content(")]
+    assert body.count("DreamDiaryCard(") == 1
+    assert body.index("PageHeader(") < body.index("DreamDiaryCard(") < body.index("WeekReviewCard(")
+
+
 def test_add_another_closes_by_itself():
     assert ".onChange(of: diary.log?.dreams(on: day).count) { _, _ in adding = false }" in _body(PAGE, "struct DreamQuestionCard")
 
@@ -213,6 +267,11 @@ def test_sample_mode_opens_trends_for_every_screen_trends_shows():
     shots = (ROOT / "tools/ios_screenshots.sh").read_text()
     for name in ["dream-diary", "dream-question"]:
         assert re.search(r'shot "[^"]*-\$look" %s\b' % name, shots), name
+    # The question's own picture, and what becomes of it from the night into the morning.
+    assert 'if [ "$look" = light ]; then dream_night; fi' in shots and shots.count("dream-question-night\n") == 2
+    assert 'demoScreen == "dream-question-night"' in _body(TODAY, "var dreamCard")
+    demo = SYNC[SYNC.index("private func loadDemo("):]
+    assert 'if screen == "dream-question-night" { wakeMinute = (DreamDiary.Told(Date(), calendar: calendar).minute + 121) % 1440 }' in demo
 
 
 def test_the_diary_does_not_depend_on_the_last_days():

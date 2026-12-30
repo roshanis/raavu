@@ -71,8 +71,8 @@ struct FlockView: View {
         var paths = [Path](repeating: Path(), count: colors.count * looks.count)
         for bird in birds where bird.tint < colors.count {
             let speed = max(hypot(bird.vx, bird.vy) * unit, 0.001)
-            // A stroke behind the bird, longer the faster it flies.
-            let back = min(2.6, 0.8 + speed * 0.016) / speed * unit
+            // A stroke behind the bird, longer the faster it flies. A bird that comes to rest becomes a dot little by little.
+            let back = min(2.6, 0.8 * min(1, speed / 6) + speed * 0.016) / speed * unit
             let at = CGPoint(x: middle.x + bird.x * unit, y: middle.y + bird.y * unit)
             let path = bird.tint * looks.count + bird.look.rawValue
             paths[path].move(to: at)
@@ -117,6 +117,24 @@ struct FlockView: View {
             stands = true
             flock?.settle(gathered: true)
         }
+    }
+}
+
+/// The starlings around a score, as they stand once they have landed. One picture without a clock: SwiftUI draws it again when
+/// the score or the look changes, not while the page scrolls.
+struct StandingFlock: View {
+    let score: Int
+    let color: Color
+    /// How tall and wide the picture of a ring around a score is.
+    static let height: CGFloat = 220
+
+    var body: some View {
+        Canvas { canvas, size in
+            FlockView.draw(Flock.standing(around: score).birds, colors: [color], on: canvas, size: size)
+        }
+        .frame(width: Self.height, height: Self.height)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

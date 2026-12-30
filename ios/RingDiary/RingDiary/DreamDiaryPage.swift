@@ -14,6 +14,8 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     /// Nil until read, or when the file can't be read just now (`unreadable`).
     @Published private(set) var log: DreamLog?
     @Published private(set) var unreadable = false
+    /// The taps on the question's buttons, counted at once: what a tap starts may show a moment later (`DreamQuestionStay`).
+    @Published private(set) var taps = 0
     @Published private(set) var damaged = false
     @Published var problem: String?
     @Published private(set) var notice = RecordingNotice()
@@ -28,7 +30,7 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     /// The dream the running recording becomes.
     private var pending: Dream?
     /// Between the tap on Record and the start, while iOS may ask about the microphone.
-    private var starting = false
+    @Published private(set) var starting = false
     /// When the recording started, by a clock that no time change moves.
     private var began = ContinuousClock.now
     /// How many `DreamInput`s are on the screen: only they show that the microphone runs, and stop it.
@@ -46,6 +48,8 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     }
 
     // MARK: reading and saving
+
+    func tapped() { taps += 1 }
 
     func load(sample: Bool) {
         self.sample = sample
@@ -345,6 +349,7 @@ struct DreamQuestionCard: View {
     let onSkip: () -> Void
     @ObservedObject private var diary = DreamDiaryModel.shared
     @State private var adding = false
+    @State private var inSight = false
 
     var body: some View {
         DashCard(title: DreamWording.question) {
@@ -356,8 +361,11 @@ struct DreamQuestionCard: View {
                             .font(DashFont.body)
                             .foregroundStyle(Ink.primary)
                     } trailing: {
-                        Button(DreamWording.another) { adding = true }
-                            .font(DashFont.caption.weight(.semibold))
+                        Button(DreamWording.another) {
+                            diary.tapped()
+                            adding = true
+                        }
+                        .font(DashFont.caption.weight(.semibold))
                     }
                     DreamProblem()
                 } else {
@@ -380,6 +388,79 @@ struct DreamQuestionCard: View {
             adding = false
             diary.load(sample: sample)
         }
+        .onSight(ofShare: 0.5) { inSight = $0 }
+        .preference(key: DreamInSightKey.self, value: inSight)
+    }
+}
+
+/// Whether the question's card is seen. A card that goes takes it along, and one that only moves to another place on Today
+/// doesn't start its 30 seconds again.
+struct DreamInSightKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = nextValue() || value }
+}
+
+/// Lets the question leave Today after 30 seconds without a tap (`DreamStay`). It stands on the page, not on the card, which
+/// a sync can move. The time stops while a dream is written or recorded. It never starts with VoiceOver or Switch Control,
+/// where 30 seconds may be too short to get to the card.
+struct DreamQuestionStay: ViewModifier {
+    let day: String
+    /// Around the wake-up time, no longer the night (`DreamDiary.staysAway`): the morning's question has its own 30 seconds.
+    let morning: Bool
+    /// Today is the page that is seen.
+    let pageSeen: Bool
+    /// The editor is open.
+    let writing: Bool
+    /// Takes the question of that day and part of the day away. False when it's another one by now.
+    let leave: (_ day: String, _ morning: Bool) -> Bool
+    @ObservedObject private var diary = DreamDiaryModel.shared
+    @State private var inSight = false
+    @State private var stay = DreamStay()
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+
+    /// What a tap on the card changes, and what the card says: with any of it the time starts again.
+    private struct Use: Equatable {
+        let day: String
+        let morning: Bool
+        let saved: Int?
+        let taps: Int
+        let writing, recording: Bool
+        let notice, problem: String?
+    }
+
+    private var recording: Bool { diary.recordingSince != nil || diary.starting }
+
+    private var use: Use {
+        Use(day: day, morning: morning, saved: diary.log?.dreams(on: day).count, taps: diary.taps, writing: writing,
+            recording: recording, notice: diary.notice.text, problem: diary.problem)
+    }
+
+    private var counts: Bool { pageSeen && inSight && !writing && !recording && !voiceOver && !switchControl }
+
+    /// Seconds by a clock that no time change moves. Not `systemUptime`: Apple wants a reason for it in `PrivacyInfo.xcprivacy`.
+    private var clock: TimeInterval { (ContinuousClock.now - Self.start) / .seconds(1) }
+    private static let start = ContinuousClock.now
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(DreamInSightKey.self) { inSight = $0 }
+            .onChange(of: use) { _, _ in stay.startAfresh(at: clock) }
+            .onChange(of: counts, initial: true) { _, on in stay.count(on, at: clock) }
+            .onChange(of: scenePhase) { _, phase in
+                // In the night every look at Raavu is a question of its own.
+                if phase == .background, !morning { stay.startAfresh(at: clock) }
+            }
+            .task(id: stay) {
+                let taps = diary.taps
+                guard let left = stay.left(at: clock) else { return }
+                do { try await Task.sleep(for: .seconds(left)) } catch { return }
+                // After a tap, or the change from night to morning, in the last moment this page may not have been drawn
+                // again yet. When it is, the time starts afresh.
+                guard diary.taps == taps, leave(day, morning) else { return }
+                stay = DreamStay()
+            }
     }
 }
 
@@ -425,12 +506,19 @@ struct DreamInput: View {
                 }
             } else if diary.unreadable {
                 ChartCaption(DreamWording.unreadable)
-                Button("Try again") { diary.load(sample: sample) }
-                    .font(DashFont.body)
+                Button("Try again") {
+                    diary.tapped()
+                    diary.load(sample: sample)
+                }
+                .font(DashFont.body)
             } else {
                 row {
-                    DreamButton(title: DreamWording.write, symbol: "square.and.pencil", action: onWrite)
+                    DreamButton(title: DreamWording.write, symbol: "square.and.pencil") {
+                        diary.tapped()
+                        onWrite()
+                    }
                     DreamButton(title: DreamWording.record, symbol: "mic") {
+                        diary.tapped()
                         Task { await diary.record() }
                     }
                 }

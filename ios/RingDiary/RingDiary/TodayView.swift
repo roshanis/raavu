@@ -138,6 +138,10 @@ struct TodayView: View {
     @AppStorage(DreamDiary.enabledKey) private var dreamDiary = false
     @AppStorage(DreamDiary.nightKey) private var dreamsAtNight = false
     @AppStorage(DreamDiary.skippedDayKey) private var dreamSkippedDay = ""
+    /// The morning whose question left by itself after 30 seconds (`DreamQuestionStay`).
+    @AppStorage(DreamDiary.leftDayKey) private var dreamLeftDay = ""
+    /// It left in the night: it comes back when Raavu is opened again.
+    @State private var dreamLeftForNow = false
     @ObservedObject private var dreams = DreamDiaryModel.shared
     /// The dream being written: its editor belongs to Today as a whole, never to the question's card (`dreamEditor`).
     @State private var newDream: NewDream?
@@ -284,6 +288,12 @@ struct TodayView: View {
                     .padding(.top, Space.xs)
                     .padding(.bottom, Space.xxl)
                     .onPreferenceChange(SheetOpenKey.self) { sheetOpen = $0 }
+                    .modifier(DreamQuestionStay(day: dreamDay, morning: dreamMorning, pageSeen: dreamPageSeen,
+                                                writing: newDream != nil,
+                                                leave: { dreamQuestionLeaves(day: $0, morning: $1) }))
+                    // A question that left in the night comes back for the morning, also when Raavu stays open. In here,
+                    // because only what the TimelineView draws is worked out again every minute.
+                    .onChange(of: dreamMorning) { _, _ in dreamLeftForNow = false }
                 }
                 .background(alignment: .top) {
                     if shown.nightPage {
@@ -320,7 +330,7 @@ struct TodayView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { holdMoment() }
                 // Leaving the app ends "Show today's numbers": the next look at night is the night page.
-                if phase == .background { nightNumbersDay = nil; morningOpen = false }
+                if phase == .background { nightNumbersDay = nil; morningOpen = false; dreamLeftForNow = false }
             }
             .navigationTitle(scrolled ? screenTitle : "")
             .navigationBarTitleDisplayMode(.inline)
@@ -510,14 +520,13 @@ struct TodayView: View {
     /// The question by itself, for the page without a day to choose: no readings yet.
     /// Not covered by Privacy mode: it shows how many dreams were saved, never one of them or a reading.
     @ViewBuilder var dreamCard: some View {
-        let now = Date()
-        let told = DreamDiary.Told(now, calendar: .current)
-        let day = DreamDiary.day(told, wakeMinute: ring.wakeMinute, atNight: dreamsAtNight)
-        let asks = ring.isDemo ? model.demoScreen == "dream-question"
-            : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: told.minute,
-                              wakeMinute: ring.wakeMinute, skippedDay: dreamSkippedDay, day: day)
+        let day = dreamDay
+        let minute = DreamDiary.Told(Date(), calendar: .current).minute
+        let asks = ring.isDemo ? model.demoScreen == "dream-question" || model.demoScreen == "dream-question-night"
+            : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: minute, wakeMinute: ring.wakeMinute,
+                              skippedDay: dreamSkippedDay, leftDay: dreamLeftDay, day: day)
         // A recording that runs keeps its Stop button when the question's time ends.
-        if asks || (dreams.recordingSince != nil && !ring.isDemo) {
+        if asks && !dreamLeftForNow || (dreams.recordingSince != nil && !ring.isDemo) {
             DreamQuestionCard(day: day, sample: ring.isDemo, onWrite: {
                 newDream = NewDream(dark: shownMoment(now: DashboardDates.fixedNow ?? momentClock).nightPage)
             }) {
@@ -525,6 +534,31 @@ struct TodayView: View {
                 ring.planDreamNotices()
             }
         }
+    }
+
+    /// The morning a dream told now belongs to.
+    private var dreamDay: String { DreamDiaryModel.day(DreamDiary.Told(Date(), calendar: .current)) }
+
+    /// The question is the morning's, not the night's ("Also at night").
+    private var dreamMorning: Bool {
+        DreamDiary.staysAway(minute: DreamDiary.Told(Date(), calendar: .current).minute, wakeMinute: ring.wakeMinute)
+    }
+
+    /// Whether the question's 30 seconds may count.
+    private var dreamPageSeen: Bool { nothingInFront && scenePhase == .active && !appCovered }
+
+    /// Nobody tapped the question for 30 seconds. It isn't answered, so the morning notification stays as planned.
+    /// Sample mode saves nothing.
+    private func dreamQuestionLeaves(day: String, morning: Bool) -> Bool {
+        guard day == dreamDay, morning == dreamMorning else { return false }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.5)) {
+            if !ring.isDemo, morning {
+                dreamLeftDay = day
+            } else {
+                dreamLeftForNow = true
+            }
+        }
+        return true
     }
 
     /// In place of a day's cards: a sync is running, or the read failed.
@@ -902,6 +936,7 @@ struct TodayView: View {
                 SetupMainButton(FirstSetup.haveRing) { ring.startWithRing() }
                 SetupSecondButton(ExampleMorning.open) { showingExample = true }
                     .sheet(isPresented: $showingExample) { ExampleMorningSheet() }
+                    .opensSheet(showingExample)
             }
         }
     }

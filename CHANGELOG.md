@@ -7,6 +7,9 @@ All notable changes to this project are recorded in this file. The layout follow
 ### Changed
 
 - **Good morning from 05:00.** Today's "Good morning" page now starts at 05:00, not at the wake-up time in Settings, 07:30 unless you changed it. Until then the page said "Good night". It still ends at 11:00. The starlings can come from 05:00 on too. The automatic syncs, the reminders, the widget, the Daily tags, the dream question and tonight's bedtime still go by your wake-up time.
+- **"What were you dreaming?" goes away by itself.** If you don't tap the question on Today, it leaves after 30 seconds on the screen, also once a dream is saved, and stays away for the rest of that morning. The time stops while you write or record. With VoiceOver or Switch Control on, it stays as before. To add a dream later, open Trends > Dream diary, which is now at the top of Trends ([#290](https://github.com/roshanis/raavu/issues/290)).
+- **Starlings around your Readiness.** The number on Today now stands in a ring of starlings, as in "Why this score?". The ring is tight for a high score and loose for a low one. In the morning the starlings fly in and stay. Before, they landed on the number and were gone. On other days, with Reduce Motion on and in Low Power Mode the ring is there from the start. There is none in Privacy mode or at the largest text sizes ([#290](https://github.com/roshanis/raavu/issues/290)).
+- **No circle beside the number.** In the Ambient look a faint sun over a short line stood to the right of Readiness, and it looked like a mistake. It is gone, and the faint colour behind the scores stays ([#290](https://github.com/roshanis/raavu/issues/290)).
 
 ### Fixed
 

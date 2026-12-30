@@ -1,6 +1,6 @@
 // RingDiaryCore: a flock of starlings, drawn as short strokes. The birds fly as one long body that bends, folds and thins out
-// (`SwarmBody`) and gather into a shape: Raavu's three rings on the welcome screen, one ring when the first sync is done, the
-// morning's Readiness, the step bar past the day's target. Plain arithmetic with a fixed seed, so every frame is the same on
+// (`SwarmBody`) and gather into a shape: Raavu's three rings on the welcome screen, one ring when the first sync is done, a
+// ring around Readiness, the step bar past the day's target. Plain arithmetic with a fixed seed, so every frame is the same on
 // every phone and can be tested without one.
 import Foundation
 
@@ -11,7 +11,7 @@ public struct Flock: Sendable {
         case ring(radius: Double, thickness: Double)
         /// Raavu's mark: rings that are open towards the end, from the outside in. Each has its own colour.
         case arcs([Arc])
-        /// Anything else: a number's own strokes, the dots of a chart.
+        /// Anything else: a step bar, the dots of a chart.
         case places([SwarmPlace])
 
         public struct Arc: Equatable, Sendable {
@@ -35,8 +35,8 @@ public struct Flock: Sendable {
         ])
         public static let ring = Shape.ring(radius: 0.76, thickness: 0.2)
 
-        /// Around a score from 0 to 100: a tight ring for a high one, a loose one for a low one. There is always room for
-        /// the number inside.
+        /// Around a score from 0 to 100: a tight ring for a high one, a loose one for a low one. From 62 down it stays as loose
+        /// as it gets, so there is always room for the number inside.
         public static func ring(score: Int) -> Shape {
             let thickness = min(0.44, max(0.1, 0.1 + 0.9 * Double(100 - score) / 100))
             return .ring(radius: 0.95 - thickness / 2, thickness: thickness)
@@ -199,6 +199,16 @@ public struct Flock: Sendable {
         }
     }
 
+    /// How many birds there are around a score, whatever it is.
+    public static let aroundScore = 2_400
+
+    /// The ring around a score (`Shape.ring(score:)`), with every bird where the morning's flight leaves it.
+    public static func standing(around score: Int) -> Flock {
+        var flock = Flock(count: aroundScore, shape: .ring(score: score))
+        flock.settle(gathered: true)
+        return flock
+    }
+
     private var air: Air { air(at: time) }
     /// Once all birds are in the shape there is no body to work out.
     private func air(at time: Double) -> Air {
@@ -260,28 +270,30 @@ public struct Flock: Sendable {
 
     // MARK: a flight that ends
 
-    /// The birds come, gather, and become what stands there: a number, the step bar, the dots of a chart.
+    /// The birds come, gather, and become what stands there: the step bar, the dots of a chart. Or they stay.
     public struct Flight: Equatable, Sendable {
         /// They stay loose for this long, in seconds.
         public let loose: Double
+        /// What they make is the birds themselves, and they don't fade away.
+        public var stays = false
 
-        /// The morning's Readiness.
-        public static let number = Flight(loose: 1.2)
+        /// The ring around the morning's Readiness.
+        public static let ring = Flight(loose: 1.2, stays: true)
         /// The step bar, once a day past the day's target.
         public static let steps = Flight(loose: 3)
         /// The nights on Trends.
         public static let nights = Flight(loose: 0.6)
 
         static let fade = 0.9
-        /// When what they gathered into shows, and when nothing is drawn any more.
+        /// When what they gathered into, or around, shows, and when nothing moves any more.
         public var lands: Double { loose + Flock.gatherSeconds + 0.3 }
-        public var seconds: Double { lands + Self.fade }
+        public var seconds: Double { stays ? loose + Flock.gatherSeconds + Flock.settleSeconds : lands + Self.fade }
 
         public func gathers(at elapsed: Double) -> Bool { elapsed >= loose }
         /// 0 to 1: how much of the birds is seen. `flown`: how long they have been in the air, which in the morning can be
         /// longer, while last night is read.
         public func strength(at elapsed: Double, flown: Double) -> Double {
-            Swarm.eased(flown / 0.4) * (1 - Swarm.eased((elapsed - lands) / Self.fade))
+            Swarm.eased(flown / 0.4) * (stays ? 1 : 1 - Swarm.eased((elapsed - lands) / Self.fade))
         }
     }
 
