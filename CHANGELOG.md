@@ -4,8 +4,18 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Added
+
+- **Settings on every tab.** The gear that opens Settings is at the top of Today and Trends too, not only of the Ring tab. The app's texts that named the way there say "Raavu's Settings" now ([#243](https://github.com/roshanis/raavu/issues/243)). <!-- tour: settings -->
+- **Help and feedback in Settings.** An email address, our website and Check setup are together near the end of Settings, with a line on sending feedback from the TestFlight app. A tap opens your mail app or your browser; Raavu itself still sends nothing over the internet ([#242](https://github.com/roshanis/raavu/issues/242)). <!-- tour: help -->
+- **Privacy policy and terms.** Under About, at the end of Settings. A tap opens them in your browser ([#293](https://github.com/roshanis/raavu/issues/293)). <!-- tour: policy -->
+- **How to wear your ring.** Charge it first, which finger, which way round and how snug, as the ring's maker advises. Setup shows it under the ring you saved, and it stays on the Ring tab ([#238](https://github.com/roshanis/raavu/issues/238)). <!-- tour: wearing -->
+- **Cancel while a ring connects.** In setup and on the Ring tab. Nothing is saved, Raavu sends the ring neither the time nor any settings, and the list is there again ([#230](https://github.com/roshanis/raavu/issues/230)). <!-- tour: cancel-connecting -->
+- **Where you are in setup.** The ring's screens say "Step 1 of 3", "Step 2 of 3" and "Step 3 of 3" above the title ([#230](https://github.com/roshanis/raavu/issues/230)). <!-- tour: none, a part of setup -->
+
 ### Changed
 
+- **"Use this ring?" says what happens to your readings.** Those you have stay, and the new ring's are added to them. If it's someone else's ring, their readings would mix with yours ([#295](https://github.com/roshanis/raavu/issues/295)).
 - **Raavu's own texts no longer name the ring's maker.** Setup says "the R09 ring". The report for your doctor and new entries in Apple Health name the R09 without its maker. Entries already in Health can keep the maker's name until they are replaced or removed. A ring still shows by the name it sends, such as "COLMI Ring 2" ([#291](https://github.com/roshanis/raavu/issues/291)).
 
 ### Removed

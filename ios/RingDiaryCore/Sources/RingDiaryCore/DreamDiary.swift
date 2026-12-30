@@ -321,7 +321,7 @@ public enum DreamWording {
     public static let delete = "Delete"
     public static let deleteTitle = "Delete this dream?"
     public static let deleteNote = "Its words and its recording are deleted from this iPhone. It can't be undone."
-    public static let empty = "No dreams yet. Turn on \"\(switchTitle)\" in Ring tab > Settings, or add one here."
+    public static let empty = "No dreams yet. Turn on \"\(switchTitle)\" in Raavu's Settings, or add one here."
     public static let kept = "Raavu keeps your dreams on this iPhone and sends them nowhere. If the iPhone is backed up to iCloud or a computer, they are in that backup, like the rest of Raavu's data. They are part of no score, and Raavu doesn't interpret them."
 
     public static let switchTitle = "Ask about dreams"

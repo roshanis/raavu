@@ -3,8 +3,8 @@ import RingDiaryCore
 import SwiftUI
 
 /// The three tabs, once there is something to show: Today (how am I today?), Trends (the last 7 or 30
-/// days) and Ring (the ring and its battery, with Settings behind a button). Trends and the battery don't depend on the
-/// chosen day, so the tabs share one DashboardModel.
+/// days) and Ring (the ring and its battery). Each has the gear that opens Settings. Trends and the battery don't depend on
+/// the chosen day, so the tabs share one DashboardModel.
 enum AppTab: Hashable {
     case today, trends, ring
 }
@@ -16,13 +16,17 @@ struct MainTabs: View {
     @State var tab: AppTab = .today
     /// Experiments and habits, opened from its line on Today.
     @State var showExperiments = false
+    /// The tab whose gear opened Settings, over that tab's page; nil while it is closed. Settings belongs to no tab, so
+    /// going to another one closes it (`closeSettings`).
+    @State private var settingsTab: AppTab?
     @State private var news: [Feature] = []
     @State private var showingNews = false
     @AppStorage(CheckInFirst.openDayKey) private var scoresOpenDay = ""
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Trends and the Ring tab aren't covered for the check-in: a check-in after them is not before the score.
-    private func noteOtherTab() {
+    /// Trends, the Ring tab and Settings (its file with all your days holds the scores) aren't covered for the check-in: a
+    /// check-in after them is not before the score.
+    private func noteOpenPage() {
         if !model.isDemo, let day = DashboardDates.wallDay(Date()) { scoresOpenDay = CheckInFirst.noted(day, was: scoresOpenDay) }
     }
 
@@ -33,19 +37,33 @@ struct MainTabs: View {
                dash.days.contains(today) {
                 dash.choose(today, store: ring.dashboardStore)
             }
+            if next != tab { closeSettings() }
             tab = next
         })
     }
 
+    private func showingSettings(_ on: AppTab) -> Binding<Bool> {
+        Binding(get: { settingsTab == on }, set: { open in
+            if open { settingsTab = on } else if settingsTab == on { settingsTab = nil }
+        })
+    }
+
+    /// Before another tab shows. Not while Settings holds something unfinished, which would go with the page: a filled-in
+    /// report for the doctor, or what is open on top, such as the share sheet with a message being written.
+    private func closeSettings() {
+        if !DoctorReportModel.isFilledIn, !UIApplication.shared.hasOpenSheet { settingsTab = nil }
+    }
+
     var body: some View {
         TabView(selection: tabSelection) {
-            TodayView(dash: dash, showExperiments: $showExperiments, inFront: tab == .today && !showingNews)
+            TodayView(dash: dash, showExperiments: $showExperiments, showingSettings: showingSettings(.today),
+                      inFront: tab == .today && !showingNews)
                 .tabItem { Label("Today", systemImage: "sun.max") }
                 .tag(AppTab.today)
-            TrendsScreen(dash: dash, inFront: tab == .trends && !showingNews)
+            TrendsScreen(dash: dash, showingSettings: showingSettings(.trends), inFront: tab == .trends && !showingNews)
                 .tabItem { Label("Trends", systemImage: "chart.line.uptrend.xyaxis") }
                 .tag(AppTab.trends)
-            RingScreen(dash: dash)
+            RingScreen(dash: dash, showingSettings: showingSettings(.ring))
                 .tabItem { Label("Ring", systemImage: "circle.circle") }
                 .tag(AppTab.ring)
         }
@@ -64,7 +82,8 @@ struct MainTabs: View {
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
                  "trends-scores", "trends-scores-low", "dream-diary": tab = .trends
-            case "battery", "ring-section", "settings", "settings-display", "settings-about", "features", "ring-backups", "ring-delete", "doctor-report": tab = .ring
+            case "battery", "ring-section", "ring-wearing", "settings", "settings-display", "settings-help", "settings-about", "features",
+                 "ring-backups", "ring-delete", "doctor-report": tab = .ring
             default: break
             }
         }
@@ -74,17 +93,20 @@ struct MainTabs: View {
         .onChange(of: ring.requestedTab, initial: true) { _, requested in
             guard let requested else { return }
             if requested == .today { showExperiments = false }
+            closeSettings()
             tab = requested
             ring.requestedTab = nil
         }
         // Coming from another tab counts as well: it may have been open since the day before.
-        .onChange(of: tab) { _, _ in noteOtherTab() }
-        .onChange(of: scenePhase) { _, _ in if tab != .today { noteOtherTab() } }
+        .onChange(of: tab) { _, _ in noteOpenPage() }
+        .onChange(of: settingsTab) { _, _ in noteOpenPage() }
+        .onChange(of: scenePhase) { _, _ in if tab != .today || settingsTab == .today { noteOpenPage() } }
         // A tap on the home screen widget: Today, on the day the tile showed. Opening the app this way runs
         // exactly what opening it from its icon runs; no sync rule changes.
         .onOpenURL { url in
             guard WidgetShare.opensToday(url) else { return }
             showExperiments = false
+            closeSettings()
             tab = .today
             dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)
         }
@@ -116,6 +138,8 @@ struct TodayView: View {
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var dash: DashboardModel
     @Binding var showExperiments: Bool
+    /// The Settings page, opened by the gear.
+    @Binding var showingSettings: Bool
     /// This tab is the one on screen.
     var inFront = true
     /// Ask Raavu's sheet, from the toolbar.
@@ -316,15 +340,18 @@ struct TodayView: View {
                 }
                 // Ask Raavu: only on this phone's own data, and never while the numbers are hidden.
                 if askOffered(shownMoment(now: DashboardDates.fixedNow ?? momentClock)) {
-                    ToolbarItem(placement: .primaryAction) {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button { asking = true } label: {
                             Image(systemName: "sparkles")
                         }
                         .accessibilityLabel("Ask Raavu")
                     }
                 }
+                // Last, so it is in the corner with and without Ask Raavu, as on the other tabs.
+                ToolbarItem(placement: .topBarTrailing) { SettingsButton(showsTitle: false) { showingSettings = true } }
             }
             .navigationDestination(isPresented: $showExperiments) { ExperimentsPage(dash: dash) }
+            .navigationDestination(isPresented: $showingSettings) { SettingsPage() }
             .sheet(isPresented: $asking) { askSheet() }
             .onChange(of: privacyMode) { _, hidden in if hidden { asking = false } }
         }
@@ -550,7 +577,7 @@ struct TodayView: View {
 
     /// Nothing is in front of this page: no other tab, page or sheet.
     private var nothingInFront: Bool {
-        inFront && !showExperiments && !asking && shownRevision == nil && newDream == nil && !sheetOpen
+        inFront && !showExperiments && !showingSettings && !asking && shownRevision == nil && newDream == nil && !sheetOpen
     }
 
     /// Whether today's starlings may rise from the step bar: this page is in front, and it was read after the last sync's

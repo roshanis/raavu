@@ -198,7 +198,7 @@ DEMO="" shot 01-setup
 # Its next screens, with a made-up ring (RingSyncModel.loadDemoSetup).
 for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
-  for page in ready looking nothing refused ring another lookalikes connecting failed syncing unfinished clock-pending settings-pending synced example tour tour-2 tour-3 tour-4 today-no-ring today-first-day; do
+  for page in ready looking nothing refused ring another lookalikes connecting failed syncing unfinished clock-pending settings-pending synced example tour tour-2 tour-3 tour-4 tour-5 today-no-ring today-first-day; do
     DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01-setup-$page-$look"
   done
 done
@@ -297,14 +297,18 @@ for look in light dark; do
   # Ring tab
   shot "09-battery-$look" battery           # the ring's status, battery level, drain and time left
   shot "11-ring-section-$look" ring-section  # the Ring section, filled with made-up values
+  shot "11k-ring-wearing-$look" ring-wearing  # How to wear your ring, from its row in that section
   shot "11-settings-$look" settings         # the Settings page: Mornings and Notifications
   shot "11a-settings-display-$look" settings-display   # its Display section, with a note under a switch
+  shot "11j-settings-help-$look" settings-help   # Help and feedback: Check setup, the email address and the website
   shot "11g-settings-about-$look" settings-about   # About: the version, its date and what's new
   shot "11i-features-$look" features   # What Raavu can do: the whole list
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
   shot "11e-settings-largest-$look" settings
   shot "11f-ring-section-largest-$look" ring-section
   shot "11h-settings-about-largest-$look" settings-about
+  shot "11j2-settings-help-largest-$look" settings-help
+  shot "11k2-ring-wearing-largest-$look" ring-wearing
   xcrun simctl ui "$UDID" content_size large
   shot "11c-ring-backups-$look" ring-backups  # Your backups (sample mode: a fixed folder name and last backup)
   shot "11d-ring-delete-$look" ring-delete    # the Delete all my data page

@@ -121,7 +121,7 @@ final class SetupCheckTests: XCTestCase {
             "CHECK    Last sync: this iPhone has never synced with the ring",
             "CHECK    Overnight logging: not known; a full sync reads the ring's settings",
             "OK       Database: opens, integrity check ok",
-            "CHECK    Backups: no folder chosen (Ring tab > Settings > Your backups)", "1 problem, 3 to check."])
+            "CHECK    Backups: no folder chosen (Raavu's Settings > Your backups)", "1 problem, 3 to check."])
         assertText(facts(problem: .bluetoothNotAllowed, db: false, backup: nil), [
             "OK       Ring: chosen on this iPhone",
             "PROBLEM  Ring link: Bluetooth is not allowed for Raavu (turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth)",

@@ -72,7 +72,7 @@ public enum TonightBedtime {
             guard fromNoon(bed) < fromNoon(last) else { return nil }
         }
         let caption = "The \(DashboardWording.shortDuration(needMinutes)) sleep need, counted back from the "
-            + "\(AutoSyncPolicy.clock(wake)) wake-up time in Ring tab > Settings."
+            + "\(AutoSyncPolicy.clock(wake)) wake-up time in Raavu's Settings."
         return Line(minute: bed, value: AutoSyncPolicy.clock(bed), caption: caption)
     }
 

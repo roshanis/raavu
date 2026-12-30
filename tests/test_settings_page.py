@@ -15,6 +15,7 @@ def _code(path: Path) -> str:
 
 RING = _code(APP / "RingScreen.swift")
 PAGE = _code(APP / "SettingsPage.swift")
+HELP = _code(APP / "HelpSection.swift")
 LAYOUT = _code(CORE / "SettingsLayout.swift")
 
 # Each part and what draws it on the page.
@@ -22,7 +23,7 @@ PARTS = {
     "mornings": "MorningsSection()", "notifications": "NotificationsSection()", "dreams": "DreamSection()",
     "display": 'Text("Display")',
     "health": "HealthSection()", "allDays": "AllDaysSection()", "doctorReport": "DoctorReportSection()",
-    "yourBackups": "BackupSection(", "setupCheck": "SetupCheckSection()", "deleteAll": "DeleteAllSection()",
+    "yourBackups": "BackupSection(", "help": "HelpSection()", "deleteAll": "DeleteAllSection()",
     "about": 'Text("About")',
 }
 
@@ -37,17 +38,62 @@ def test_the_page_draws_every_part_once_in_the_layouts_order():
         assert drawn not in RING, name
 
 
-def test_the_ring_tab_keeps_the_ring_and_opens_settings_with_a_labelled_button():
+def test_the_ring_tab_keeps_the_ring():
     for part in ("RingStatusHeader(", "RingSettingsSection()"):
         assert part in RING, part
         assert part not in PAGE, part
-    button = RING[RING.index("ToolbarItem("):]
-    assert button.index("showingSettings = true") < button.index('Label(SettingsLayout.title, systemImage: "gearshape")')
-    assert ".labelStyle(.titleAndIcon)" in button[:button.index(".navigationTitle(")]
-    assert ".navigationDestination(isPresented: $showingSettings) { SettingsPage() }" in RING
     ring_section = _code(APP / "RingSettingsSection.swift")
     for moved in ("Wake-up time", "Morning reminder", "Weekly summary", "DriftNotice", "ownNeed"):
         assert moved not in ring_section, moved
+
+
+def test_the_same_gear_opens_settings_on_every_tab():
+    """Nobody looks for a morning reminder under "Ring" (#243)."""
+    button = PAGE[PAGE.index("struct SettingsButton"):PAGE.index("struct SettingsPage")]
+    # With and without its word: VoiceOver reads the label's title either way.
+    assert button.count('Label(SettingsLayout.title, systemImage: "gearshape")') == 1
+    assert "if showsTitle { label.labelStyle(.titleAndIcon) } else { label.labelStyle(.iconOnly) }" in button
+    today, trends = _code(APP / "TodayView.swift"), _code(APP / "TrendsScreen.swift")
+    for screen, gear in ((RING, "SettingsButton {"), (trends, "SettingsButton {"), (today, "SettingsButton(showsTitle: false) {")):
+        assert screen.count("ToolbarItem(placement: .topBarTrailing) { " + gear + " showingSettings = true } }") == 1
+        assert screen.count(".navigationDestination(isPresented: $showingSettings) { SettingsPage() }") == 1
+        assert "@Binding var showingSettings: Bool" in screen
+    # The last item of Today's bar, inside no condition: there also when Ask Raavu isn't.
+    bar = today[today.index("            .toolbar {"):]
+    bar = bar[:bar.index("            }\n            .navigationDestination(")]
+    assert bar.index("asking = true") < bar.index("\n                ToolbarItem(placement: .topBarTrailing) { SettingsButton(")
+    # It belongs to no tab: going to another one closes it, by a tap on the tab, a notification or the widget.
+    tabs = today[today.index("struct MainTabs"):today.index("enum PullToSync")]
+    for name in ("today", "trends", "ring"):
+        assert tabs.count(f"showingSettings: showingSettings(.{name})") == 1, name
+    assert "if open { settingsTab = on } else if settingsTab == on { settingsTab = nil }" in tabs
+    assert "            if next != tab { closeSettings() }\n            tab = next\n" in tabs
+    assert "            closeSettings()\n            tab = requested\n" in tabs
+    opened = tabs[tabs.index(".onOpenURL"):]
+    assert "            closeSettings()\n            tab = .today\n" in opened
+    # Not with something unfinished in it: a filled-in report for the doctor, kept nowhere else, or a share sheet on top.
+    close = tabs[tabs.index("private func closeSettings()"):tabs.index("var body: some View")]
+    assert "if !DoctorReportModel.isFilledIn, !UIApplication.shared.hasOpenSheet { settingsTab = nil }" in close
+    report = _code(APP / "DoctorReportPage.swift")
+    assert "static weak var current: DoctorReportModel?" in report and report.count("DoctorReportModel.current = report") == 1
+    assert "static var isFilledIn: Bool { current.map { !$0.name.isEmpty || $0.length != .days30 } ?? false }" in report
+    assert ".contains { $0.rootViewController?.presentedViewController != nil }" in report
+    assert tabs.count("closeSettings()") == 4
+
+
+def test_help_opens_only_on_a_tap_and_sends_nothing_itself():
+    """The words and both addresses are HelpWording's (SettingsLayoutTests)."""
+    assert HELP.index('"Check setup"') < HELP.index("HelpWording.emailLink") < HELP.index("HelpWording.websiteLink")
+    assert "Link(destination: url) {" in HELP
+    # The privacy policy and the terms, near the top of About, before its long paragraphs (#293).
+    about = PAGE[PAGE.index("NavigationLink(FeatureTour.title)"):PAGE.index("ForEach(SettingsLayout.about")]
+    assert about.index("url: HelpWording.privacyLink)") < about.index("url: HelpWording.termsLink)")
+    app = {path.name: _code(path) for path in APP.glob("*.swift")}
+    assert [name for name, code in app.items() if "Link(destination:" in code or "openURL" in code] == ["HelpSection.swift"]
+    # The only addresses in the app; iPhone Settings is opened by its own URL.
+    core = {path.name: _code(path) for path in CORE.glob("*.swift")}
+    links = re.compile(r"mailto:|https?://")
+    assert [name for name, code in {**app, **core}.items() if links.search(code)] == ["HelpWording.swift"]
 
 
 def test_refused_notifications_are_said_beside_the_switches():
@@ -82,12 +128,14 @@ def test_no_text_sends_anyone_to_the_ring_tab_for_a_moved_setting():
         assert not re.search(r"Ring(?: tab)?(?: >|,) \**" + moved, text), path.name
 
 
-def test_the_phones_own_settings_are_called_iphone_settings():
-    """With a page of Raavu's own called Settings, "Settings > Bluetooth" alone could mean either."""
+def test_every_path_says_whose_settings_it_means():
+    """Both have Notifications, Display and Apple Health, so "Settings > Notifications" alone could mean either. The gear is on
+    every tab, so no text sends anyone to the Ring tab for it."""
     for path in [*APP.glob("*.swift"), *CORE.glob("*.swift")]:
         for line in _code(path).splitlines():
             for text in re.findall(r'"((?:[^"\\]|\\.)*)"', line):
-                assert not re.search(r"(?<!iPhone )(?<!tab > )\bSettings(?: >|, Raavu)", text), f"{path.name}: {text}"
+                assert not re.search(r"(?<!iPhone )(?<!Raavu's )\bSettings(?: >|, Raavu)", text), f"{path.name}: {text}"
+                assert "tab > Settings" not in text, f"{path.name}: {text}"
 
 
 def test_the_rows_symbol_column_grows_with_the_text_size():

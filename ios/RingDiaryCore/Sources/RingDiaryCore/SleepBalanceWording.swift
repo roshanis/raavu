@@ -46,7 +46,7 @@ public enum SleepBalanceWording {
         // and 9 hours, so the two can differ. The line names the nights the need comes from (docs/SCORES.md
         // "Sleep debt and regularity").
         if needIsOwn {
-            return band + " Measured against your own sleep need of \(needText) a night (Ring tab > Settings > Your sleep need)."
+            return band + " Measured against your own sleep need of \(needText) a night (Raavu's Settings > Your sleep need)."
         }
         let basis = needIsPersonal
             ? "Measured against a need of \(needText) a night (the middle length of your nights in the 4 weeks "
@@ -114,7 +114,7 @@ public enum SleepBalanceWording {
     public static func shortUsualHint(usual: Int) -> String {
         "Your usual night lately is \(DashboardWording.shortDuration(usual)). That may be less than your body "
             + "needs: in sleep lab studies, people given room to sleep slept about an hour more than their habit on average. "
-            + "You can set your own sleep need in Ring tab > Settings."
+            + "You can set your own sleep need in Raavu's Settings."
     }
 
     public static let pictureTitle = "Last 14 nights"

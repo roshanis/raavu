@@ -486,7 +486,7 @@ final class TodayPageTests: XCTestCase {
         verifyYourDay(try XCTUnwrap(evening.yourDay), label: "Evening")
         let eveningTonight = try XCTUnwrap(evening.tonight)
         XCTAssertTrue(eveningTonight.bedWindow.hasSuffix("– 07:30"), "Evening tonight window must end at wake 07:30: \(eveningTonight.bedWindow)")
-        XCTAssertFalse(eveningTonight.caption.contains("Ring tab > Settings"))
+        XCTAssertFalse(eveningTonight.caption.contains("Settings"))
         let eveningBattery = try XCTUnwrap(evening.tonightBattery)
         let chicagoTZ = try XCTUnwrap(EngineBridge.resolveTimeZone("America/Chicago"))
         let eveningNowWall = try XCTUnwrap(WallMinute(instant: Date(timeIntervalSince1970: Double(eveningUnix)), timeZone: chicagoTZ))
@@ -1087,7 +1087,7 @@ final class TodayPageTests: XCTestCase {
     func testAndroidWordingHasNoIPhoneOrUnavailableSettingsReferences() async throws {
         // Point 14 / C6 + Point 5 + Addition D: every Android wording override, paired candidate note,
         // and generated bedtime/shortUsual string must avoid iPhone-only terms ("iPhone", "Control Center"),
-        // phone-specific Settings paths for Bluetooth-off, and unavailable Part 4 "Ring tab > Settings".
+        // phone-specific Settings paths for Bluetooth-off, and the unavailable Part 4 "Raavu's Settings".
         XCTAssertEqual(
             AndroidWording.bluetoothOff,
             "Bluetooth is off. Turn it on in Quick Settings or in Android's Settings."
@@ -1101,7 +1101,7 @@ final class TodayPageTests: XCTestCase {
             let text = try XCTUnwrap(AndroidWording.syncProblemText(for: problem))
             XCTAssertFalse(text.contains("iPhone"), "\(problem) must not mention iPhone: \(text)")
             XCTAssertFalse(text.contains("Control Center"), "\(problem) must not mention Control Center: \(text)")
-            XCTAssertFalse(text.contains("Ring tab > Settings"), "\(problem) must not mention unavailable Settings: \(text)")
+            XCTAssertFalse(text.contains("Raavu's Settings"), "\(problem) must not mention unavailable Settings: \(text)")
         }
 
         // Point 5: candidateNote routes through AndroidWording ("Paired to this phone", never "iPhone").
@@ -1160,12 +1160,12 @@ final class TodayPageTests: XCTestCase {
             use24HourClock: true, useImperialUnits: false, alwaysOpen: false
         ).data)
         let shortHint = try XCTUnwrap(page.lastNight?.sleepBalance?.shortUsualHint)
-        XCTAssertFalse(shortHint.contains("Ring tab > Settings"), "shortUsualHint must not point to unavailable Settings: \(shortHint)")
+        XCTAssertFalse(shortHint.contains("Settings"), "shortUsualHint must not point to unavailable Settings: \(shortHint)")
         if let bt = page.lastNight?.tonightBedtime {
-            XCTAssertFalse(bt.caption.contains("Ring tab > Settings"), "tonightBedtime caption must not point to unavailable Settings: \(bt.caption)")
+            XCTAssertFalse(bt.caption.contains("Settings"), "tonightBedtime caption must not point to unavailable Settings: \(bt.caption)")
         }
         if let tonight = page.tonight {
-            XCTAssertFalse(tonight.caption.contains("Ring tab > Settings"), "tonight caption must not point to unavailable Settings: \(tonight.caption)")
+            XCTAssertFalse(tonight.caption.contains("Settings"), "tonight caption must not point to unavailable Settings: \(tonight.caption)")
         }
     }
 

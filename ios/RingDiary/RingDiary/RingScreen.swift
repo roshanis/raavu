@@ -3,15 +3,17 @@ import SwiftUI
 
 /// The Ring tab holds the ring only: its status and battery at the top, with Sync now; then
 /// choosing the ring, Ring nearby and what it records. Everything else is on the Settings page, which
-/// the button at the top opens (`SettingsPage`).
+/// the gear at the top opens (`SettingsPage`), as it does on Today and Trends.
 /// Every button calls the same RingSyncModel or SummaryModel action as before the design pass.
 struct RingScreen: View {
     @EnvironmentObject var model: SummaryModel
     @EnvironmentObject var ring: RingSyncModel
     @ObservedObject var dash: DashboardModel
     @State var scrolled = false
-    /// The Settings page, opened by the button at the top (and by the sample screens that show it).
-    @State private var showingSettings = false
+    /// The Settings page, opened by the gear at the top (and by the sample screens that show it).
+    @Binding var showingSettings: Bool
+    /// Sample mode only: opens How to wear your ring.
+    @State private var demoWearing = false
 
     var body: some View {
         NavigationStack {
@@ -50,21 +52,15 @@ struct RingScreen: View {
                         showingSettings = true
                         return
                     }
-                    guard screen == "ring-section" else { return }
+                    guard screen == "ring-section" || screen == "ring-wearing" else { return }
                     try? await Task.sleep(for: .milliseconds(600))
-                    proxy.scrollTo("ring", anchor: .top)
+                    if screen == "ring-wearing" { demoWearing = true } else { proxy.scrollTo("ring", anchor: .top) }
                 }
             }
             .navigationDestination(isPresented: $showingSettings) { SettingsPage() }
+            .navigationDestination(isPresented: $demoWearing) { WearingPage() }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingSettings = true
-                    } label: {
-                        Label(SettingsLayout.title, systemImage: "gearshape")
-                            .labelStyle(.titleAndIcon)
-                    }
-                }
+                ToolbarItem(placement: .topBarTrailing) { SettingsButton { showingSettings = true } }
             }
             .navigationTitle(scrolled ? "Ring" : "")
             .navigationBarTitleDisplayMode(.inline)

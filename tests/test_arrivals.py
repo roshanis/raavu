@@ -132,9 +132,9 @@ def test_nothing_is_drawn_that_nobody_sees():
         assert "isLowPowerModeEnabled" not in page
     # Nor behind another tab, a page or a sheet.
     assert ".environment(\\.pageInFront, nothingInFront)" in TODAY
-    assert "TrendsScreen(dash: dash, inFront: tab == .trends && !showingNews)" in TODAY
+    assert "TrendsScreen(dash: dash, showingSettings: showingSettings(.trends), inFront: tab == .trends && !showingNews)" in TODAY
     trends = _code(APP / "TrendsScreen.swift")
-    assert ".environment(\\.pageInFront, inFront && !showDreams && !showExperiments && !sheetOpen)" in trends
+    assert ".environment(\\.pageInFront, inFront && !showDreams && !showExperiments && !showingSettings && !sheetOpen)" in trends
     nights = _body(VIEW, "struct NightBirds")
     assert "let seen = inSight && pageInFront && scenePhase == .active && !appCovered && !reduceMotion" in nights
     assert nights.count("return flying = false") == 2, "nowhere to land, or nobody looking"

@@ -3,12 +3,26 @@ import RingKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Settings page, opened by the button at the top of the Ring tab: everything that is not the ring itself,
+/// Opens the Settings page: the same gear in the same corner of Today, Trends and the Ring tab. On Today without its word,
+/// because the day and Ask Raavu stand in that bar too; VoiceOver says "Settings" on all three.
+struct SettingsButton: View {
+    var showsTitle = true
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            let label = Label(SettingsLayout.title, systemImage: "gearshape")
+            if showsTitle { label.labelStyle(.titleAndIcon) } else { label.labelStyle(.iconOnly) }
+        }
+    }
+}
+
+/// The Settings page, opened by that gear on any tab: everything that is not the ring itself,
 /// in the order of `SettingsLayout.Part`. Moved here from the Ring tab in 0.6.0 with the same actions.
 struct SettingsPage: View {
     /// Sample mode's screens that show this page or something on it.
     static let demoScreens: Set<String> = ["settings", "settings-display", "ring-backups", "ring-delete",
-                                           "settings-about", "features",
+                                           "settings-help", "settings-about", "features",
                                            "doctor-report"]
 
     @EnvironmentObject var model: SummaryModel
@@ -101,13 +115,15 @@ struct SettingsPage: View {
 
                 BackupSection(backups: ring.backups, choosing: $pickingBackups, restoring: $pickingRestoreFile)
 
-                SetupCheckSection()
+                HelpSection()
 
                 DeleteAllSection()
 
                 Section {
                     ReleaseRows()
                     NavigationLink(FeatureTour.title) { FeatureListPage() }
+                    AddressLink(title: HelpWording.privacyTitle, address: HelpWording.privacy, symbol: "hand.raised", url: HelpWording.privacyLink)
+                    AddressLink(title: HelpWording.termsTitle, address: HelpWording.terms, symbol: "doc.plaintext", url: HelpWording.termsLink)
                     if let line = AppExpiry.message(AppExpiry.status(expiration: model.appExpiryDate)) {
                         Label {
                             Text(line)
@@ -131,6 +147,7 @@ struct SettingsPage: View {
                 try? await Task.sleep(for: .milliseconds(800))
                 switch screen {
                 case "settings-display": proxy.scrollTo("display", anchor: .top)
+                case "settings-help": proxy.scrollTo("help", anchor: .top)
                 case "settings-about": proxy.scrollTo("about", anchor: .top)
                 case "ring-backups": proxy.scrollTo("backups", anchor: .top)
                 case "doctor-report": proxy.scrollTo("doctor", anchor: .top)

@@ -49,7 +49,7 @@ public enum FeatureTour {
                     place: "Today", symbol: "text.bubble"),
             Feature(id: "dreams", title: "Dream diary",
                     line: "Write down or record a dream when you wake up. Off until you turn it on.",
-                    place: "Ring tab > Settings > Ask about dreams", symbol: "moon.stars"),
+                    place: "Raavu's Settings > Ask about dreams", symbol: "moon.stars"),
             Feature(id: "bedtime", title: "Tonight's bedtime",
                     line: "In the evening, Raavu suggests a bedtime from your own sleep need.",
                     place: "Today, in the evening", symbol: "bed.double"),
@@ -77,33 +77,50 @@ public enum FeatureTour {
                     place: "Touch and hold the Home Screen or the Lock Screen", symbol: "square.grid.2x2"),
             Feature(id: "reminders", title: "Reminders",
                     line: "A morning reminder and a weekly summary. Both are off until you turn them on.",
-                    place: "Ring tab > Settings > Notifications", symbol: "bell"),
+                    place: "Raavu's Settings > Notifications", symbol: "bell"),
             Feature(id: "raised-heart-rate", title: "Minutes of raised heart rate",
                     line: "An estimate on the Activity card, with your heart rate read every 5 or 10 minutes.",
                     place: "Ring tab > Sensor logging settings", symbol: "heart.text.square", since: "0.7.3"),
             Feature(id: "watch-workouts", title: "Apple Watch workouts",
                     line: "See your watch's workouts on the day you did them. Off until you turn it on.",
-                    place: "Ring tab > Settings > Apple Health", symbol: "applewatch", since: "0.7.3"),
+                    place: "Raavu's Settings > Apple Health", symbol: "applewatch", since: "0.7.3"),
             Feature(id: "display", title: "Your own look",
                     line: "Pick your units and the Ambient or Plain look, or hide stress and calories.",
-                    place: "Ring tab > Settings > Display", symbol: "slider.horizontal.3"),
+                    place: "Raavu's Settings > Display", symbol: "slider.horizontal.3"),
         ]),
-        Page(title: "Your data and your ring", features: [
+        Page(title: "Your data", features: [
             Feature(id: "privacy", title: "Privacy mode and App lock",
                     line: "Hide your numbers, or open Raavu only with Face ID, Touch ID or your passcode.",
-                    place: "Ring tab > Settings > Display", symbol: "lock"),
+                    place: "Raavu's Settings > Display", symbol: "lock"),
             Feature(id: "backups", title: "Your backups",
                     line: "Keep a locked copy of your history in a folder you choose.",
-                    place: "Ring tab > Settings > Your backups", symbol: "externaldrive"),
+                    place: "Raavu's Settings > Your backups", symbol: "externaldrive"),
             Feature(id: "health", title: "Apple Health",
                     line: "Send your sleep and steps to Health, if you want to.",
-                    place: "Ring tab > Settings > Apple Health", symbol: "heart"),
+                    place: "Raavu's Settings > Apple Health", symbol: "heart"),
             Feature(id: "files", title: "Reports and files",
                     line: "Make a report for your doctor, or one file with all your days.",
-                    place: "Ring tab > Settings", symbol: "doc.text"),
-            Feature(id: "ring-help", title: "Help with your ring",
-                    line: "Ring nearby shows if you get closer to it. Setup check looks for problems.",
-                    place: "Ring tab, and Ring tab > Settings", symbol: "dot.radiowaves.left.and.right"),
+                    place: "Raavu's Settings", symbol: "doc.text"),
+            Feature(id: "policy", title: "\(HelpWording.privacyTitle) and terms",
+                    line: "What happens to your data, and the rules for using Raavu. They open in your browser.",
+                    place: "Raavu's Settings > About", symbol: "hand.raised", since: "0.7.6"),
+        ]),
+        Page(title: "Your ring, and help", features: [
+            Feature(id: "wearing", title: FirstSetup.wearTitle,
+                    line: "Which finger, which way round and how snug.",
+                    place: "Ring tab", symbol: "hand.point.up.left", since: "0.7.6"),
+            Feature(id: "cancel-connecting", title: "Cancel while a ring connects",
+                    line: "Tapped the wrong ring, or it takes too long? Nothing is saved, and you can pick again.",
+                    place: "Ring tab, after you tap a ring", symbol: "xmark.circle", since: "0.7.6"),
+            Feature(id: "ring-help", title: "Finding your ring",
+                    line: "Ring nearby shows if you get closer to it.",
+                    place: "Ring tab", symbol: "dot.radiowaves.left.and.right"),
+            Feature(id: "settings", title: "Settings on every tab",
+                    line: "Reminders, units, backups and more, one tap away.",
+                    place: "The gear at the top of Today, Trends and the Ring tab", symbol: "gearshape", since: "0.7.6"),
+            Feature(id: "help", title: HelpWording.title,
+                    line: "Check your setup, write to us or open our website.",
+                    place: "Raavu's Settings > \(HelpWording.title)", symbol: "questionmark.circle", since: "0.7.6"),
         ]),
     ]
 
@@ -136,7 +153,7 @@ public enum FeatureTour {
 
     public static let title = "What Raavu can do"
     /// Under the tour's last page and "New in Raavu".
-    public static let staysIn = "The full list is in Ring tab > Settings > About."
+    public static let staysIn = "The full list is in Raavu's Settings > About."
     public static let next = "Next"
     public static let skip = "Skip"
     public static func position(_ page: Int) -> String { "\(page + 1) of \(pages.count)" }

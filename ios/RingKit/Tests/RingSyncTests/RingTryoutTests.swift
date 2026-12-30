@@ -57,6 +57,28 @@ final class RingTryoutTests: XCTestCase {
         }
     }
 
+    /// Cancel, and then another tap on the same ring: the first try leaves nothing behind that stands in its way.
+    @MainActor
+    func test_aRingCanBeTriedAgainAfterCancel() async {
+        for old in [nil, pin(1)] {
+            let kept = MemoryPinStore(old), pins = TrialPinStore(kept), next = pin(2)
+            var keeps = 0
+            for step in ["connect", "discover", nil] {
+                let link = TryoutLink(pins: pins, cancelAfter: step)
+                let end = await Task {
+                    await RingTryout.choose(next, link: link, pins: pins) {
+                        keeps += 1
+                        pins.keep()
+                    }
+                }.value
+                XCTAssertEqual(end, step == nil ? .reached : .cancelled)
+                XCTAssertFalse(link.calls.contains("write"), "nothing is sent to the ring")
+                XCTAssertEqual(kept.load(), step == nil ? next : old)
+            }
+            XCTAssertEqual(keeps, 1)
+        }
+    }
+
     func test_whatTheLinkLearnsAboutTheTriedRingIsKeptWithItOrDropped() {
         let learned = pin(2), byID = RingPin(address: nil, peripheralID: learned.peripheralID)
         for keeps in [true, false] {

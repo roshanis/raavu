@@ -156,14 +156,14 @@ public enum AndroidWording {
         RingWording.tapYourRing(prefs).replacingOccurrences(of: "this iPhone's", with: "this phone's")
     }
 
-    /// Interim Part 3a caption for Tonight's bedtime (strips the pointer to Ring tab > Settings
+    /// Interim Part 3a caption for Tonight's bedtime (strips the pointer to Raavu's Settings
     /// until Part 4 adds Settings to the Ring tab).
     public static func tonightBedtimeCaption(from sharedCaption: String) -> String {
-        sharedCaption.replacingOccurrences(of: " in Ring tab > Settings.", with: ".")
+        sharedCaption.replacingOccurrences(of: " in Raavu's Settings.", with: ".")
     }
 
     /// Interim Part 3a hint under Sleep debt when usual sleep is under 7 h (keeps the factual
-    /// sleep-lab observation without pointing to Ring tab > Settings until Part 4).
+    /// sleep-lab observation without pointing to Raavu's Settings until Part 4).
     public static func shortUsualHint(usual: Int) -> String {
         "Your usual night lately is \(DashboardWording.shortDuration(usual)). That may be less than your body "
             + "needs: in sleep lab studies, people given room to sleep slept about an hour more than their habit on average."

@@ -14,7 +14,11 @@ def test_no_eye_button_on_today_or_trends():
         text = _read(name)
         # Only the button is banned: a label that is not a control may still use the symbol.
         assert 'privacyMode ? "eye.slash" : "eye"' not in text, name
-        assert "ToolbarItem(placement: .topBarTrailing)" not in text, name
+        # The corner has the Settings gear, and on Today Ask Raavu before it.
+        corner = text.split("ToolbarItem(placement: .topBarTrailing) {")[1:]
+        assert corner.pop().startswith(" SettingsButton"), name
+        assert ["Ask Raavu" in item[:300] for item in corner] == ([True] if name == "TodayView.swift" else []), name
+        assert ".primaryAction" not in text, name
         assert "privacyMode.toggle()" not in text, name
         assert "Hide readings" not in text and "Show readings" not in text, name
 

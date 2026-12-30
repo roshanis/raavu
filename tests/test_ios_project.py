@@ -14,6 +14,7 @@ import pytest
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE / "tools"))
 import make_ios_local_config as M  # noqa: E402
+from test_repo_privacy import PUBLIC_CONTACT  # noqa: E402
 
 PBXPROJ = HERE / "ios" / "RingDiary" / "RingDiary.xcodeproj" / "project.pbxproj"
 SHARED = HERE / "ios" / "RingDiary" / "Config" / "Shared.xcconfig"
@@ -618,6 +619,7 @@ def test_a_widget_tap_opens_today_on_its_day():
     assert (".onOpenURL { url in\n"
             "            guard WidgetShare.opensToday(url) else { return }\n"
             "            showExperiments = false\n"
+            "            closeSettings()\n"
             "            tab = .today\n"
             "            dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)\n"
             "        }\n") in main
@@ -844,7 +846,9 @@ def test_no_device_identifiers_or_medical_words_in_the_app():
         assert not uuid.search(text), f"{path.name}: looks like a device identifier"
         assert not re.search(r"R09_[0-9A-Fa-f]{4}", text), f"{path.name}: looks like a ring name"
         assert "/Users/" not in text, path.name
-        assert not re.search(r"[\w.+-]+@[\w-]+\.[A-Za-z]{2,}", text), f"{path.name}: looks like an email address"
+        # Help and feedback shows the company's public address, in one place (tests/test_repo_privacy.py).
+        addresses = set(re.findall(r"[\w.+-]+@[\w-]+\.[A-Za-z]{2,}", text))
+        assert addresses <= ({PUBLIC_CONTACT} if path.name == "HelpWording.swift" else set()), f"{path.name}: looks like an email address"
         for line in text.splitlines():
             if '"' in line:
                 assert not words.search(line), f"{path.name}: {line.strip()}"
@@ -1656,6 +1660,8 @@ def test_share_files_of_a_closed_page_are_removed_and_never_shown():
         make = _body(page, name)
         assert "let id = ticket.start()" in make and "show(urls, id: id, dir: dir)" in make
         assert "files =" not in make
+    # Ready, and the page closed before the share sheet was up: they go as well. An open share sheet keeps them until it closes.
+    assert ".onDisappear { report.cancel() if !UIApplication.shared.hasOpenSheet { report.sharingEnded() } }" in " ".join(page.split())
     show = _body(page, "private func show(_ urls: [URL]?, id: UUID, dir: URL)")
     assert show.index("guard ticket.isCurrent(id)") < show.index("DoctorReportFiles.remove(dir)") < show.index("files = urls")
     assert "removeAll" not in show

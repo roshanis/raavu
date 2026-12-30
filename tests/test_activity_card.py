@@ -71,7 +71,7 @@ def test_the_starlings_wait_for_the_whole_sync_and_for_someone_to_see_them():
     assert "birdsMayStart: live && birdsMayStart," in today
     assert "nothingInFront && !ring.isDemo && " in today[today.index("private var birdsMayStart: Bool"):]
     may = today[today.index("private var nothingInFront: Bool"):today.index("/// Whether a score for last night may still come")]
-    for part in ("inFront", "!ring.isDemo", "!showExperiments", "!asking", "shownRevision == nil",
+    for part in ("inFront", "!ring.isDemo", "!showExperiments", "!showingSettings", "!asking", "shownRevision == nil",
                  "newDream == nil", "dash.pageData.isLast(ring.phoneDataVersion, whole: ring.phoneDataIsWhole)"):
         assert part in may, part
     assert "||" not in may

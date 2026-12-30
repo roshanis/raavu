@@ -41,7 +41,7 @@ def test_syncs_and_reminders_do_not_ask_about_the_lock():
     assert calls("DeviceOwner.ask(") == {"AppLock.swift": 1, "DeleteAllRun.swift": 1}
     # Sharing and restoring go through the check that also drops a yes from before Raavu was left.
     assert calls("DeviceOwner.confirm(") == {"AllDaysPage.swift": 1, "DoctorReportPage.swift": 1, "RingSyncModel.swift": 1}
-    assert calls("ShareLink(") == {"SetupCheckSection.swift": 1}, "a share button that shows readings asks first"
+    assert calls("ShareLink(") == {"HelpSection.swift": 1}, "a share button that shows readings asks first"
 
 
 def test_sharing_and_restoring_ask_first_and_a_no_leaves_everything():

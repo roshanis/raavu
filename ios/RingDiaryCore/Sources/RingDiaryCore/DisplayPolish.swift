@@ -47,7 +47,7 @@ public enum DisplayPreferences {
 /// The cover shown in place of the readings while Privacy mode is on.
 public struct PrivacyCover: Equatable, Sendable {
     public let title = "Readings hidden"
-    public let detail = "Privacy mode is on. Turn it off in Ring tab > Settings > Display to see your readings."
+    public let detail = "Privacy mode is on. Turn it off in Raavu's Settings > Display to see your readings."
     public let symbol = "eye.slash"
     public init() {}
 }

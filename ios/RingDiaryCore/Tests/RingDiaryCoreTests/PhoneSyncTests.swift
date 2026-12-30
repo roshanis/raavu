@@ -1631,8 +1631,10 @@ final class TodaySourceTests: XCTestCase {
         XCTAssertEqual(RingWording.candidateNote(paired: false, chosen: true), "The ring you chose before")
         XCTAssertEqual(RingWording.candidateNote(paired: true, chosen: nil), "Paired to this iPhone")
         XCTAssertNil(RingWording.candidateNote(paired: false, chosen: nil))
-        XCTAssertTrue(RingWording.confirmOtherRing.contains("someone else's ring"))
-        XCTAssertTrue(RingWording.confirmOtherRing.contains("only if it's the ring you wear"))
+        // It says that the readings so far stay and that another person's would mix with them (#295).
+        for words in ["Your readings so far stay", "someone else's ring", "would mix with yours", "only if it's the ring you wear"] {
+            XCTAssertTrue(RingWording.confirmOtherRing.contains(words), words)
+        }
         XCTAssertEqual(RingWording.pairedToThisPhone, "Paired to this iPhone")
         let problems: [SyncProblem] = [.notFound, .ringNotRecognised, .bluetoothOff, .bluetoothNotAllowed, .noRingChosen, .partial,
                                        .interrupted, .cannotOpenData, .dataFromNewerVersion]
