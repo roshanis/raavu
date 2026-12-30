@@ -44,6 +44,8 @@ final class PhoneBackupRestoreWordingTests: XCTestCase {
             XCTAssertFalse(text.contains(" AM") || text.contains(" PM"), text)
         }
         XCTAssertTrue(PhoneBackupRestoreWording.confirmMessage.contains("overwritten or deleted"))
+        // True for this phone's copies (ring-phone-2026-11-19.db.gz) and for one from a Mac (ring-2026-11-19.db.gz).
+        XCTAssertTrue(PhoneBackupRestoreWording.confirmMessage.contains("(its name starts with ring-)"))
         // Every refusal says that nothing changed.
         for text in [PhoneBackupRestoreWording.noKey, PhoneBackupRestoreWording.newerVersion,
                      PhoneBackupRestoreWording.damaged, PhoneBackupRestoreWording.tooLarge,

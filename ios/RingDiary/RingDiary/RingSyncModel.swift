@@ -333,8 +333,7 @@ final class RingSyncModel: ObservableObject {
         // The properties below have starting values, so they are set once everything else is.
         lastSync = defaults.data(forKey: Key.lastSync).flatMap { try? JSONDecoder().decode(LastSync.self, from: $0) }
         stepsReadAt = loaded.stepsReadAt
-        // Builds before 0.7.6 stored the maker's name too.
-        ringName = defaults.string(forKey: Key.ringName).map(RingWording.candidateName)
+        ringName = defaults.string(forKey: Key.ringName)
         // What the last read of the database said, or, before this build stored it, a sync that ran.
         phoneHasData = defaults.object(forKey: Key.phoneHasData) as? Bool ?? (lastSync != nil)
 #if DEBUG && targetEnvironment(simulator)

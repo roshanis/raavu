@@ -145,8 +145,14 @@ public final class RingHistory {
     @discardableResult
     public func importPhoneBackup(atPath path: String, keys: [Data], sealer: BackupSealer,
                                   now: WallMinute) throws -> HistoryImportReport {
-        let file = try Data(contentsOf: URL(fileURLWithPath: path))
-        guard BackupLock.isLocked(file) else { return try importPhoneBackup(atPath: path, now: now) }
+        // Its first bytes say whether it is locked. A plain copy, however large, is left to the import, which reads it in parts.
+        let url = URL(fileURLWithPath: path)
+        let start = try FileHandle(forReadingFrom: url)
+        defer { try? start.close() }
+        guard BackupLock.isLocked(try start.read(upToCount: BackupLockHeader.magic.count) ?? Data()) else {
+            return try importPhoneBackup(atPath: path, now: now)
+        }
+        let file = try Data(contentsOf: url)
         guard let key = BackupLock.key(for: file, among: keys) else {
             _ = try BackupLockHeader.read(file)   // a newer version says so first
             throw BackupLockError.wrongKey
