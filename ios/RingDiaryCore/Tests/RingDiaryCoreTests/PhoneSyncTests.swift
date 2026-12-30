@@ -1539,23 +1539,9 @@ final class TodaySourceTests: XCTestCase {
 
     func testCandidatesShowTheirAdvertisedNameOnly() {
         XCTAssertEqual(RingWording.candidateName("Sample ring"), "Sample ring")
+        XCTAssertEqual(RingWording.candidateName("COLMI Ring 2"), "COLMI Ring 2")   // as the ring calls itself
         XCTAssertEqual(RingWording.candidateName("  "), "Ring without a name")
         XCTAssertEqual(RingWording.candidateName(nil), "Ring without a name")
-    }
-
-    /// Roshan, 30 December 2026: the maker's name is not shown in the app. A new R09 calls itself "COLMI Ring 2".
-    func testTheMakersNameIsNeverShown() {
-        for (advertised, shown) in [("COLMI Ring 2", "Ring 2"), (" Colmi ring ", "ring"), ("COLMI R09_TEST", "R09_TEST"),
-                                    ("COLMI_R10", "R10"), ("My Colmi Ring", "My Ring"), ("COLMI", "Ring without a name"),
-                                    ("colCOLMImi R02", "col mi R02"), ("R09_TEST", "R09_TEST"), ("R09_", "R09_")] {
-            XCTAssertEqual(RingWording.candidateName(advertised), shown, advertised)
-        }
-        let name = "COLMI Ring 2"
-        for text in [RingWording.connecting(to: name), RingWording.couldNotConnect(to: name, keeping: nil),
-                     RingWording.severalRingsMatch([name, "COLMI R09_TEST"]), FirstSetup.ringSaved(name)] {
-            XCTAssertNil(text.range(of: "colmi", options: .caseInsensitive), text)
-            XCTAssertTrue(text.contains("Ring 2"), text)
-        }
     }
 
     /// What a try leaves on the screen, whatever order its end and Bluetooth coming back have (Codex on PR 259).

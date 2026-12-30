@@ -186,7 +186,7 @@ For example `./raavu settings heart-rate 15` or `./raavu settings spo2 off`; `./
 | **Colmi R02 / R06 / R10 / R12** | Colmi UART/V2 family | Untested | Same protocol family; not yet verified on physical hardware |
 | **Rebranded Colmi/Yawell clones** | Colmi UART/V2 family | Untested | Hardware reports welcome (strip ring names, MAC/UUIDs, and personal readings before sharing) |
 
-The app itself doesn't name the maker. It says "the R09 ring", and a ring that calls itself "COLMI Ring 2" is listed as "Ring 2".
+The app's own texts say "the R09 ring", without the maker. A ring is listed by the name it sends, such as "COLMI Ring 2".
 
 ---
 

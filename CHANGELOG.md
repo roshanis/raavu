@@ -16,7 +16,7 @@ All notable changes to this project are recorded in this file. The layout follow
 ### Changed
 
 - **"Use this ring?" says what happens to your readings.** Those you have stay, and the new ring's are added to them. If it's someone else's ring, their readings would mix with yours ([#295](https://github.com/roshanis/raavu/issues/295)).
-- **The ring's maker is no longer named in the app.** Raavu says "the R09 ring", and a ring that calls itself "COLMI Ring 2" is listed as "Ring 2". The report for your doctor and new entries in Apple Health name the R09 without its maker. Entries already in Health stay as they were written, and the iPhone's own Bluetooth screens still show the name the ring sends ([#291](https://github.com/roshanis/raavu/issues/291)).
+- **Raavu's own texts no longer name the ring's maker.** Setup says "the R09 ring". The report for your doctor and new entries in Apple Health name the R09 without its maker. Entries already in Health can keep the maker's name until they are replaced or removed. A ring still shows by the name it sends, such as "COLMI Ring 2" ([#291](https://github.com/roshanis/raavu/issues/291)).
 
 ### Removed
 

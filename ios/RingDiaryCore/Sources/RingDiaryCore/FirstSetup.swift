@@ -294,8 +294,7 @@ public enum FirstSetup {
     /// Under a listed ring that isn't known to be an R09.
     public static let otherModel = "Not tested with Raavu yet"
     public static let unknownModel = "Model not known. Only the R09 has been tested."
-    /// A new R09 names itself "COLMI Ring 2", which the app shows as "Ring 2" (`RingWording.candidateName`); whether other
-    /// models do too isn't known.
+    /// A new R09 names itself "COLMI Ring 2"; whether other models do too isn't known.
     public static let brandName = "An R09 can have this name. Only the R09 has been tested."
     public static func modelNote(_ name: String?) -> String? {
         let name = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()

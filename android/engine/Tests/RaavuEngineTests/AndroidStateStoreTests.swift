@@ -338,9 +338,6 @@ final class AndroidStateStoreTests: XCTestCase {
         XCTAssertEqual(loaded.state.loggingPrefs, .standard)
         XCTAssertEqual(loaded.state.wakeMinute, defaults.wakeMinute)
         XCTAssertFalse(loaded.state.phoneHasData)
-        // A name stored with the maker's in front (before 0.7.6) shows without it.
-        try Data(#"{"schemaVersion":1,"ringName":"COLMI Ring 2"}"#.utf8).write(to: target)
-        XCTAssertEqual(try AndroidStateStore(directoryURL: tempDir).state.ringName, "Ring 2")
 
         // Empty JSON object also decodes to full defaults.
         try Data("{}".utf8).write(to: target)
