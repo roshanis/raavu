@@ -53,7 +53,8 @@ public struct PhoneBackupComparison {
     /// `copy` is locked with. A copy from before locking doesn't count as locked with it.
     func isLockedAlike(_ name: String, digest: String, as copy: PhoneBackupCopy, in access: PhoneBackupFolderAccess) -> Bool {
         (try? withEarlierCopy(name, digest: digest, in: access) { earlier, _ in
-            try Self.keyID(ofFileAt: earlier) == Self.keyID(ofFileAt: URL(fileURLWithPath: copy.path))
+            guard let key = try Self.keyID(ofFileAt: earlier) else { return false }
+            return try key == Self.keyID(ofFileAt: URL(fileURLWithPath: copy.path))
         }) ?? false
     }
 

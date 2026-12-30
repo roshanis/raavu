@@ -283,6 +283,9 @@ only when the folder is chosen and when the person taps Back up now. Built, not 
   access; it has no call that removes a file): the marker first when there is none, then the copy under
   its temporary name, its size checked, then a rename. Today's file is replaced only when
   `PhoneBackupRetention.isOwnCopy` says this install wrote it (same folder number, day and size).
+- `PhoneBackupComparison`, which the app passes to `PhoneBackupSave.save`, unpacks that earlier file and the
+  new copy and compares them row by row: the earlier one is replaced only when the new one lacks nothing of
+  it. Past readings and nights count too, and the app compares its own files itself (`filesHeld`).
 - `RingHistory.importPhoneBackup(atPath:now:)` brings a copy back by the same import, under
   `withNoDeletes`, and records `HistoryImport.phoneBackupKind` ("phone-backup") in the ledger.
 
@@ -664,8 +667,10 @@ re-exports nothing; import `RingKit` too).
   `readSignal(timeout:)` asks `readRSSI` on this app's own connection
   (the only such call in all Swift; no command goes to the ring, nothing goes through the guard), parks
   its waiter in the `signal` slot and gives the dBm, or nil on a timeout or an error, and a drop ends a
-  read in flight with `.notConnected`; `bluetoothIsPoweredOn` (true, false, or nil while Bluetooth is
-  starting or resetting) feeds the app's "connected now" line.
+  read in flight with `.notConnected`; `bluetoothIsPoweredOn` (true; false only when iOS says that
+  Bluetooth is off; nil while it is starting or resetting, not allowed or not supported) feeds the app's
+  "connected now" line and the lines that ask for Bluetooth; `onBluetoothUnavailable` is called when iOS
+  says that Bluetooth can't be used.
 - `PretendRingLink`: three pretend rings over `FakeRing`, in real time, which the app uses in place of
   `CoreBluetoothLink` in Debug builds for the Simulator. Not compiled for an iPhone or in Release.
 - Tests (`RingSyncTests`, Linux and the iOS Simulator, all synthetic): a full read-only sync, read-only

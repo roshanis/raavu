@@ -448,5 +448,7 @@ final class PhoneBackupComparisonTests: XCTestCase {
         // A copy from before locking is not locked alike.
         let plain = PhoneBackupCopy(path: work.appendingPathComponent(file).path, bytes: 1, sha256: "")
         XCTAssertFalse(comparison.isLockedAlike(file, digest: digest, as: plain, in: folder))
+        try FileManager.default.copyItem(at: work.appendingPathComponent(file), to: folderURL.appendingPathComponent("plain.db.gz"))
+        XCTAssertFalse(comparison.isLockedAlike("plain.db.gz", digest: try folder.digest(of: "plain.db.gz"), as: plain, in: folder))
     }
 }
