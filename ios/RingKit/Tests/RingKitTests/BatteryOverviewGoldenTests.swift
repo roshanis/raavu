@@ -80,7 +80,7 @@ final class BatteryOverviewGoldenTests: XCTestCase {
         }
         let history = try RingHistory.inMemory()
         let now = try XCTUnwrap(WallMinute(iso: c["now"].string ?? ""))
-        let report = try history.importMacBackup(atPath: backup, now: now)
+        let report = try history.importPhoneBackup(atPath: backup, now: now)
         XCTAssertFalse(report.alreadyImported, "\(name) | imported | rows")
         XCTAssertEqual(report.tables["battery_log"]?.added, c["battery_log"].array.count, "\(name) | imported | rows")
         XCTAssertEqual(report.tables["sync_runs"]?.added, c["sync_runs"].array.count, "\(name) | imported | rows")

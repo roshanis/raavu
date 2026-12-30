@@ -212,15 +212,13 @@ random, truncated and sliced inputs and check that nothing traps.
 
 ### History import in short
 
-The phone's first history comes from the Mac's dated backups (`backup_db.sh` writes
-`iCloud Drive/Colmi Ring Backups/ring-YYYY-MM-DD.db.gz` when the database changed, earlier `.db`). The app lists that folder, copies the
-newest file out with a file coordinator, and imports the copy.
+A backup comes back with Restore from a backup: a copy the phone saved (`ring-phone-YYYY-MM-DD.db.gz`), or one of the
+Mac's (`backup_db.sh` writes `ring-YYYY-MM-DD.db.gz`, earlier `.db`). The app copies the picked file with a file
+coordinator and imports the copy. Until 0.7.6 it could also list the Mac's folder and import its newest backup by itself.
 
-- `MacBackupName.newest(in: names)` picks the newest `ring-YYYY-MM-DD.db.gz` or `ring-YYYY-MM-DD.db` from a folder listing (`.db.gz` wins on the same day) (names
-  only, so it is tested without files). It skips today.json, temporary copies (`.ring-….tmp`), other
-  names and impossible dates, and recognises iCloud's not-downloaded stand-in `.ring-YYYY-MM-DD.db.icloud`
-  (`isCloudPlaceholder`; the downloaded file wins on the same day). `fileName` is the backup's own name.
-- `RingDatabase.importHistory(fromBackupAt:now:)` (facade: `RingHistory.importMacBackup(atPath:now:)`)
+- `MacBackupName.matches(_:)` knows the Mac's names, so that this phone's own copies never go into a folder that holds
+  them (`PhoneBackupFolder`).
+- `RingDatabase.importHistory(fromBackupAt:now:)` (facade: `RingHistory.importPhoneBackup(atPath:now:)`)
   returns a `HistoryImportReport`: the file name, its SHA-256, `alreadyImported`, rows per table
   (`ImportCounts`: `source` = `added` + `present` + `conflicts` + `skipped`), `missingTables` (optional
   tables an older backup lacks) and `rowsAdded`. It throws `HistoryImportError` (`cannotRead`,

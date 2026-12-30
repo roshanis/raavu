@@ -33,7 +33,7 @@ PRIVACY_SECTION = [
     "Apple's own screen asks which of the two it may write.",
     "It writes nothing else: no heart rate, HRV, blood oxygen, skin temperature, calories or distance, and no name, "
     "ring name or ring address.",
-    'Each entry names the device only as "Ring" by "Colmi", model "R09".',
+    'Each entry names the device only as "Ring", model "R09".',
     "The entries of a night also carry the phone's time zone name, such as Europe/London, as Apple recommends for "
     "sleep.",
     "Sending never reads from Health. It writes only while the app is open.",
@@ -111,8 +111,8 @@ def test_the_write_text_quoted_in_iphone_md_is_the_apps():
     # Raavu reads workouts there, so no document says that it can't read Health at all.
     for rel in ("README.md", "docs/IPHONE.md", "docs/PRIVACY.md", "docs/ACCURACY.md"):
         assert "can't read Health" not in read(rel), rel
-    # The bullet sits in step 2, after the import from the Mac; the layout row no longer says Health is unused.
-    assert text.index("- **History from the Mac.**") < text.index(bullet) < text.index("- **Without a ring**")
+    # The bullet sits in step 2, after a backup from the Mac; the layout row no longer says Health is unused.
+    assert text.index("- **A backup from the Mac.**") < text.index(bullet) < text.index("- **Without a ring**")
     assert "does not use Health yet" not in text
     assert ("`RingDiary/RingDiary.entitlements` holds only the HealthKit entitlement, which a free Apple ID may use."
             in text)
@@ -147,8 +147,6 @@ def test_the_about_card_says_it_writes_to_health_only_when_turned_on():
     assert _swift_string("aboutSentence") == (
         "If you turn on Apple Health, Raavu also writes sleep and steps to the Health app on this iPhone. If you turn on "
         "Apple Watch workouts, it reads workouts and their heart rate from there.")
-    # The card comes before the Mac's section.
-    assert screen.index("HealthSection()") < screen.index('Text("Your Mac")')
 
 
 def test_the_health_texts_hold_no_dash_or_banned_word():

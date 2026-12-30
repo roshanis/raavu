@@ -5,6 +5,12 @@ import XCTest
 import RingKit
 import RingStore
 
+/// For copies that aren't locked: it is never asked to open one.
+private struct NoSealer: BackupSealer {
+    func seal(_ plain: Data, key: Data, aad: Data) throws -> Data { throw BackupLockError.wrongKey }
+    func open(_ sealed: Data, key: Data, aad: Data) throws -> Data { throw BackupLockError.wrongKey }
+}
+
 final class PhoneBackupRestoreTests: XCTestCase {
     private var dir: URL!
     private let now = WallMinute(iso: "2026-11-19T09:00")!
@@ -164,14 +170,28 @@ final class PhoneBackupRestoreTests: XCTestCase {
         XCTAssertEqual(HistoryImport.phoneBackupKind, "phone-backup")
     }
 
-    func testMacImportStillSaysMacBackup() throws {
+    /// "Import history from your Mac" went in 0.7.6. A backup from a Mac, plain or zipped, still comes back with Restore
+    /// from a backup, and one that the old import already added (kind "mac-backup") adds nothing again.
+    func testAMacsBackupFileCanBeRestored() throws {
         let mac = try makeHistory(at: path("ring.db"))
-        let backup = path("ring-2026-11-19.db")
-        _ = try mac.writeBackup(toPath: backup)
-        let fresh = try RingHistory.inMemory()
-        try fresh.importMacBackup(atPath: backup, now: now)
-        XCTAssertEqual(try fresh.database.historyImports().map(\.kind), ["mac-backup"])
-        XCTAssertEqual(HistoryImport.kind, "mac-backup")
+        for name in ["ring-2026-11-19.db", "ring-2026-11-19.db.gz"] {
+            let backup = path(name)
+            _ = try mac.writeBackup(toPath: backup)
+            let fresh = try RingHistory.inMemory()
+            let report = try fresh.importPhoneBackup(atPath: backup, keys: [], sealer: NoSealer(), now: now)
+            XCTAssertEqual(report.sourceName, name)
+            for table in HistoryImport.tables {
+                XCTAssertEqual(try count(fresh.database, table), try count(mac.database, table), "\(name) \(table)")
+            }
+
+            let imported = try RingHistory.inMemory()
+            try imported.database.importHistory(fromBackupAt: backup, now: now)
+            XCTAssertEqual(try imported.database.historyImports().map(\.kind), ["mac-backup"])
+            let again = try imported.importPhoneBackup(atPath: backup, keys: [], sealer: NoSealer(), now: now)
+            XCTAssertTrue(again.alreadyImported, name)
+            XCTAssertEqual(again.rowsAdded, 0, name)
+            XCTAssertEqual(try imported.database.historyImports().count, 1, name)
+        }
     }
 
     func testABackupOfARestoredPhoneRestoresAgain() throws {

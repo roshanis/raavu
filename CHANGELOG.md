@@ -4,6 +4,14 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Changed
+
+- **The ring's maker is no longer named in the app.** Raavu says "the R09 ring", and a ring that calls itself "COLMI Ring 2" is listed as "Ring 2". The report for your doctor and new entries in Apple Health name the R09 without its maker. Entries already in Health stay as they were written, and the iPhone's own Bluetooth screens still show the name the ring sends ([#291](https://github.com/roshanis/raavu/issues/291)).
+
+### Removed
+
+- **"Your Mac" in Settings.** Import history from your Mac and its backups folder are gone. What you imported stays, Raavu forgets which folder it was, and nothing in that folder is changed. A backup file from a Mac can still be added with Ring tab > Settings > Your backups > Restore from a backup ([#288](https://github.com/roshanis/raavu/issues/288)).
+
 ## 0.7.4 - 2026-12-29
 
 The fifteenth tagged release, a small one: what flies on Today can be seen again. Hold your finger on the number and choose "Fly again". No score changes, and no new request is sent to the ring.

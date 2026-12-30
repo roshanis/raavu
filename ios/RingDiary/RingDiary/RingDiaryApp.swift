@@ -142,7 +142,7 @@ struct RootView: View {
             // The first setup until its last screen, then the tabs. A ring database from a newer version also
             // opens the tabs, so Today can say to update Raavu.
             if !FirstSetup.isShown(step: ring.setupStep,
-                                   inUse: model.hasFolder || ring.startedWithRing || ring.hasRing
+                                   inUse: model.isDemo || ring.startedWithRing || ring.hasRing
                                        || ring.phoneSummary != nil || ring.phoneHasData,
                                    newerDatabase: ring.syncProblem == .dataFromNewerVersion) {
                 MainTabs()

@@ -16,8 +16,8 @@ public enum FirstSetup {
         }
     }
 
-    /// Whether the app shows setup instead of its tabs. `inUse`: the phone has a ring, ring data or a Mac
-    /// folder, or finished setup before. A database from a newer version always opens the tabs, which say so.
+    /// Whether the app shows setup instead of its tabs. `inUse`: the phone has a ring or ring data,
+    /// or finished setup before. A database from a newer version always opens the tabs, which say so.
     public static func isShown(step: Step?, inUse: Bool, newerDatabase: Bool) -> Bool {
         if newerDatabase { return false }
         return step != nil || !inUse

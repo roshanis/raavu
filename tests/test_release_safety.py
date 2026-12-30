@@ -925,7 +925,7 @@ def test_the_pretend_rings_are_in_simulator_debug_builds_only():
 
 def test_an_app_with_pretend_rings_takes_no_real_history_in_and_gives_none_out():
     """The Debug Simulator app is an app of its own (Shared.xcconfig, checked by CI with Xcode's own answer). In it no
-    import, restore or backup starts, no folder is read, and nothing goes to Apple Health, the widget or a report. That
+    restore or backup starts, no folder is read, and nothing goes to Apple Health, the widget or a report. That
     holds for every launch of it, whatever its launch settings: what one launch stores, the next one reads."""
     app = IOS / "RingDiary" / "RingDiary"
     model = code_only((app / "RingSyncModel.swift").read_text(encoding="utf-8"))
@@ -938,7 +938,7 @@ def test_an_app_with_pretend_rings_takes_no_real_history_in_and_gives_none_out()
     start = code_only((app / "RingDiaryApp.swift").read_text(encoding="utf-8"))
     start = start[start.index("init() {"):]
     check(start.index("RingSyncModel.requireOwnBundleID()") < start.index("DeleteAllRun.shared"), "the id is checked after something opened")
-    for opener, work in (("func importFromMac(", "store.importBackup("), ("func restorePhoneBackup(", "store.importPhoneBackup("),
+    for opener, work in (("func restorePhoneBackup(", "store.importPhoneBackup("),
                          ("func chooseBackupFolder(", "backups.chooseFolder("), ("func backUpNow()", "backups.backUpNow(")):
         body = model[model.index(opener):]
         check(body.index("guard !Self.pretendsRings else {") < body.index("start()") < body.index(work), opener)
@@ -952,13 +952,10 @@ def test_an_app_with_pretend_rings_takes_no_real_history_in_and_gives_none_out()
         check(body.index("guard !RingSyncModel.pretendsRings,") < body.index("Self.writing += 1"), opener)
     # Sample mode publishes its fixed example and nothing else.
     check("guard !isDemo else { return }" in model[model.index("private func publishWidget()"):][:400], "publishWidget")
-    # The Mac's folder: not picked, not read, and what an earlier build kept is not shown.
+    # What an earlier build kept from a Mac is not touched there either.
     summary = code_only((app / "SummaryModel.swift").read_text(encoding="utf-8"))
-    made = summary[summary.index("init() {"):summary.index("func usePickedFolder(")]
-    check(made.index("guard !RingSyncModel.pretendsRings else { return }") < made.index("bookmarkKey") < made.index("removeOldSummary()"),
-          "a kept folder or summary is read")
-    picked = summary[summary.index("func usePickedFolder("):]
-    check(picked.index("guard !RingSyncModel.pretendsRings else {") < picked.index("startAccessingSecurityScopedResource"), "a folder is kept")
+    made = summary[summary.index("init() {"):]
+    check(made.index("guard !RingSyncModel.pretendsRings else { return }") < made.index("forgetTheMac()"), "a kept summary goes")
     # Pictures start without the pretend ring of another launch.
     shown = model[model.index("|| Self.demoFile != nil {"):model.index("loadDemoSetup(screen)")]
     for name in ("ringName", "setupStep", "loggingIsOn", "loggingSummary"):

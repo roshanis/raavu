@@ -151,8 +151,7 @@ enum PhoneBackupFiles {
     /// The snapshot's own folder in the app's temporary folder starts with this.
     static let snapshotFolderPrefix = "phone-backup-"
 
-    /// A bookmark for the folder just picked (security-scoped URL from the folder picker), as the Mac's
-    /// folder is kept (`SummaryModel.usePickedFolder`); nil when none could be made.
+    /// A bookmark for the folder just picked (security-scoped URL from the folder picker); nil when none could be made.
     static func bookmark(forPicked url: URL) -> Data? {
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }

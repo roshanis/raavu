@@ -165,7 +165,6 @@ public enum AppLockWording {
     public static let restoreReason = "Confirm that you want to add a backup's history to this iPhone."
     public static let notShared = "Not confirmed, so nothing was made or shared."
     public static let notRestored = "Not confirmed, so nothing was restored."
-    public static let notImported = "Not confirmed, so nothing was imported."
 
     public static func line(_ answer: OwnerAnswer?) -> String? {
         switch answer {
@@ -176,7 +175,7 @@ public enum AppLockWording {
     }
 
     public static let all = [switchTitle, switchNote, title, button, refused, noPasscodeLocked, noPasscode, staysOff, staysOn,
-                             unlockReason, turnOnReason, turnOffReason, shareReason, restoreReason, notShared, notRestored, notImported]
+                             unlockReason, turnOnReason, turnOffReason, shareReason, restoreReason, notShared, notRestored]
 }
 
 extension DisplayPreferences {

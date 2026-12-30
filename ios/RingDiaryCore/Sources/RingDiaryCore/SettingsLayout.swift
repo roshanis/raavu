@@ -1,8 +1,7 @@
 // RingDiaryCore: which parts the Settings page shows and in which order, its short notes, and About's words.
 // The Ring tab holds the ring only (status, battery, choosing it, Ring nearby, what it records); since 0.6.0
 // everything else is on this page, behind the Settings button at the top of the Ring tab.
-// Since 0.6.0 a new person never sees a Mac: the "Your Mac" part shows only on a phone that chose a Mac
-// backups folder before, and About says nothing about a Mac or Xcode builds.
+// Nothing here is about a Mac: "Your Mac" went in 0.7.6, and About says nothing about a Mac or Xcode builds.
 import Foundation
 
 public enum SettingsLayout {
@@ -12,17 +11,9 @@ public enum SettingsLayout {
     /// The page's parts, in order.
     public enum Part: String, CaseIterable, Sendable {
         case mornings, notifications, dreams, display, health, allDays, doctorReport
-        /// Import from the Mac's backups folder, the folder's name and "Choose the folder again".
-        case yourMac
         /// This phone's own backups and Restore from a backup: for everyone.
         case yourBackups
         case setupCheck, deleteAll, about
-    }
-
-    /// The parts for a phone that has (or hasn't) a Mac backups folder saved from before 0.6.0. A folder
-    /// chosen for this phone's own backups is not a Mac folder and doesn't count.
-    public static func parts(hasMacFolder: Bool) -> [Part] {
-        Part.allCases.filter { $0 != .yourMac || hasMacFolder }
     }
 
     /// Under "Wake-up time": when the morning's automatic sync reads the night, and that a lie-in is read again.

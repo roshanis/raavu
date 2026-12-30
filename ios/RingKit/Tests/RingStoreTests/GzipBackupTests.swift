@@ -88,19 +88,8 @@ final class GzipBackupTests: XCTestCase {
         XCTAssertEqual(try target.historyImports(), [])
     }
 
-    func testBackupNamesRecognizeBothGzipAndLegacyAndPreferGzip() throws {
-        let macNames = [
-            "ring-2026-11-18.db",
-            "ring-2026-11-19.db",
-            "ring-2026-11-19.db.gz",
-            ".ring-2026-11-19.db.gz.icloud",
-            ".ring-2026-11-20.db.gz.4242.tmp",
-        ]
-        let newestMac = try XCTUnwrap(MacBackupName.newest(in: macNames))
-        XCTAssertEqual(newestMac.listedName, "ring-2026-11-19.db.gz")
-        XCTAssertTrue(newestMac.isCompressed)
-        XCTAssertFalse(newestMac.isCloudPlaceholder)
-        XCTAssertNil(MacBackupName("ring-phone-2026-11-19.db.gz"))
+    func testPhoneBackupNamesRecognizeBothGzipAndLegacyAndPreferGzip() throws {
+        XCTAssertFalse(MacBackupName.matches("ring-phone-2026-11-19.db.gz"))
         XCTAssertNil(PhoneBackupName("ring-2026-11-19.db.gz"))
         // Mac .db.gz is recognized as a Mac folder by PhoneBackupFolder.
         XCTAssertEqual(PhoneBackupFolder.verdict(names: ["ring-2026-11-19.db.gz"], marker: .absent, owner: "me"),

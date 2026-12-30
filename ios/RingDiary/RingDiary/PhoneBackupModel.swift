@@ -53,7 +53,7 @@ final class PhoneBackupModel: ObservableObject {
 #endif
         folderName = defaults.data(forKey: Key.bookmark) == nil ? nil : (defaults.string(forKey: Key.folderName) ?? "")
         lastBackupAt = state.lastBackupAt
-        // Once per launch, before any backup or Mac import can start: copies of the ring data left in the
+        // Once per launch, before any backup or restore can start: copies of the ring data left in the
         // app's temporary folder by one that was stopped midway.
         TempCopiesOnDisk.removeAtLaunch()
     }

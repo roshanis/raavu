@@ -143,7 +143,7 @@ def test_the_week_review_read_is_read_only():
     assert body.split("\n")[1].strip() == "guard !syncing else { throw StoreError.busy }"
     assert "history.dashboardDays(through: end, count: WeekReview.windowDays)" in body
     assert body.count("history.sleepBalance(for: end)") == 1
-    for word in ("record(", "recordBattery(", "importMacBackup(", "withNoDeletes", "syncSession", "execute("):
+    for word in ("record(", "recordBattery(", "importPhoneBackup(", "withNoDeletes", "syncSession", "execute("):
         assert word not in body, word
     # Its cache is emptied where the dashboard's caches are.
     changed = store[store.index("private func dataChanged()"):]

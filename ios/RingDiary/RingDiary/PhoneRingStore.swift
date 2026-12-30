@@ -436,26 +436,14 @@ actor PhoneRingStore {
                                                           hour: minute.hour, minute: minute.minute))
     }
 
-    // MARK: history from the Mac
+    // MARK: restoring a backup
 
-    /// Imports a private copy of one of the Mac's daily backups. The copy is opened read-only and never
-    /// changed; only rows the phone does not have are added. Then, as after a sync, the -wal file is copied
-    /// into the database file and emptied, so the import is not kept twice until the next sync and the
-    /// file's size (`databaseBytes`) is right again. No read is held outside a sync; a checkpoint that
-    /// fails leaves the frames for the next one.
-    func importBackup(atPath path: String, now: Date) throws -> HistoryImportReport {
-        guard !syncing else { throw StoreError.busy }
-        let minute = WallMinute(instant: now, timeZone: .current) ?? PhoneRingStore.wallNow().minute
-        defer {
-            if reader?.database.connection.inTransaction != true { try? history.database.checkpointWAL() }
-            dataChanged()
-        }
-        return try history.importMacBackup(atPath: path, now: minute)
-    }
-
-    /// Imports a private copy of one of the phone's own backups under the same add-only, `withNoDeletes`
-    /// rules as `importBackup`, recording it as `phone-backup`. A locked copy (#128) is opened with
-    /// whichever of `keys` locked it; a plain copy from before locking (`.db.gz` or `.db`) is read as it is.
+    /// Imports a private copy of a backup, recording it as `phone-backup`. The copy is opened read-only and never
+    /// changed; only rows the phone does not have are added (`withNoDeletes`). A locked copy (#128) is opened with
+    /// whichever of `keys` locked it; a plain copy (`.db.gz` or `.db`, from before locking or from a Mac) is read as it
+    /// is. Then, as after a sync, the -wal file is copied into the database file and emptied, so the import is not kept
+    /// twice until the next sync and the file's size (`databaseBytes`) is right again. No read is held outside a sync; a
+    /// checkpoint that fails leaves the frames for the next one.
     func importPhoneBackup(atPath path: String, keys: [Data], sealer: BackupSealer,
                            now: Date) throws -> HistoryImportReport {
         guard !syncing else { throw StoreError.busy }

@@ -2,25 +2,10 @@ import XCTest
 @testable import RingDiaryCore
 
 final class SettingsLayoutTests: XCTestCase {
-    func testANewPhoneHasNoMacPartButKeepsItsOwnBackups() {
-        let parts = SettingsLayout.parts(hasMacFolder: false)
-        XCTAssertFalse(parts.contains(.yourMac))
-        XCTAssertTrue(parts.contains(.yourBackups))
-        XCTAssertEqual(parts.count, SettingsLayout.Part.allCases.count - 1)
-    }
-
-    func testAPhoneWithAMacFolderKeepsItsMacPartAboveItsBackups() {
-        let parts = SettingsLayout.parts(hasMacFolder: true)
-        XCTAssertEqual(parts, SettingsLayout.Part.allCases)
-        let mac = try! XCTUnwrap(parts.firstIndex(of: .yourMac))
-        let backups = try! XCTUnwrap(parts.firstIndex(of: .yourBackups))
-        XCTAssertLessThan(mac, backups)
-    }
-
     /// The order the page is built in (tests/test_settings_page.py holds the page to it). The things a person
     /// changes most come first; deleting and About come last.
     func testTheOrderOfThePage() {
-        XCTAssertEqual(SettingsLayout.parts(hasMacFolder: false),
+        XCTAssertEqual(SettingsLayout.Part.allCases,
                        [.mornings, .notifications, .dreams, .display, .health, .allDays, .doctorReport, .yourBackups,
                         .setupCheck, .deleteAll, .about])
     }

@@ -2,38 +2,15 @@ import Foundation
 import XCTest
 @testable import RingDiaryCore
 
-final class MacFolderTests: XCTestCase {
-    private let old = Data([1]), new = Data([2]), other = Data([3])
+final class OldSummaryCopyTests: XCTestCase {
     private var root: URL!
 
     override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("mac-folder-" + UUID().uuidString)
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("old-summary-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
-
-    // MARK: the bookmark and the name
-
-    func testARenamedFolderKeepsItsNewBookmarkAndNameTogether() throws {
-        let keep = try XCTUnwrap(MacFolderFound(used: old, fresh: new, name: "Renamed").keep(saved: old))
-        XCTAssertEqual(keep.bookmark, new)
-        XCTAssertEqual(keep.name, "Renamed")
-    }
-
-    func testWithoutANewBookmarkTheOldOneStaysAndTheNameIsUpdated() throws {
-        let keep = try XCTUnwrap(MacFolderFound(used: old, fresh: nil, name: "Renamed").keep(saved: old))
-        XCTAssertEqual(keep.bookmark, old)
-        XCTAssertEqual(keep.name, "Renamed")
-    }
-
-    func testAFolderPickedInTheMeantimeStands() {
-        let found = MacFolderFound(used: old, fresh: new, name: "Renamed")
-        XCTAssertNil(found.keep(saved: other))
-        XCTAssertNil(found.keep(saved: nil), "nothing is kept again after Delete all my data")
-    }
-
-    // MARK: the app's copy of the Mac's summary
 
     private func make(_ path: String, _ text: String = "{}") throws -> URL {
         let url = root.appendingPathComponent(path)

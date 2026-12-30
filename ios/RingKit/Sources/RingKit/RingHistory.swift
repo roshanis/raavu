@@ -126,20 +126,11 @@ public final class RingHistory {
         try database.addBattery(ts: at, percent: percent, charging: charging, source: source)
     }
 
-    /// Imports a backup of the Mac's ring.db (`ring-YYYY-MM-DD.db`; `MacBackupName.newest(in:)` picks the
-    /// newest from a folder listing) into this history: `RingDatabase.importHistory(fromBackupAt:now:)`.
-    /// Pass a private copy of the file; it is opened read-only and never changed. Only rows the phone
-    /// does not have are added, under `withNoDeletes`, and a file imported before is checked again and then adds nothing.
-    @discardableResult
-    public func importMacBackup(atPath path: String, now: WallMinute) throws -> HistoryImportReport {
-        try database.withNoDeletes {
-            try database.importHistory(fromBackupAt: path, now: now)
-        }
-    }
-
-    /// Imports a backup this phone (or an earlier install) saved in its backups folder
-    /// (`ring-phone-YYYY-MM-DD.db`) by the same path as `importMacBackup`: only rows the phone does not
-    /// have are added, under `withNoDeletes`; the ledger records it as `HistoryImport.phoneBackupKind`.
+    /// Imports a backup into this history: one this phone (or an earlier install) saved (`ring-phone-YYYY-MM-DD.db`) or
+    /// one of the Mac's ring.db (`ring-YYYY-MM-DD.db`), by `RingDatabase.importHistory(fromBackupAt:now:kind:)`. Pass a
+    /// private copy of the file; it is opened read-only and never changed. Only rows the phone does not have are added,
+    /// under `withNoDeletes`, and a file imported before is checked again and then adds nothing. The ledger records it as
+    /// `HistoryImport.phoneBackupKind`.
     @discardableResult
     public func importPhoneBackup(atPath path: String, now: WallMinute) throws -> HistoryImportReport {
         try database.withNoDeletes {

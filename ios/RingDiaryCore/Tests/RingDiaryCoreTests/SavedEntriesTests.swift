@@ -230,7 +230,7 @@ final class SavedEntriesTests: XCTestCase {
 
     func testTheTitleOnlySaysNothingNewWhenThatIsTrue() {
         func title(_ outcome: SavedEntries.Outcome) -> String {
-            HistoryImportWording.title(added: "0", alreadyImported: true, from: .phoneBackup, entries: [.init(kind: .tags, outcome: outcome)])
+            HistoryImportWording.title(added: "0", alreadyImported: true, entries: [.init(kind: .tags, outcome: outcome)])
         }
         XCTAssertEqual(title(.added(AddedEntries(new: 0, same: 3, kept: 1))), "That backup is already here. Nothing new to add.")
         for outcome in [SavedEntries.Outcome.added(AddedEntries(new: 1)), .added(AddedEntries(same: 2, unread: 1)), .notSaved, .notReadable] {

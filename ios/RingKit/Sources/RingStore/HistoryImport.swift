@@ -125,11 +125,11 @@ public struct HistoryImportRecord: Hashable, Sendable {
 }
 
 public enum HistoryImport {
-    /// `phone_imports.kind` for a backup of the Mac's ring.db.
+    /// `phone_imports.kind` for a backup of the Mac's ring.db, as "Import history from your Mac" stored it until 0.7.6.
     public static let kind = "mac-backup"
 
-    /// `phone_imports.kind` for a copy the phone itself saved in its backups folder
-    /// (`ring-phone-YYYY-MM-DD.db`, `RingDatabase.writeBackup`).
+    /// `phone_imports.kind` for a file picked in Restore from a backup: a copy the phone itself saved in its backups
+    /// folder (`ring-phone-YYYY-MM-DD.db`, `RingDatabase.writeBackup`) or, since 0.7.6, one of the Mac's.
     public static let phoneBackupKind = "phone-backup"
 
     /// The tables an import copies, in the order it copies them.
@@ -225,9 +225,9 @@ public enum HistoryImport {
 }
 
 extension RingDatabase {
-    /// Imports a backup of the Mac's ring.db (a dated `ring-YYYY-MM-DD.db` from the iCloud Drive
-    /// backups folder) into this database. Pass a private copy of the file (the app copies it out of
-    /// iCloud Drive with a file coordinator first): it is opened read-only and immutable and never
+    /// Imports a backup of the Mac's ring.db (a dated `ring-YYYY-MM-DD.db`) or of a phone's into this
+    /// database. Pass a private copy of the file (the app copies the picked file with a file coordinator
+    /// first): it is opened read-only and immutable and never
     /// changed. `now` is the local time recorded in the ledger, and `kind` the ledger's kind
     /// (`HistoryImport.kind` for a Mac backup, `HistoryImport.phoneBackupKind` for a phone backup).
     ///

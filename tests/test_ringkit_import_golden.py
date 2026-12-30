@@ -217,9 +217,8 @@ def test_backup_names_follow_backup_db_sh():
     assert 'DAY=$(date +%F)' in script
     assert 'TARGET="backups/daily/ring-$DAY.db.gz"' in script
     swift = (SOURCES / "RingStore" / "MacBackupName.swift").read_text()
-    assert '"ring-\\(day.iso).db.gz"' in swift
-    assert '"ring-\\(day.iso).db"' in swift
-    assert 'folderName = "Colmi Ring Backups"' in swift   # the folder older Mac copies were put in
+    for part in ('core.hasPrefix("ring-")', 'core.hasSuffix(".db.gz")', 'core.hasSuffix(".db")'):
+        assert part in swift
 
 
 def test_swift_import_keeps_the_raw_rules():
@@ -235,7 +234,7 @@ def test_swift_import_keeps_the_raw_rules():
     assert '"?mode=ro&immutable=1"' in sqlite
     assert "SQLITE_OPEN_READONLY | SQLITE_OPEN_URI" in sqlite
     facade = _swift(SOURCES / "RingKit" / "RingHistory.swift")
-    body = facade[facade.index("public func importMacBackup"):]
+    body = facade[facade.index("public func importPhoneBackup"):]
     body = body[:body.index("\n    }\n")]
     assert "database.withNoDeletes" in body
 
@@ -252,7 +251,7 @@ def test_no_network_or_identifiers_in_the_import_code():
 
 
 def test_a_phone_backup_is_brought_back_under_no_deletes():
-    # The phone's own backups come back by the same import as the Mac's, under the no-deletes guard,
+    # The phone's own backups come back by an import that only adds, under the no-deletes guard,
     # recorded with their own kind in the ledger.
     facade = _swift(SOURCES / "RingKit" / "RingHistory.swift")
     body = facade[facade.index("public func importPhoneBackup"):]

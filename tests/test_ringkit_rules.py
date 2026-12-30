@@ -233,7 +233,7 @@ def test_the_dashboard_reads_never_write():
     text = _swift(APP_DIR / "PhoneRingStore.swift")
     section = text[text.index("func dashboardIndex("):]
     section = section[:section.index("final class RunningEngine")]
-    for word in ("record(", "recordBattery(", "importMacBackup(", "withNoDeletes", "syncSession", "execute("):
+    for word in ("record(", "recordBattery(", "importPhoneBackup(", "withNoDeletes", "syncSession", "execute("):
         assert word not in section, word
     facade = _swift(SOURCES / "RingKit" / "RingHistory.swift")
     reads = facade[facade.index("public func dashboardDays"):facade.index("public func hasReadings")]
@@ -336,8 +336,8 @@ def test_health_export_reads_nothing_and_writes_two_types():
     for key in ("HKMetadataKeySyncIdentifier: sample.syncID", "HKMetadataKeySyncVersion: NSNumber(value: sample.version)",
                 "if let zone = sample.timeZoneID { metadata[HKMetadataKeyTimeZone] = zone }"):
         assert key in code, key
-    # The fixed device: name, maker and model only.
-    assert re.search(r"HKDevice\(name: HealthDevice\.name, manufacturer: HealthDevice\.manufacturer,\s*"
+    # The fixed device: name and model only, no maker.
+    assert re.search(r"HKDevice\(name: HealthDevice\.name, manufacturer: nil,\s*"
                      r"model: HealthDevice\.model, hardwareVersion: nil, firmwareVersion: nil,\s*"
                      r"softwareVersion: nil, localIdentifier: nil, udiDeviceIdentifier: nil\)", code)
 
@@ -460,7 +460,7 @@ def test_health_export_runs_only_in_the_foreground():
     read = store[store.index("func healthSource(window:"):]
     read = read[:read.index("\n    }\n")]
     assert "guard !syncing else { throw StoreError.busy }" in read
-    for word in ("record(", "importMacBackup(", "withNoDeletes", "execute(", "dataChanged("):
+    for word in ("record(", "importPhoneBackup(", "withNoDeletes", "execute(", "dataChanged("):
         assert word not in read, word
 
 

@@ -565,20 +565,17 @@ def test_the_summary_after_a_sync_holds_background_time():
 def test_the_store_empties_the_wal_file_after_each_write_and_reads_only_a_held_snapshot_during_a_sync():
     # The phone's file is in WAL mode, with a read-only reader that holds one read from the start of each sync
     # to its end. SQLite's own checkpoints cannot pass a held read, so the store empties the -wal file itself
-    # once no read is held: after each sync and after an import of the Mac's history, the only two writes.
+    # once no read is held: after each sync and after a restore, the only two writes.
     store = _code(APP / "PhoneRingStore.swift")
     sync = _body(store, "func sync(link: any RingLink")
     assert "readerHeld = (try? reader.database.connection.beginReadSnapshot()) != nil" in sync
     ended = sync.index("reader?.database.connection.endReadSnapshot()")
     assert ended < sync.index(
         "if let reader, !reader.database.connection.inTransaction { try? history.database.checkpointWAL() }")
-    imported = _body(store, "func importBackup(atPath path: String, now: Date)")
-    assert "if reader?.database.connection.inTransaction != true { try? history.database.checkpointWAL() }" in imported
-    assert imported.index("checkpointWAL()") < imported.index("dataChanged()") < imported.index("importMacBackup(")
     restored = _body(store, "func importPhoneBackup(atPath path: String, keys: [Data], sealer: BackupSealer,")
     assert "if reader?.database.connection.inTransaction != true { try? history.database.checkpointWAL() }" in restored
     assert restored.index("checkpointWAL()") < restored.index("dataChanged()") < restored.index("importPhoneBackup(")
-    assert store.count("checkpointWAL()") == 3
+    assert store.count("checkpointWAL()") == 2
     # During a sync the four reads use the reader only while its read is still open (SQLite ends it itself
     # after an I/O or memory error); otherwise they refuse, as without WAL.
     reads = _body(store, "private func readHistory() throws -> RingHistory")
@@ -1727,7 +1724,8 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     code = _code(APP / "TempCopiesOnDisk.swift")
     assert code.count("removeItem(") == 1
     assert "TempCopies.leftovers(in: names, prefixes: prefixes)" in code
-    assert "allPrefixes = [PhoneBackupFiles.snapshotFolderPrefix, MacBackupCopy.folderPrefix]" in code
+    # "mac-import-": a copy that the import from a Mac, gone since 0.7.6, may have left behind.
+    assert 'allPrefixes = [PhoneBackupFiles.snapshotFolderPrefix, "mac-import-"]' in code
     assert "+ TempCopies.restorePrefixes\n" in code
     launch = _body(code, "static func removeAtLaunch()")
     assert "DoctorReportFiles.removeAll()" in launch
@@ -1740,11 +1738,8 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     backup = _function(model, "backUpNow")
     assert (backup.index("removeLeftovers(prefixes: [PhoneBackupFiles.snapshotFolderPrefix])")
             < backup.index("store.writeBackup(day: day, entries: try SavedEntries.files(in: folder))"))
-    mac = _code(APP / "MacBackupCopy.swift")
-    assert 'static let folderPrefix = "mac-import-"' in mac
-    assert mac.index("removeLeftovers(prefixes: [folderPrefix])") < mac.index("folderPrefix + UUID().uuidString")
     calls = [p.name for p in sorted(APP.glob("*.swift")) if "removeLeftovers(" in _code(p)]
-    assert calls == ["MacBackupCopy.swift", "PhoneBackupModel.swift", "TempCopiesOnDisk.swift"]
+    assert calls == ["PhoneBackupModel.swift", "TempCopiesOnDisk.swift"]
     assert 'PhoneBackupFiles.snapshotFolderPrefix + UUID().uuidString' in _code(APP / "PhoneRingStore.swift")
 
 

@@ -54,7 +54,7 @@ enum RingBackground {
 /// - If another ring is paired to this phone and the chosen ring was not reached, it says how to choose
 ///   the right ring (or Forget the other one) and waits 6 hours. A ring the Mac holds just isn't found,
 ///   and the "not found" line says why.
-/// - Sync, Choose my ring and the Mac import each have their own flag, so one ending never clears another.
+/// - Sync, Choose my ring and a restore each have their own flag, so one ending never clears another.
 /// - Ring nearby (RingNearbyPage.swift) holds the ring's link for itself while a session runs
 ///   (`exclusiveLinkUse`): no sync, pending connect or search for rings starts then, and a Sync now tapped
 ///   meanwhile runs once the session has let the ring go.
@@ -99,7 +99,7 @@ final class RingSyncModel: ObservableObject {
     @Published private var syncNowAsked = false
     /// Set while a pending connect was armed by `backgroundRefresh()`, cleared when consumed or on foreground open.
     private var backgroundRefreshArmed = false
-    /// The Mac import is copying or importing.
+    /// A restore is copying or importing a backup.
     @Published private(set) var isImporting = false
     /// The running sync's progress, 0...1; nil while no sync runs.
     @Published private(set) var syncFraction: Double? = nil
@@ -131,7 +131,6 @@ final class RingSyncModel: ObservableObject {
     @Published private(set) var choiceMessage: String? = nil
     /// What Settings > Notifications says when a notification was turned on and iOS doesn't allow it.
     @Published private(set) var notificationProblem: String? = nil
-    @Published private(set) var importSummary: ImportSummary? = nil
     /// Result of the last phone-backup restore in Ring tab > Settings > Your backups.
     @Published private(set) var restoreSummary: ImportSummary? = nil
     @Published private(set) var phoneSummary: TodaySummary? = nil
@@ -172,7 +171,7 @@ final class RingSyncModel: ObservableObject {
     /// The sleep need the person set (Ring tab > Settings > Your sleep need), or nil for Automatic.
     @Published private(set) var ownSleepNeed: Int?
     /// The person finished the first setup or put it off ("Do this later"): the app opens on its tabs, also
-    /// without a ring or a Mac backups folder.
+    /// without a ring.
     @Published private(set) var startedWithRing: Bool
     /// The screen of the first setup the person is on (`FirstSetup`); nil before it and once it is done.
     @Published private(set) var setupStep: FirstSetup.Step?
@@ -528,8 +527,8 @@ final class RingSyncModel: ObservableObject {
     // MARK: first start and wake time
 
     /// "Yes, set up my ring", in the first setup or from Today: the ring's screen, from its beginning. Nothing is searched for
-    /// until "Look for my ring", so the Bluetooth question comes only after the screen has said why. No Mac folder is asked
-    /// for, so a phone set up for someone else never sees the Mac's backups.
+    /// until "Look for my ring", so the Bluetooth question comes only after the screen has said why. No folder is
+    /// asked for, so a phone set up for someone else never sees another's backups.
     func startWithRing() {
         if setupStep == .tour { noteFeaturesSeen() }   // its last page: not again after the ring
         clearRingList()
@@ -1722,68 +1721,11 @@ final class RingSyncModel: ObservableObject {
         planWeekReminders()
     }
 
-    // MARK: history from the Mac
-
-    /// Imports the newest backup from the picked backups folder and shows what it added.
-    func importFromMac(found: @escaping @MainActor (MacFolderFound) -> Void) {
-        guard !isDemo, !isImporting, syncTask == nil, !DeleteAllRun.shared.blocksWork else { return }
-        guard !Self.pretendsRings else {
-            importSummary = ImportSummary(title: Self.pretendNote, lines: [])
-            return
-        }
-        start()
-        guard let store else {
-            // The store did not open (a newer version's file, or it can't be read): say so, never nothing.
-            importSummary = ImportSummary(title: RingWording.text(for: syncProblem) ?? RingWording.cannotOpenData, lines: [])
-            return
-        }
-        guard let bookmark = defaults.data(forKey: SummaryModel.folderBookmarkKey) else {
-            importSummary = ImportSummary(title: MacBackupCopy.noFolder, lines: [])
-            return
-        }
-        isImporting = true
-        importSummary = nil
-        Task {
-            // `isImporting` keeps syncs, saving and a second tap away while iOS asks.
-            guard await DeviceOwner.confirm(AppLockWording.restoreReason) == .goAhead else {
-                importSummary = ImportSummary(title: AppLockWording.notImported, lines: [])
-                isImporting = false
-                return
-            }
-            var imported = false
-            let answer = await SummaryModel.runBlockingIO {
-                MacBackupCopy.newest(bookmark: bookmark)
-            }
-            if let folder = answer.found { found(folder) }
-            switch answer.copied {
-            case .failure(let problem):
-                importSummary = ImportSummary(title: problem.text, lines: [])
-            case .success(let copy):
-                do {
-                    let report = try await store.importBackup(atPath: copy.path, now: Date())
-                    importSummary = Self.summary(of: report, from: .macBackup)
-                    imported = true
-                } catch PhoneRingStore.StoreError.busy {
-                    importSummary = ImportSummary(title: "A ring sync is running. Try again when it's done.", lines: [])
-                } catch let error as HistoryImportError {
-                    importSummary = ImportSummary(title: Self.text(for: error), lines: [])
-                } catch {
-                    importSummary = ImportSummary(title: "The import didn't work, and nothing was changed. Try again later.",
-                                                  lines: [])
-                }
-                copy.remove()
-            }
-            isImporting = false
-            await refreshPhoneSummary()
-            if imported { HealthExportModel.shared.trigger(.importEnded) }
-        }
-    }
-
     // MARK: the phone's own backups
 
     /// Restores history from a chosen phone backup file (locked, or a plain `.db.gz` / `.db` from before
-    /// locking) using the same add-only, `withNoDeletes` import path as `importFromMac`. A locked copy is
-    /// opened with the keys in this phone's keychain (`BackupKeychain.all()`).
+    /// locking, or a Mac's) by an import that only adds (`withNoDeletes`). A locked copy is opened with the keys in this
+    /// phone's keychain (`BackupKeychain.all()`).
     func restorePhoneBackup(from url: URL) {
         guard !isDemo, !isImporting, syncTask == nil, !backups.isSaving,
               !DeleteAllRun.shared.blocksWork else { return }
@@ -1807,7 +1749,7 @@ final class RingSyncModel: ObservableObject {
             }
             var imported = false
             let copied = await SummaryModel.runBlockingIO {
-                MacBackupCopy.copyPickedBackup(url)
+                BackupFileCopy.copyPickedBackup(url)
             }
             switch copied {
             case .failure(let problem):
@@ -1817,7 +1759,7 @@ final class RingSyncModel: ObservableObject {
                     let keys = BackupKeychain.all()
                     let report = try await store.importPhoneBackup(atPath: copy.path, keys: keys,
                                                                    sealer: AESGCMBackupSealer(), now: Date())
-                    restoreSummary = Self.summary(of: report, from: .phoneBackup, entries: restoreEntries(report.files))
+                    restoreSummary = Self.summary(of: report, entries: restoreEntries(report.files))
                     imported = true
                 } catch PhoneRingStore.StoreError.busy {
                     restoreSummary = ImportSummary(title: "A ring sync is running. Try again when it's done.", lines: [])
@@ -1866,12 +1808,12 @@ final class RingSyncModel: ObservableObject {
         case .damaged: return PhoneBackupRestoreWording.damaged
         case .tooLarge: return PhoneBackupRestoreWording.tooLarge
         case .cannotRead: return PhoneBackupRestoreWording.copyFailed
-        case .sameDatabase: return text(for: error)
+        case .sameDatabase: return "That is this phone's own data. Nothing was changed."
         case .newerFormat: return PhoneBackupRestoreWording.newerVersion
         }
     }
 
-    /// Whether a sync, Choose my ring or the Mac import is running, so Back up now waits.
+    /// Whether a sync, Choose my ring or a restore is running, so Back up now waits.
     var busyForBackup: Bool { syncTask != nil || isSyncing || isImporting || isFinding }
 
     /// The person picked a folder for this phone's backups (Ring tab > Settings > Your backups). The first backup
@@ -1911,10 +1853,10 @@ final class RingSyncModel: ObservableObject {
         await store?.databaseBytes() ?? 0
     }
 
-    static func summary(of report: HistoryImportReport, from source: HistoryImportWording.Source,
+    static func summary(of report: HistoryImportReport,
                         entries: [SavedEntries.Restored] = []) -> ImportSummary {
         if report.alreadyImported {
-            return ImportSummary(title: HistoryImportWording.title(added: "0", alreadyImported: true, from: source, entries: entries),
+            return ImportSummary(title: HistoryImportWording.title(added: "0", alreadyImported: true, entries: entries),
                                  lines: entries.map(\.line))
         }
         let added = Wording.steps(report.rowsAdded) ?? "\(report.rowsAdded)"
@@ -1926,25 +1868,8 @@ final class RingSyncModel: ObservableObject {
             if c.conflicts > 0 { line += ", \(Wording.steps(c.conflicts) ?? "0") kept as they are on this phone" }
             lines.append(line)
         }
-        return ImportSummary(title: HistoryImportWording.title(added: added, alreadyImported: false, from: source),
+        return ImportSummary(title: HistoryImportWording.title(added: added, alreadyImported: false),
                              lines: lines + entries.map(\.line))
-    }
-
-    static func text(for error: HistoryImportError) -> String {
-        switch error {
-        case .notSQLite, .notRingDatabase:
-            return "That file isn't a ring backup from your Mac. Nothing was changed."
-        case .damaged:
-            return "The newest backup didn't pass its check. Nothing was changed. Tomorrow's backup will be tried."
-        case .tooLarge:
-            return PhoneBackupRestoreWording.tooLarge
-        case .cannotRead:
-            return MacBackupCopy.notCopied
-        case .sameDatabase:
-            return "That is this phone's own data. Nothing was changed."
-        case .newerFormat:
-            return PhoneBackupRestoreWording.newerVersion
-        }
     }
 
     // MARK: Ring nearby: the "connected now" line and the link held by a page
@@ -2180,10 +2105,6 @@ final class RingSyncModel: ObservableObject {
         // the sample "now" (08:15; 10:15 for the activity-today screenshot) as not synced yet.
         stepsReadAt = at
         remindersOn = true
-        importSummary = ImportSummary(title: "Added 18,240 readings from your Mac's backup.",
-                                      lines: ["Readings: 17,904 new, 0 already here",
-                                              "Nights: 28 new, 0 already here",
-                                              "Raw ring data: 296 new, 0 already here"])
         if let db = ProcessInfo.processInfo.environment["RING_DIARY_DEMO_DB"], !db.isEmpty,
            let sample = try? PhoneRingStore.openSample(atPath: db) {
             store = sample
