@@ -16,7 +16,8 @@ struct MainTabs: View {
     @State var tab: AppTab = .today
     /// Experiments and habits, opened from its line on Today.
     @State var showExperiments = false
-    /// The tab whose gear opened Settings, over that tab's page; nil while it is closed. One Settings page at a time.
+    /// The tab whose gear opened Settings, over that tab's page; nil while it is closed. Settings belongs to no tab, so
+    /// going to another one closes it.
     @State private var settingsTab: AppTab?
     @State private var news: [Feature] = []
     @State private var showingNews = false
@@ -36,6 +37,7 @@ struct MainTabs: View {
                dash.days.contains(today) {
                 dash.choose(today, store: ring.dashboardStore)
             }
+            if next != tab { settingsTab = nil }
             tab = next
         })
     }
@@ -85,7 +87,7 @@ struct MainTabs: View {
         .onChange(of: ring.requestedTab, initial: true) { _, requested in
             guard let requested else { return }
             if requested == .today { showExperiments = false }
-            if requested == settingsTab { settingsTab = nil }
+            settingsTab = nil
             tab = requested
             ring.requestedTab = nil
         }
@@ -98,7 +100,7 @@ struct MainTabs: View {
         .onOpenURL { url in
             guard WidgetShare.opensToday(url) else { return }
             showExperiments = false
-            if settingsTab == .today { settingsTab = nil }
+            settingsTab = nil
             tab = .today
             dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)
         }

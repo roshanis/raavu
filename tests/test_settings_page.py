@@ -62,14 +62,15 @@ def test_the_same_gear_opens_settings_on_every_tab():
     bar = today[today.index("            .toolbar {"):]
     bar = bar[:bar.index("            }\n            .navigationDestination(")]
     assert bar.index("asking = true") < bar.index("\n                ToolbarItem(placement: .topBarTrailing) { SettingsButton(")
-    # One page at a time, and a tap on a notification or the widget shows its tab, not the page left open over it.
+    # It belongs to no tab: going to another one closes it, by a tap on the tab, a notification or the widget.
     tabs = today[today.index("struct MainTabs"):today.index("enum PullToSync")]
     for name in ("today", "trends", "ring"):
         assert tabs.count(f"showingSettings: showingSettings(.{name})") == 1, name
     assert "if open { settingsTab = on } else if settingsTab == on { settingsTab = nil }" in tabs
-    assert tabs.index("if requested == settingsTab { settingsTab = nil }") < tabs.index("tab = requested")
+    assert "            if next != tab { settingsTab = nil }\n            tab = next\n" in tabs
+    assert "            settingsTab = nil\n            tab = requested\n" in tabs
     opened = tabs[tabs.index(".onOpenURL"):]
-    assert opened.index("if settingsTab == .today { settingsTab = nil }") < opened.index("tab = .today")
+    assert "            settingsTab = nil\n            tab = .today\n" in opened
 
 
 def test_help_opens_only_on_a_tap_and_sends_nothing_itself():

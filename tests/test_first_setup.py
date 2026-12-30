@@ -66,11 +66,15 @@ def test_connecting_can_be_cancelled_and_keeps_nothing():
     """That a stopped try keeps nothing and sends nothing is RingTryoutTests' (Swift)."""
     ring = _view("SetupRing")
     buttons = ring[ring.index("} buttons: {"):]
-    cancel = "(ring.stopsConnecting ? FirstSetup.stopping : FirstSetup.cancel) { ring.stopConnecting() }"
+    cancel = "(FirstSetup.cancel) { ring.stopConnecting() }"
     assert "} else if phase == .connecting {\n                SetupSecondButton" + cancel in buttons
     # Also on the Ring tab, where a ring can be tapped too.
     section = (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
     assert re.search(r"if ring\.connectingTo != nil \{\n\s+Button" + re.escape(cancel), section)
+    # The text beside the spinner says that it is stopping; the button can't be tapped twice.
+    for screen, name in ((ring, "ring.connectingTo?.name"), (section, "tapped.name")):
+        assert "ring.stopsConnecting ? FirstSetup.stopping : RingWording.connecting(to: " + name + ")" in screen
+        assert screen.count(".disabled(ring.stopsConnecting)") == 1
     stop = _func("func stopConnecting()")
     assert stop.index("guard let tryoutTask else { return }") < stop.index("tryoutTask.cancel()")
     for other in ("keep", "pinStore", "trialPins", "candidates", "searched", "connectingTo", "isFinding"):

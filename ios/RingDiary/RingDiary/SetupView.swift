@@ -173,7 +173,7 @@ private struct SetupRing: View {
             case .found: found
             case .connecting:
                 SetupPairing()
-                SetupWaiting(text: RingWording.connecting(to: ring.connectingTo?.name))
+                SetupWaiting(text: ring.stopsConnecting ? FirstSetup.stopping : RingWording.connecting(to: ring.connectingTo?.name))
             case .saved: SetupSaved()
             }
         } buttons: {
@@ -193,7 +193,7 @@ private struct SetupRing: View {
                     SetupMainButton(search) { ring.findRing() }
                 }
             } else if phase == .connecting {
-                SetupSecondButton(ring.stopsConnecting ? FirstSetup.stopping : FirstSetup.cancel) { ring.stopConnecting() }
+                SetupSecondButton(FirstSetup.cancel) { ring.stopConnecting() }
                     .disabled(ring.stopsConnecting)
             }
             if phase == .saved {
