@@ -6,7 +6,7 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ### Changed
 
-- **Good morning from 05:00.** Today says "Good morning" when you open Raavu any time from 05:00 to 11:00. Before, it said "Good night" until the wake-up time in Settings, 07:30 unless you changed it. The starlings can come from 05:00 on too. The automatic syncs, the reminders, the widget and the Daily tags still go by your wake-up time.
+- **Good morning from 05:00.** Today's "Good morning" page now starts at 05:00, not at the wake-up time in Settings, 07:30 unless you changed it. Until then the page said "Good night". It still ends at 11:00. The starlings can come from 05:00 on too. The automatic syncs, the reminders, the widget and the Daily tags still go by your wake-up time.
 
 ### Fixed
 

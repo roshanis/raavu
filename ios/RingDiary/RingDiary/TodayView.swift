@@ -196,6 +196,9 @@ struct TodayView: View {
     /// The chosen day's page. Nil while it is read, and while today's is still the day before's.
     private var currentPage: DayPage? { todayIsOver ? nil : dash.shownPage }
 
+    /// The new day is being read: neither did that fail, nor does a sync keep the data to itself.
+    private var readingNewDay: Bool { todayIsOver && !dash.failed && !dash.busy }
+
     /// Coming back to the app reads the day list again. A page that was in front past midnight has no such read.
     private func readNewDay() {
         if todayIsOver { dash.reload(store: ring.dashboardStore) }
@@ -372,7 +375,7 @@ struct TodayView: View {
         if let index = dash.index {
             let shownDay = dash.selected ?? index.today
             let daySub: String? = {
-                if todayIsOver { return "Reading your ring data…" }
+                if todayIsOver { return readingNewDay ? "Reading your ring data…" : nil }
                 if ring.isSyncing && shownDay == index.today, let stage = ring.syncStageLabel {
                     let long = DashboardWording.longDay(shownDay)
                     return DashboardWording.dayTitle(shownDay, today: index.today) == long ? stage : "\(long) · \(stage)"
@@ -384,7 +387,7 @@ struct TodayView: View {
             if !shown.nightPage {
                 DayHeader(dash: dash, store: ring.dashboardStore,
                           subtitle: daySub,
-                          updating: todayIsOver || (ring.isSyncing && shownDay == index.today),
+                          updating: readingNewDay || (ring.isSyncing && shownDay == index.today),
                           momentTitle: shown.title, momentSymbol: shown.symbol,
                           momentGlow: contrast == .increased ? nil : shown.tinted)
             }

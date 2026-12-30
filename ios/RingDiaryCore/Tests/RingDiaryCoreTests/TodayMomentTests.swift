@@ -75,9 +75,9 @@ final class TodayMomentTests: XCTestCase {
         XCTAssertTrue(TodayMoment.isOver(today: "2026-11-17", clockDay: "2026-11-16", minuteOfDay: 20 * 60))
     }
 
-    /// The iPhone app's first open of the morning on that page asks the ring for last night, also before the wake-up time. Once a
-    /// morning: after one from 04:00 on that reached the ring, the next opens before the wake-up time don't (`SmartWakeSync`).
-    func testTheFirstOpenAtFiveAsksForLastNight() throws {
+    /// The iPhone app opened on that page with last night missing, and no sync since the evening before, asks the ring for the
+    /// night, whatever the wake-up time. When it doesn't ask again: SmartWakeSyncTests.
+    func testOpeningAtFiveAsksForAMissingNight() throws {
         var chicago = Calendar(identifier: .gregorian)
         chicago.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
         func time(_ text: String) throws -> Date { try XCTUnwrap(WallClock.date(text, timeZone: chicago.timeZone)) }

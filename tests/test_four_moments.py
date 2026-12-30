@@ -220,6 +220,8 @@ def test_yesterdays_page_is_never_shown_as_this_mornings():
     """Codex's review of PR 286: opened again at 05:10, the app had yesterday's scores under "Good morning" until the new day
     was read. When the day is over: TodayMomentTests."""
     over = _body(TODAY, "private var todayIsOver")
+    # Never for a past day that is chosen, nor in sample mode, whose day is not the clock's.
+    assert "guard !ring.isDemo, let today = dash.index?.today, dash.selected == today," in over
     # By the clock that the moment is held with, so a page that stays open keeps its day.
     assert "DashboardDates.wallDay(momentClock)" in over and "DashboardDates.nowMinute(momentClock)" in over
     assert "return TodayMoment.isOver(today: today, clockDay: clockDay, minuteOfDay:" in over
@@ -229,7 +231,10 @@ def test_yesterdays_page_is_never_shown_as_this_mornings():
     content = _body(TODAY, "func phoneContent(")
     assert "if let page = currentPage {" in content and "dash.shownPage" not in content
     assert content.index("if let page = currentPage {") < content.index("} else if let previous = dash.page {")
-    assert 'if todayIsOver { return "Reading your ring data…" }' in content
+    # No "Reading…" beside the line that says it couldn't be read.
+    assert 'if todayIsOver { return readingNewDay ? "Reading your ring data…" : nil }' in content
+    assert "updating: readingNewDay || (" in content
+    assert "private var readingNewDay: Bool { todayIsOver && !dash.failed && !dash.busy }" in TODAY
     # A page in front past midnight has no return to the app that would read the new day.
     assert "if todayIsOver { dash.reload(store: ring.dashboardStore) }" in _body(TODAY, "private func readNewDay(")
 
