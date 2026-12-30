@@ -1563,6 +1563,20 @@ final class TodaySourceTests: XCTestCase {
             XCTAssertFalse(other.isOver(allowed: true, on: true))
         }
 
+        // On the screen after a sync has ended (issue 263): what is true now, whichever of the two it was, and nothing once
+        // Bluetooth is there. While iOS can't tell, the line stays.
+        for left in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] {
+            XCTAssertNil(left.lineNow(allowed: true, on: true))
+            XCTAssertEqual(left.lineNow(allowed: true, on: false), .bluetoothOff)
+            for on in [true, false, nil] { XCTAssertEqual(left.lineNow(allowed: false, on: on), .bluetoothNotAllowed) }
+            XCTAssertEqual(left.lineNow(allowed: true, on: nil), left)
+        }
+        for other in SyncProblem.allCases where other != .bluetoothOff && other != .bluetoothNotAllowed {
+            for allowed in [true, false] {
+                for on in [true, false, nil] { XCTAssertEqual(other.lineNow(allowed: allowed, on: on), other) }
+            }
+        }
+
         for failed in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] {
             // Still off, still refused, or allowed meanwhile but off: that is said.
             XCTAssertEqual(failed.atTheEnd(bluetooth: .bluetoothOff), .bluetoothOff)
@@ -1572,6 +1586,28 @@ final class TodaySourceTests: XCTestCase {
         }
         for other in SyncProblem.allCases where other != .bluetoothOff && other != .bluetoothNotAllowed {
             for now in [nil, SyncProblem.bluetoothOff, .bluetoothNotAllowed] { XCTAssertEqual(other.atTheEnd(bluetooth: now), other) }
+        }
+    }
+
+    /// The same for Choose my ring's line (issue 263).
+    func testTheLineOfASearchKeepsUpWithBluetooth() {
+        let off = RingWording.bluetoothOff, refused = RingWording.bluetoothNotAllowed
+        for left in [off, refused] {
+            XCTAssertNil(RingWording.choiceLine(left, allowed: true, on: true))
+            XCTAssertEqual(RingWording.choiceLine(left, allowed: true, on: false), off)
+            XCTAssertEqual(RingWording.choiceLine(left, allowed: true, on: nil), left)
+            for on in [true, false, nil] { XCTAssertEqual(RingWording.choiceLine(left, allowed: false, on: on), refused) }
+        }
+        // The search gave up while iOS's question was still open. A refusal, or Bluetooth being off, then says why; an Allow
+        // leaves the line, because the search did stop early.
+        XCTAssertEqual(RingWording.choiceLine(RingWording.searchStopped, allowed: false, on: nil), refused)
+        XCTAssertEqual(RingWording.choiceLine(RingWording.searchStopped, allowed: true, on: false), off)
+        for on in [true, nil] { XCTAssertEqual(RingWording.choiceLine(RingWording.searchStopped, allowed: true, on: on), RingWording.searchStopped) }
+        // Every other line is about something else, and no line stays no line.
+        for other in [nil, RingWording.severalRingsMatch(["R09 one", "R09 two"]), RingWording.couldNotConnect(to: "R09 one", keeping: nil)] {
+            for allowed in [true, false] {
+                for on in [true, false, nil] { XCTAssertEqual(RingWording.choiceLine(other, allowed: allowed, on: on), other) }
+            }
         }
     }
 

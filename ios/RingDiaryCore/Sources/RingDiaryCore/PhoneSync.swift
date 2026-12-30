@@ -668,6 +668,15 @@ public enum SyncProblem: Equatable, Sendable, CaseIterable {
         }
     }
 
+    /// What a line on the screen that asks for Bluetooth has to say now: nil once Bluetooth is there again, and the other of the two
+    /// lines when that is what keeps Raavu from it by now. While iOS can't tell, the line stays: the link says when it can. A problem
+    /// that isn't about Bluetooth stays as it is.
+    public func lineNow(allowed: Bool, on: Bool?) -> SyncProblem? {
+        guard self == .bluetoothOff || self == .bluetoothNotAllowed else { return self }
+        if allowed, on == nil { return self }
+        return Self.bluetooth(allowed: allowed, on: on)
+    }
+
     /// The reason a try failed, as it is by the time the try has ended. A failed connection is known for up to 5 seconds before that,
     /// long enough to turn Bluetooth on: then the sync only stopped early.
     public func atTheEnd(bluetooth now: SyncProblem?) -> SyncProblem {
@@ -827,6 +836,14 @@ extension RingWording {
     }
     /// A search that Bluetooth stopped, when Bluetooth is there again by its end.
     public static let searchStopped = "The search stopped early. Try again."
+    /// Choose my ring's line, kept up with Bluetooth after the search or the try has ended (`SyncProblem.lineNow`). A search that
+    /// stopped before iOS could say why, as while its permission question was still open, says it once iOS does.
+    public static func choiceLine(_ line: String?, allowed: Bool, on: Bool?) -> String? {
+        if line == searchStopped { return text(for: SyncProblem.bluetooth(allowed: allowed, on: on)) ?? line }
+        let both: [SyncProblem] = [.bluetoothOff, .bluetoothNotAllowed]
+        guard let asked = both.first(where: { text(for: $0) == line }) else { return line }
+        return text(for: asked.lineNow(allowed: allowed, on: on))
+    }
     public static let nothingFound =
         "No ring showed up. Keep your ring close to the phone, and charge it if the battery may be empty. If it's connected to another phone or computer, disconnect it there. Then try again."
 

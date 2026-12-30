@@ -384,13 +384,14 @@ final class RingSyncModel: ObservableObject {
         SyncProblem.bluetooth(allowed: !PhoneLink.bluetoothNotAllowed, on: link?.bluetoothIsPoweredOn)
     }
 
-    /// Once Bluetooth is on again, or allowed, the line that asks for it goes, whether a search or a sync left it.
+    /// The line that asks for Bluetooth, whether a search or a sync left it, goes once Bluetooth is there again, and says the other
+    /// reason when that one is left: allowed now, but off. It starts nothing.
     private func recheckBluetooth() {
         let allowed = !PhoneLink.bluetoothNotAllowed, on = link?.bluetoothIsPoweredOn
-        for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
-            if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }
-            if syncProblem == problem { syncProblem = nil }
-        }
+        let line = RingWording.choiceLine(choiceMessage, allowed: allowed, on: on)
+        if line != choiceMessage { choiceMessage = line }
+        let problem = syncProblem?.lineNow(allowed: allowed, on: on)
+        if problem != syncProblem { syncProblem = problem }
     }
 
     /// Asks the link whether iOS has the chosen ring paired to this phone, for the Ring section. While the
@@ -443,6 +444,10 @@ final class RingSyncModel: ObservableObject {
                 RingSyncModel.shared.recheckBluetooth()
                 RingSyncModel.shared.refreshPairing()
             }
+        }
+        // Turned off or refused only after a search or a sync had ended.
+        made.onBluetoothUnavailable = {
+            Task { @MainActor in RingSyncModel.shared.recheckBluetooth() }
         }
         link = made
         return made
