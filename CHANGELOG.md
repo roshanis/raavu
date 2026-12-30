@@ -4,6 +4,14 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Fixed
+
+- **A backup never takes the place of a fuller one.** A second "Back up now" on the same day replaces that day's copy. If the phone had lost its history in between and synced only the last days back from the ring, the short copy replaced the full one. Now Raavu opens the earlier copy first. If it holds anything the new one doesn't, or can't be opened, it stays in the folder as `ring-phone-<date>.set-aside-1.db.gz`, and Your backups says so. A history without readings is no longer saved as a backup, and an unchanged backup is skipped only while the phone still has the key to the last one ([#282](https://github.com/roshanis/raavu/issues/282)).
+- **Battery drain that read too high.** The ring's level dips during a sync and comes back afterwards. Raavu counted the dip as use, so the drain per hour was too high, the time left too short, and "Charge soon" could come too early. Now a fall that comes back within an hour isn't counted. A fall in the last hour is counted once a later reading shows that it wasn't a dip ([#283](https://github.com/roshanis/raavu/issues/283)).
+- **What Raavu says when it can't use Bluetooth.** After a search or a sync, the line follows what you change: once you allow Bluetooth while it is off, it asks you to turn it on instead of disappearing. If you answer iOS's question after the search has stopped, the reason shows at once, with the way to iPhone Settings. On a device that can't use Bluetooth at all, Raavu no longer asks you to turn it on ([#263](https://github.com/roshanis/raavu/issues/263)).
+- **The morning sentence about resting heart rate and HRV.** "Your resting heart rate and HRV were above your usual range" put a good change and a less good one together. With both outside their usual ranges, the sentence now says for each whether that is usually the better or the less good direction. Skin temperature gets a sentence of its own. No score changes ([#284](https://github.com/roshanis/raavu/issues/284)).
+- **The FAQ on Apple Health** said that Raavu only writes to it. Since 0.7.3 it can also read Apple Watch workouts, once you turn that on ([#285](https://github.com/roshanis/raavu/issues/285)).
+
 ## 0.7.4 - 2026-12-29
 
 The fifteenth tagged release, a small one: what flies on Today can be seen again. Hold your finger on the number and choose "Fly again". No score changes, and no new request is sent to the ring.
