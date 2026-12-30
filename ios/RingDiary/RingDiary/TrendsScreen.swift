@@ -59,6 +59,11 @@ struct TrendsScreen: View {
                         if let problem = ring.syncProblemText {
                             Banner(text: problem, symbol: "link")
                         }
+                        // First on the page: once the question has left Today, this is where a dream is added. Whatever the
+                        // last days hold: the diary is about older nights too. Its card shows no reading.
+                        if ring.syncProblem != .dataFromNewerVersion {
+                            DreamDiaryCard(forced: showsSampleDreams) { showDreams = true }
+                        }
                         if let week = dash.week {
                             WeekReviewCard(review: week, settled: ring.weekSettled(week.weekEnd),
                                            openMore: model.isDemo ? (model.demoScreen == "trends-week"
@@ -88,10 +93,6 @@ struct TrendsScreen: View {
                                 EmptyState("No trends yet. They fill in as the ring records more days.",
                                            symbol: "chart.line.uptrend.xyaxis")
                             }
-                        }
-                        // Whatever the last days hold: the diary is about older nights too. Its card shows no reading.
-                        if ring.syncProblem != .dataFromNewerVersion {
-                            DreamDiaryCard(forced: showsSampleDreams) { showDreams = true }
                         }
                     }
                     .padding(.top, Space.xs)

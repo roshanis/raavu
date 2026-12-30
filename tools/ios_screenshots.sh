@@ -251,6 +251,8 @@ for look in light dark; do
   shot "13a-why-readiness-$look" why-readiness    # "Why this score?", with the starlings around the score
   shot "13b-card-hrv-$look" card-hrv              # the HRV card, as a tap on the vitals strip opens it
   shot "04c-dream-question-$look" dream-question  # "What were you dreaming?", above the scores
+  # Nobody tapped it for 30 seconds: it has left, and the page has moved up. One look is enough to see that.
+  if [ "$look" = light ]; then sleep 30; xcrun simctl io "$UDID" screenshot "$OUT/04c3-dream-question-left-$look.png"; fi
   shot "10-today-bottom-$look" end
   # The same at 20:30: a running experiment asks how much, or how late, under Daily tags from 18:00 on.
   bar_clock 20:30

@@ -28,7 +28,7 @@ final class DreamDiaryModel: NSObject, ObservableObject {
     /// The dream the running recording becomes.
     private var pending: Dream?
     /// Between the tap on Record and the start, while iOS may ask about the microphone.
-    private var starting = false
+    @Published private(set) var starting = false
     /// When the recording started, by a clock that no time change moves.
     private var began = ContinuousClock.now
     /// How many `DreamInput`s are on the screen: only they show that the microphone runs, and stop it.
@@ -345,6 +345,7 @@ struct DreamQuestionCard: View {
     let onSkip: () -> Void
     @ObservedObject private var diary = DreamDiaryModel.shared
     @State private var adding = false
+    @State private var inSight = false
 
     var body: some View {
         DashCard(title: DreamWording.question) {
@@ -380,6 +381,73 @@ struct DreamQuestionCard: View {
             adding = false
             diary.load(sample: sample)
         }
+        .onSight(ofShare: 0.5) { inSight = $0 }
+        .preference(key: DreamCardKey.self, value: DreamCardState(inSight: inSight, adding: adding))
+    }
+}
+
+/// What the question's card tells the page about itself. A card that goes takes it along, and one that only moves to
+/// another place on Today doesn't start its 30 seconds again.
+struct DreamCardState: Equatable {
+    var inSight = false
+    var adding = false
+}
+
+struct DreamCardKey: PreferenceKey {
+    static let defaultValue = DreamCardState()
+    static func reduce(value: inout DreamCardState, nextValue: () -> DreamCardState) {
+        let next = nextValue()
+        value = DreamCardState(inSight: value.inSight || next.inSight, adding: value.adding || next.adding)
+    }
+}
+
+/// Lets the question leave Today after 30 seconds without a tap (`DreamStay`). It stands on the page, not on the card, which
+/// a sync can move. The time stops while a dream is written or recorded. It never starts with VoiceOver or Switch Control,
+/// where 30 seconds may be too short to get to the card.
+struct DreamQuestionStay: ViewModifier {
+    let day: String
+    /// Today is the page that is seen.
+    let pageSeen: Bool
+    /// The editor is open.
+    let writing: Bool
+    let leave: () -> Void
+    @ObservedObject private var diary = DreamDiaryModel.shared
+    @State private var card = DreamCardState()
+    @State private var stay = DreamStay()
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+
+    /// What a tap on the card changes, and what the card says: with any of it the time starts again.
+    private struct Use: Equatable {
+        let day: String
+        let saved: Int?
+        let adding, writing, recording: Bool
+        let notice, problem: String?
+    }
+
+    private var recording: Bool { diary.recordingSince != nil || diary.starting }
+
+    private var use: Use {
+        Use(day: day, saved: diary.log?.dreams(on: day).count, adding: card.adding, writing: writing, recording: recording,
+            notice: diary.notice.text, problem: diary.problem)
+    }
+
+    private var counts: Bool { pageSeen && card.inSight && !writing && !recording && !voiceOver && !switchControl }
+
+    /// Seconds by a clock that no time change moves.
+    private var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(DreamCardKey.self) { card = $0 }
+            .onChange(of: use) { _, _ in stay.startAfresh(at: clock) }
+            .onChange(of: counts, initial: true) { _, on in stay.count(on, at: clock) }
+            .task(id: stay) {
+                guard let left = stay.left(at: clock) else { return }
+                do { try await Task.sleep(for: .seconds(left)) } catch { return }
+                stay = DreamStay()
+                leave()
+            }
     }
 }
 

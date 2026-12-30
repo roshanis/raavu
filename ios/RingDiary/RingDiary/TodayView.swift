@@ -138,6 +138,10 @@ struct TodayView: View {
     @AppStorage(DreamDiary.enabledKey) private var dreamDiary = false
     @AppStorage(DreamDiary.nightKey) private var dreamsAtNight = false
     @AppStorage(DreamDiary.skippedDayKey) private var dreamSkippedDay = ""
+    /// The morning whose question left by itself after 30 seconds (`DreamQuestionStay`).
+    @AppStorage(DreamDiary.leftDayKey) private var dreamLeftDay = ""
+    /// It left in the night: it comes back when Raavu is opened again.
+    @State private var dreamLeftForNow = false
     @ObservedObject private var dreams = DreamDiaryModel.shared
     /// The dream being written: its editor belongs to Today as a whole, never to the question's card (`dreamEditor`).
     @State private var newDream: NewDream?
@@ -284,6 +288,8 @@ struct TodayView: View {
                     .padding(.top, Space.xs)
                     .padding(.bottom, Space.xxl)
                     .onPreferenceChange(SheetOpenKey.self) { sheetOpen = $0 }
+                    .modifier(DreamQuestionStay(day: dreamDay, pageSeen: dreamPageSeen, writing: newDream != nil,
+                                                leave: { dreamQuestionLeaves() }))
                 }
                 .background(alignment: .top) {
                     if shown.nightPage {
@@ -320,7 +326,7 @@ struct TodayView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { holdMoment() }
                 // Leaving the app ends "Show today's numbers": the next look at night is the night page.
-                if phase == .background { nightNumbersDay = nil; morningOpen = false }
+                if phase == .background { nightNumbersDay = nil; morningOpen = false; dreamLeftForNow = false }
             }
             .navigationTitle(scrolled ? screenTitle : "")
             .navigationBarTitleDisplayMode(.inline)
@@ -510,19 +516,37 @@ struct TodayView: View {
     /// The question by itself, for the page without a day to choose: no readings yet.
     /// Not covered by Privacy mode: it shows how many dreams were saved, never one of them or a reading.
     @ViewBuilder var dreamCard: some View {
-        let now = Date()
-        let told = DreamDiary.Told(now, calendar: .current)
-        let day = DreamDiary.day(told, wakeMinute: ring.wakeMinute, atNight: dreamsAtNight)
+        let day = dreamDay
+        let minute = DreamDiary.Told(Date(), calendar: .current).minute
         let asks = ring.isDemo ? model.demoScreen == "dream-question"
-            : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: told.minute,
-                              wakeMinute: ring.wakeMinute, skippedDay: dreamSkippedDay, day: day)
+            : DreamDiary.asks(enabled: dreamDiary, atNight: dreamsAtNight, minute: minute, wakeMinute: ring.wakeMinute,
+                              skippedDay: dreamSkippedDay, leftDay: dreamLeftDay, day: day)
         // A recording that runs keeps its Stop button when the question's time ends.
-        if asks || (dreams.recordingSince != nil && !ring.isDemo) {
+        if asks && !dreamLeftForNow || (dreams.recordingSince != nil && !ring.isDemo) {
             DreamQuestionCard(day: day, sample: ring.isDemo, onWrite: {
                 newDream = NewDream(dark: shownMoment(now: DashboardDates.fixedNow ?? momentClock).nightPage)
             }) {
                 dreamSkippedDay = day
                 ring.planDreamNotices()
+            }
+        }
+    }
+
+    /// The morning a dream told now belongs to.
+    private var dreamDay: String { DreamDiaryModel.day(DreamDiary.Told(Date(), calendar: .current)) }
+
+    /// Whether the question's 30 seconds may count.
+    private var dreamPageSeen: Bool { nothingInFront && scenePhase == .active && !appCovered }
+
+    /// Nobody tapped the question for 30 seconds. It isn't answered, so the morning notification stays as planned.
+    /// Sample mode saves nothing.
+    private func dreamQuestionLeaves() {
+        let minute = DreamDiary.Told(Date(), calendar: .current).minute
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.5)) {
+            if !ring.isDemo, DreamDiary.staysAway(minute: minute, wakeMinute: ring.wakeMinute) {
+                dreamLeftDay = dreamDay
+            } else {
+                dreamLeftForNow = true
             }
         }
     }

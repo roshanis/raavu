@@ -25,9 +25,9 @@ final class DreamDiaryTests: XCTestCase {
     }
 
     private func asks(_ minute: Int, wake: Int? = nil, enabled: Bool = true, night: Bool = false,
-                      skipped: String = "") -> Bool {
+                      skipped: String = "", left: String = "") -> Bool {
         DreamDiary.asks(enabled: enabled, atNight: night, minute: minute, wakeMinute: wake ?? self.wake,
-                        skippedDay: skipped, day: "2026-12-24")
+                        skippedDay: skipped, leftDay: left, day: "2026-12-24")
     }
 
     func testTodayAsksAroundTheWakeUpTimeOnly() {
@@ -56,6 +56,47 @@ final class DreamDiaryTests: XCTestCase {
     func testIDontRememberCountsForThatDayOnly() {
         XCTAssertFalse(asks(450, skipped: "2026-12-24"))
         XCTAssertTrue(asks(450, skipped: "2026-12-23"))
+    }
+
+    func testAQuestionThatLeftComesBackTheNextMorning() {
+        XCTAssertFalse(asks(450, left: "2026-12-24"))
+        XCTAssertTrue(asks(450, left: "2026-12-23"))
+        // Left in the morning: away until the next one. In the night Raavu may be opened again after another dream.
+        for minute in [330, 450, 690] { XCTAssertTrue(DreamDiary.staysAway(minute: minute, wakeMinute: wake), "\(minute)") }
+        for minute in [1290, 0, 329] { XCTAssertFalse(DreamDiary.staysAway(minute: minute, wakeMinute: wake), "\(minute)") }
+        // Leaving is no answer: the notification still comes, unlike after "I don't remember".
+        XCTAssertNotEqual(DreamDiary.leftDayKey, DreamDiary.skippedDayKey)
+    }
+
+    func testTheQuestionLeavesAfterThirtySecondsInSight() {
+        var stay = DreamStay()
+        XCTAssertNil(stay.left(at: 100), "nobody has seen it yet")
+        stay.count(true, at: 100)
+        XCTAssertEqual(stay.left(at: 100), 30)
+        stay.count(true, at: 105)   // said twice
+        XCTAssertEqual(stay.left(at: 110), 20)
+        // Another tab, the lock screen or an open editor: the time stops, and goes on where it was.
+        stay.count(false, at: 110)
+        XCTAssertNil(stay.left(at: 500))
+        stay.count(false, at: 500)
+        stay.count(true, at: 600)
+        XCTAssertEqual(stay.left(at: 600), 20)
+        XCTAssertEqual(stay.left(at: 620), 0)
+        XCTAssertEqual(stay.left(at: 700), 0)
+    }
+
+    func testATapOnTheQuestionGivesItThirtySecondsMore() {
+        var stay = DreamStay()
+        stay.count(true, at: 0)
+        stay.startAfresh(at: 29)
+        XCTAssertEqual(stay.left(at: 29), 30)
+        XCTAssertEqual(stay.left(at: 58), 1)
+        // Tapped, then written: the time stands still until the editor closes, and all of it is there again.
+        stay.count(false, at: 58)
+        stay.startAfresh(at: 300)
+        XCTAssertNil(stay.left(at: 300))
+        stay.count(true, at: 300)
+        XCTAssertEqual(stay.left(at: 310), 20)
     }
 
     func testADreamBelongsToTheMorningAfterIt() {
@@ -264,6 +305,7 @@ final class DreamDiaryTests: XCTestCase {
         XCTAssertEqual([1, 2].map(DreamWording.inDiary), ["1 dream in the diary", "2 dreams in the diary"])
         XCTAssertNil(DreamWording.night(asleepMinutes: nil))
         XCTAssertTrue(DreamWording.night(asleepMinutes: 432)!.hasPrefix("Asleep for 7"))
+        XCTAssertTrue(DreamWording.switchNote.contains("goes away after \(Int(DreamStay.longest)) seconds"))
         let words = [DreamWording.kept, DreamWording.switchNote, DreamWording.empty, DreamWording.nightNote]
         for word in words { XCTAssertFalse(word.lowercased().contains("health"), word) }
     }

@@ -197,6 +197,34 @@ public enum DreamRecording {
     }
 }
 
+/// The time the question stands on Today without a tap: 30 seconds, then it leaves by itself (`DreamDiary.staysAway`).
+/// Only the time in which someone can see it counts, so it stops for another tab, a locked phone and a card scrolled away.
+public struct DreamStay: Equatable, Sendable {
+    public static let longest: TimeInterval = 30
+    private var before: TimeInterval = 0
+    /// Since when it counts, by a clock that no time change moves. Nil while it doesn't.
+    private var since: TimeInterval?
+
+    public init() {}
+
+    public mutating func count(_ on: Bool, at now: TimeInterval) {
+        guard on != (since != nil) else { return }
+        if let since { before += max(0, now - since) }
+        since = on ? now : nil
+    }
+
+    /// After a tap, a saved dream or a new message: all 30 seconds again.
+    public mutating func startAfresh(at now: TimeInterval) {
+        before = 0
+        if since != nil { since = now }
+    }
+
+    /// The seconds until the question leaves, 0 when it is time. Nil while they don't count.
+    public func left(at now: TimeInterval) -> TimeInterval? {
+        since.map { max(0, Self.longest - before - max(0, now - $0)) }
+    }
+}
+
 public enum DreamDiary {
     /// The switches (UserDefaults, this iPhone only). All off when never set.
     public static let enabledKey = "dreams.ask"
@@ -204,6 +232,8 @@ public enum DreamDiary {
     public static let noticeKey = "dreams.notice"
     /// The day "I don't remember" was tapped for.
     public static let skippedDayKey = "dreams.skipped-day"
+    /// The day whose question left by itself (`DreamStay`). No answer: the morning notification still comes.
+    public static let leftDayKey = "dreams.left-day"
     public static let longestText = 5_000
 
     /// How long before and after the wake-up time the question stands on Today.
@@ -251,10 +281,16 @@ public enum DreamDiary {
     /// Whether Today asks now: around the wake-up time, or also through the night when that is on. Raavu never opens
     /// or makes a sound by itself; the person has opened it.
     public static func asks(enabled: Bool, atNight: Bool, minute: Int, wakeMinute: Int, skippedDay: String,
-                            day: String) -> Bool {
-        guard enabled, skippedDay != day else { return false }
+                            leftDay: String, day: String) -> Bool {
+        guard enabled, skippedDay != day, leftDay != day else { return false }
         let since = sinceWake(minute, wakeMinute)
         return since <= minutesAfter || since >= 1440 - before(atNight)
+    }
+
+    /// Whether a question that leaves by itself now stays away for the rest of the morning. In the night ("Also at
+    /// night") it doesn't: the next time Raavu is opened may be after another dream, and the morning still asks.
+    public static func staysAway(minute: Int, wakeMinute: Int) -> Bool {
+        asks(enabled: true, atNight: false, minute: minute, wakeMinute: wakeMinute, skippedDay: "", leftDay: "", day: "-")
     }
 
     /// The day a dream belongs to, on Today and in the diary alike. While Today asks before a wake-up that comes after
@@ -325,7 +361,7 @@ public enum DreamWording {
     public static let kept = "Raavu keeps your dreams on this iPhone and sends them nowhere. If the iPhone is backed up to iCloud or a computer, they are in that backup, like the rest of Raavu's data. They are part of no score, and Raavu doesn't interpret them."
 
     public static let switchTitle = "Ask about dreams"
-    public static let switchNote = "Around your wake-up time, Today asks what you were dreaming. You write it down or record your voice. Raavu keeps both on this iPhone and sends them nowhere. A backup of the iPhone includes them; the copies Raavu makes in Your backups don't."
+    public static let switchNote = "Around your wake-up time, Today asks what you were dreaming. You write it down or record your voice. If you don't tap the question, it goes away after 30 seconds. You can add a dream at any time in Trends > Dream diary. Raavu keeps your dreams on this iPhone and sends them nowhere. A backup of the iPhone includes them; the copies Raavu makes in Your backups don't."
     public static let noticeSwitch = "Morning notification"
     public static let noticeNote = "Comes at your wake-up time, without a sound and without lighting the screen."
     public static let nightSwitch = "Also at night"

@@ -7,6 +7,7 @@ All notable changes to this project are recorded in this file. The layout follow
 ### Changed
 
 - **Good morning from 05:00.** Today's "Good morning" page now starts at 05:00, not at the wake-up time in Settings, 07:30 unless you changed it. Until then the page said "Good night". It still ends at 11:00. The starlings can come from 05:00 on too. The automatic syncs, the reminders, the widget, the Daily tags, the dream question and tonight's bedtime still go by your wake-up time.
+- **"What were you dreaming?" goes away by itself.** If you don't tap the question on Today, it leaves after 30 seconds on the screen, also once a dream is saved, and comes back the next morning. It never leaves while you write or record. With VoiceOver or Switch Control on, it stays as before. To add a dream later, open Trends > Dream diary, which is now the first line on Trends ([#290](https://github.com/roshanis/raavu/issues/290)).
 
 ### Fixed
 
