@@ -110,7 +110,7 @@ public enum FeatureTour {
                     line: "Which finger, which way round and how snug.",
                     place: "Ring tab", symbol: "hand.point.up.left", since: "0.7.6"),
             Feature(id: "cancel-connecting", title: "Cancel while a ring connects",
-                    line: "Tapped the wrong ring, or it takes too long? It isn't saved, and you can pick again.",
+                    line: "Tapped the wrong ring, or it takes too long? Nothing is saved, and you can pick again.",
                     place: "Ring tab, after you tap a ring", symbol: "xmark.circle", since: "0.7.6"),
             Feature(id: "ring-help", title: "Finding your ring",
                     line: "Ring nearby shows if you get closer to it.",

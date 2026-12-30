@@ -163,6 +163,7 @@ struct DoctorReportPage: View {
             }
         }
         .onAppear {
+            DoctorReportModel.current = report
             // Each share removes only its own files (D5); leftovers from an app stopped midway go at launch.
             report.load(store: ring.dashboardStore)
         }
@@ -176,6 +177,8 @@ struct DoctorReportPage: View {
         }
         .onDisappear {
             report.cancel()
+            // Closed when the files were ready and the share sheet wasn't up yet: nothing else would remove them now.
+            if !UIApplication.shared.hasOpenSheet { report.sharingEnded() }
         }
     }
 
@@ -237,6 +240,11 @@ final class DoctorReportModel: ObservableObject {
     @Published private(set) var notConfirmed = false
     /// The two files while the share sheet is open.
     @Published private(set) var files: [URL]?
+
+    /// The open page's, also while another tab is in front; gone with the page.
+    static weak var current: DoctorReportModel?
+    /// A name or other days were put in on that page. They are kept nowhere else.
+    static var isFilledIn: Bool { current.map { !$0.name.isEmpty || $0.length != .days30 } ?? false }
 
     /// How many shares are being written, on any report page, also one that was closed: Delete all my data waits.
     private static var writing = 0
@@ -427,4 +435,12 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+extension UIApplication {
+    /// Something is open on top of the page: a sheet, a picker or a question.
+    var hasOpenSheet: Bool {
+        connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            .contains { $0.rootViewController?.presentedViewController != nil }
+    }
 }

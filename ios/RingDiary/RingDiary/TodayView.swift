@@ -17,7 +17,7 @@ struct MainTabs: View {
     /// Experiments and habits, opened from its line on Today.
     @State var showExperiments = false
     /// The tab whose gear opened Settings, over that tab's page; nil while it is closed. Settings belongs to no tab, so
-    /// going to another one closes it.
+    /// going to another one closes it (`closeSettings`).
     @State private var settingsTab: AppTab?
     @State private var news: [Feature] = []
     @State private var showingNews = false
@@ -37,7 +37,7 @@ struct MainTabs: View {
                dash.days.contains(today) {
                 dash.choose(today, store: ring.dashboardStore)
             }
-            if next != tab { settingsTab = nil }
+            if next != tab { closeSettings() }
             tab = next
         })
     }
@@ -46,6 +46,12 @@ struct MainTabs: View {
         Binding(get: { settingsTab == on }, set: { open in
             if open { settingsTab = on } else if settingsTab == on { settingsTab = nil }
         })
+    }
+
+    /// Before another tab shows. Not while Settings holds something unfinished, which would go with the page: a filled-in
+    /// report for the doctor, or what is open on top, such as the share sheet with a message being written.
+    private func closeSettings() {
+        if !DoctorReportModel.isFilledIn, !UIApplication.shared.hasOpenSheet { settingsTab = nil }
     }
 
     var body: some View {
@@ -87,7 +93,7 @@ struct MainTabs: View {
         .onChange(of: ring.requestedTab, initial: true) { _, requested in
             guard let requested else { return }
             if requested == .today { showExperiments = false }
-            settingsTab = nil
+            closeSettings()
             tab = requested
             ring.requestedTab = nil
         }
@@ -100,7 +106,7 @@ struct MainTabs: View {
         .onOpenURL { url in
             guard WidgetShare.opensToday(url) else { return }
             showExperiments = false
-            settingsTab = nil
+            closeSettings()
             tab = .today
             dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)
         }

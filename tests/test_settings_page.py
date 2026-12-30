@@ -67,10 +67,18 @@ def test_the_same_gear_opens_settings_on_every_tab():
     for name in ("today", "trends", "ring"):
         assert tabs.count(f"showingSettings: showingSettings(.{name})") == 1, name
     assert "if open { settingsTab = on } else if settingsTab == on { settingsTab = nil }" in tabs
-    assert "            if next != tab { settingsTab = nil }\n            tab = next\n" in tabs
-    assert "            settingsTab = nil\n            tab = requested\n" in tabs
+    assert "            if next != tab { closeSettings() }\n            tab = next\n" in tabs
+    assert "            closeSettings()\n            tab = requested\n" in tabs
     opened = tabs[tabs.index(".onOpenURL"):]
-    assert "            settingsTab = nil\n            tab = .today\n" in opened
+    assert "            closeSettings()\n            tab = .today\n" in opened
+    # Not with something unfinished in it: a filled-in report for the doctor, kept nowhere else, or a share sheet on top.
+    close = tabs[tabs.index("private func closeSettings()"):tabs.index("var body: some View")]
+    assert "if !DoctorReportModel.isFilledIn, !UIApplication.shared.hasOpenSheet { settingsTab = nil }" in close
+    report = _code(APP / "DoctorReportPage.swift")
+    assert "static weak var current: DoctorReportModel?" in report and report.count("DoctorReportModel.current = report") == 1
+    assert "static var isFilledIn: Bool { current.map { !$0.name.isEmpty || $0.length != .days30 } ?? false }" in report
+    assert ".contains { $0.rootViewController?.presentedViewController != nil }" in report
+    assert tabs.count("closeSettings()") == 4
 
 
 def test_help_opens_only_on_a_tap_and_sends_nothing_itself():
