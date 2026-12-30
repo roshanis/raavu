@@ -9,7 +9,7 @@ public enum HealthTrigger: Sendable, CaseIterable {
     case appActive
     /// A sync ended.
     case syncEnded
-    /// An import from the Mac ended.
+    /// A restore from a backup ended.
     case importEnded
     /// The switch was turned on and Apple's permission sheet closed.
     case switchedOn

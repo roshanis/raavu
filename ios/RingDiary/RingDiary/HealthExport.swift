@@ -191,7 +191,7 @@ final class HealthExportModel: ObservableObject {
 
     // MARK: runs
 
-    /// Something happened that may start a run: the app came to the front, a sync or an import from the Mac
+    /// Something happened that may start a run: the app came to the front, a sync or a restore
     /// ended, or the switch was turned on. `HealthExportPolicy.mayRun` decides; while a job is in progress
     /// the trigger is kept for later (`HealthWorkQueue`).
     func trigger(_ trigger: HealthTrigger) {

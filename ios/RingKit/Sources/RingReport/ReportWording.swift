@@ -8,7 +8,7 @@ public enum ReportWording {
     /// The wellness note on the first page and in the FHIR file.
     public static let wellnessNote =
         "Raavu is a wellness app, not a medical device. These numbers come from a consumer smart ring "
-        + "(Colmi R09) and have not been checked against medical equipment. Readings can be missing or wrong, "
+        + "(model R09) and have not been checked against medical equipment. Readings can be missing or wrong, "
         + "for example when the ring was loose, off the finger or charging."
 
     /// Under the wellness note: what the report is for.

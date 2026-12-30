@@ -1,5 +1,5 @@
 // RingStore: the names of the phone's own backups in the folder its owner chose, and which of them
-// this install wrote. The twin of MacBackupName: the phone writes "ring-phone-YYYY-MM-DD.db.gz" (the
+// this install wrote. As the Mac's are named (MacBackupName), the phone writes "ring-phone-YYYY-MM-DD.db.gz" (the
 // phone's local date, gzip-compressed), through a temporary ".ring-phone-YYYY-MM-DD.db.gz.tmp" (or,
 // when that name is taken by a leftover, ".ring-phone-YYYY-MM-DD.1.db.gz.tmp" up to ".9.db.gz.tmp")
 // and a rename. Earlier versions wrote uncompressed "ring-phone-YYYY-MM-DD.db"; both formats are

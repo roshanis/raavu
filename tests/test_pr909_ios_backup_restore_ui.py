@@ -7,16 +7,16 @@ APP = REPO / "ios" / "RingDiary" / "RingDiary"
 
 
 def test_phone_backup_restore_uses_coordinated_read_and_no_deletes():
-    mac_copy = (APP / "MacBackupCopy.swift").read_text(encoding="utf-8")
+    copy = (APP / "BackupFileCopy.swift").read_text(encoding="utf-8")
     store = (APP / "PhoneRingStore.swift").read_text(encoding="utf-8")
     model = (APP / "RingSyncModel.swift").read_text(encoding="utf-8")
     section = (APP / "BackupSection.swift").read_text(encoding="utf-8")
     screen = (APP / "SettingsPage.swift").read_text(encoding="utf-8")
 
     # Coordinated read-only copy of picked file (never modifies user's backup).
-    assert "static func copyPickedBackup(_ url: URL)" in mac_copy
-    assert "url.startAccessingSecurityScopedResource()" in mac_copy
-    assert "options: [.withoutChanges]" in mac_copy
+    assert "static func copyPickedBackup(_ url: URL)" in copy
+    assert "url.startAccessingSecurityScopedResource()" in copy
+    assert "options: [.withoutChanges]" in copy
 
     # Store delegates to RingHistory.importPhoneBackup (which enforces withNoDeletes).
     assert "func importPhoneBackup(atPath path: String, keys: [Data], sealer: BackupSealer," in store

@@ -282,5 +282,7 @@ final class FirstSetupTests: XCTestCase {
                 XCTAssertFalse(text.contains(word), "\(word): \(text)")
             }
         }
+        // Which ring works is said by its model.
+        XCTAssertEqual(FirstSetup.supported, "Raavu is made for the R09 ring. Other rings haven't been tested yet.")
     }
 }

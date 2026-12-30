@@ -22,7 +22,6 @@ PARTS = {
     "mornings": "MorningsSection()", "notifications": "NotificationsSection()", "dreams": "DreamSection()",
     "display": 'Text("Display")',
     "health": "HealthSection()", "allDays": "AllDaysSection()", "doctorReport": "DoctorReportSection()",
-    "yourMac": "MacImportRows()",
     "yourBackups": "BackupSection(", "setupCheck": "SetupCheckSection()", "deleteAll": "DeleteAllSection()",
     "about": 'Text("About")',
 }
@@ -46,8 +45,7 @@ def test_the_ring_tab_keeps_the_ring_and_opens_settings_with_a_labelled_button()
     assert button.index("showingSettings = true") < button.index('Label(SettingsLayout.title, systemImage: "gearshape")')
     assert ".labelStyle(.titleAndIcon)" in button[:button.index(".navigationTitle(")]
     assert ".navigationDestination(isPresented: $showingSettings) { SettingsPage() }" in RING
-    section = _code(APP / "RingSettingsSection.swift")
-    ring_section = section[:section.index("struct MacImportRows")]
+    ring_section = _code(APP / "RingSettingsSection.swift")
     for moved in ("Wake-up time", "Morning reminder", "Weekly summary", "DriftNotice", "ownNeed"):
         assert moved not in ring_section, moved
 

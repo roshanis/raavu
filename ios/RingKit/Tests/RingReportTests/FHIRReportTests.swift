@@ -32,6 +32,9 @@ final class FHIRReportTests: XCTestCase {
         XCTAssertEqual((all[0]["name"] as? [[String: Any]])?.first?["text"] as? String, "Sample Person")
         XCTAssertEqual(all[1]["resourceType"] as? String, "Device")
         XCTAssertEqual(all[1]["modelNumber"] as? String, "R09")
+        XCTAssertNil(all[1]["manufacturer"])   // the app never names the ring's maker
+        XCTAssertEqual((all[1]["deviceName"] as? [[String: Any]])?.first?["name"] as? String, "R09 smart ring")
+        XCTAssertNil(String(describing: bundle).range(of: "colmi", options: .caseInsensitive))
         let observations = all.dropFirst(2)
         let expected = ReportMetric.allCases.reduce(0) { n, m in n + report.days.filter { $0.value(m) != nil }.count }
         XCTAssertEqual(observations.count, expected)

@@ -7,21 +7,18 @@ import UniformTypeIdentifiers
 /// in the order of `SettingsLayout.Part`. Moved here from the Ring tab in 0.6.0 with the same actions.
 struct SettingsPage: View {
     /// Sample mode's screens that show this page or something on it.
-    static let demoScreens: Set<String> = ["settings", "settings-display", "ring-mac", "ring-backups", "ring-delete",
+    static let demoScreens: Set<String> = ["settings", "settings-display", "ring-backups", "ring-delete",
                                            "settings-about", "features",
                                            "doctor-report"]
 
     @EnvironmentObject var model: SummaryModel
     @EnvironmentObject var ring: RingSyncModel
-    @State var picking = false
-    /// The folder picker is open for Your backups (this phone's own copies), not for the Mac's folder.
+    /// The folder picker is open for Your backups.
     @State var pickingBackups = false
     /// The file picker is open for Ring tab > Settings > Your backups > Restore from a backup.
     @State var pickingRestoreFile = false
-    /// Which folder the open picker is for, kept apart from the two flags above, which the picker's own
-    /// dismissal clears (possibly before its completion runs).
-    @State var pickerIsForBackups = false
-    /// The open picker is for one backup file to restore from, not for a folder.
+    /// Whether the open picker is for one backup file to restore from, not for a folder. Kept apart from the two flags
+    /// above, which the picker's own dismissal clears (possibly before its completion runs).
     @State var pickerIsForRestore = false
     /// Sample mode only: opens the Delete all my data page for a screenshot.
     @State private var demoDelete = false
@@ -102,30 +99,6 @@ struct SettingsPage: View {
 
                 DoctorReportSection()
 
-                // Only on a phone that already chose a Mac folder (before 0.6.0). A new install has no Mac
-                // and never sees this section.
-                if SettingsLayout.parts(hasMacFolder: model.hasFolder).contains(.yourMac) {
-                    Section {
-                        MacImportRows()
-                        ValueRow("Backups folder", value: model.folderName ?? "Not checked yet")
-                        Button {
-                            picking = true
-                        } label: {
-                            Label("Choose the folder again", systemImage: "folder")
-                        }
-                        .disabled(ring.isImporting)
-                        if let problem = model.folderProblem {
-                            Text(problem).font(.footnote).foregroundStyle(Ink.secondary)
-                        }
-                    } header: {
-                        Text("Your Mac").foregroundStyle(Ink.secondary)
-                    } footer: {
-                        Text("Import copies the newest daily backup from your backups folder and adds what this phone doesn't have yet. The backup itself is never changed.")
-                            .foregroundStyle(Ink.secondary)
-                    }
-                    .listRowBackground(Surface.card)
-                }
-
                 BackupSection(backups: ring.backups, choosing: $pickingBackups, restoring: $pickingRestoreFile)
 
                 SetupCheckSection()
@@ -159,7 +132,6 @@ struct SettingsPage: View {
                 switch screen {
                 case "settings-display": proxy.scrollTo("display", anchor: .top)
                 case "settings-about": proxy.scrollTo("about", anchor: .top)
-                case "ring-mac": proxy.scrollTo("mac", anchor: .top)
                 case "ring-backups": proxy.scrollTo("backups", anchor: .top)
                 case "doctor-report": proxy.scrollTo("doctor", anchor: .top)
                 case "ring-delete": demoDelete = true
@@ -174,28 +146,22 @@ struct SettingsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Surface.page, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        // One picker for the page (Your Mac's folder, this phone's backups folder, or one backup file to
-        // restore from), so two pickers never compete in one view.
-        .fileImporter(isPresented: Binding(get: { picking || pickingBackups || pickingRestoreFile },
-                                           set: { if !$0 { picking = false; pickingBackups = false; pickingRestoreFile = false } }),
+        // One picker for the page (this phone's backups folder, or one backup file to restore from), so two
+        // pickers never compete in one view.
+        .fileImporter(isPresented: Binding(get: { pickingBackups || pickingRestoreFile },
+                                           set: { if !$0 { pickingBackups = false; pickingRestoreFile = false } }),
                       allowedContentTypes: pickingRestoreFile ? [.data] : [.folder]) { result in
-            picking = false
             pickingBackups = false
             pickingRestoreFile = false
             guard case .success(let url) = result else { return }
             if pickerIsForRestore {
                 ring.restorePhoneBackup(from: url)
-            } else if pickerIsForBackups {
-                ring.chooseBackupFolder(url)
             } else {
-                model.usePickedFolder(url)
+                ring.chooseBackupFolder(url)
             }
         }
-        .onChange(of: picking) { _, open in
-            if open { pickerIsForBackups = false; pickerIsForRestore = false }
-        }
         .onChange(of: pickingBackups) { _, open in
-            if open { pickerIsForBackups = true; pickerIsForRestore = false }
+            if open { pickerIsForRestore = false }
         }
         .onChange(of: pickingRestoreFile) { _, open in
             if open { pickerIsForRestore = true }

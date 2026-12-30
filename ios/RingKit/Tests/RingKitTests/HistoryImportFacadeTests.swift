@@ -13,9 +13,7 @@ final class HistoryImportFacadeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         // A backup made with the store's own schema, as the Mac's backup_db.sh copies ring.db.
-        let listing = ["today.json", "ring-2026-11-14.db", "ring-2026-11-15.db"]
-        let newest = try XCTUnwrap(MacBackupName.newest(in: listing))
-        let backup = dir.appendingPathComponent(newest.fileName).path
+        let backup = dir.appendingPathComponent("ring-2026-11-15.db").path
         let start = try XCTUnwrap(WallMinute(iso: "2026-11-14T23:30"))
         let end = try XCTUnwrap(WallMinute(iso: "2026-11-15T06:30"))
         do {
@@ -35,7 +33,7 @@ final class HistoryImportFacadeTests: XCTestCase {
 
         let history = try RingHistory.inMemory()
         let now = try XCTUnwrap(WallMinute(iso: "2026-11-16T07:30"))
-        let report = try history.importMacBackup(atPath: backup, now: now)
+        let report = try history.importPhoneBackup(atPath: backup, now: now)
         XCTAssertFalse(report.alreadyImported)
         XCTAssertEqual(report.sourceName, "ring-2026-11-15.db")
         XCTAssertEqual(report.tables["sleep_sessions"]?.added, 1)
@@ -50,7 +48,7 @@ final class HistoryImportFacadeTests: XCTestCase {
         XCTAssertNotNil(try history.sleepRecord(for: day))
         XCTAssertEqual(try history.metrics(for: day).restingHR, 56)
 
-        let again = try history.importMacBackup(atPath: backup, now: now)
+        let again = try history.importPhoneBackup(atPath: backup, now: now)
         XCTAssertTrue(again.alreadyImported)
         XCTAssertEqual(again.sha256, report.sha256)
         XCTAssertEqual(again.rowsAdded, 0)
@@ -88,7 +86,7 @@ final class HistoryImportFacadeTests: XCTestCase {
         }
 
         let history = try RingHistory.inMemory()
-        let report = try history.importMacBackup(atPath: backup, now: try XCTUnwrap(WallMinute(iso: "2026-11-16T09:00")))
+        let report = try history.importPhoneBackup(atPath: backup, now: try XCTUnwrap(WallMinute(iso: "2026-11-16T09:00")))
         XCTAssertEqual(report.tables["raw_packets"]?.added, 3)
         XCTAssertEqual(report.tables["samples"]?.added, 144)
 
@@ -118,7 +116,7 @@ final class HistoryImportFacadeTests: XCTestCase {
             }
         }
         let phone = try RingHistory.inMemory()
-        let second = try phone.importMacBackup(atPath: rawOnly, now: try XCTUnwrap(WallMinute(iso: "2026-11-17T09:00")))
+        let second = try phone.importPhoneBackup(atPath: rawOnly, now: try XCTUnwrap(WallMinute(iso: "2026-11-17T09:00")))
         XCTAssertEqual(second.tables["raw_packets"]?.added, 3)
         XCTAssertEqual(try phone.reparse().totals["temp"], 144)
         for (day, expected) in zip(days, imported) {

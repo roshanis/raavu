@@ -1,8 +1,8 @@
 """0.6.0 pilot plan (raavu issue 178, section E): a new person never sees the Mac.
 
-The first screen asks "Do you have a ring?" and offers the ring or an example, never a Mac; the Ring tab's "Your Mac" section shows only on a
-phone that already chose a Mac folder; About says nothing about a Mac folder or Xcode builds. A phone that
-chose a Mac folder before keeps its section and its import (nothing it relies on is removed).
+The first screen asks "Do you have a ring?" and offers the ring or an example, never a Mac; About says nothing about a
+Mac folder or Xcode builds. Since 0.7.6 (issue 288) Settings has no "Your Mac" on any phone, and the app no longer
+imports from a Mac's folder. A Mac's backup file can still be picked in Restore from a backup (PhoneBackupRestoreTests).
 """
 
 import re
@@ -23,73 +23,35 @@ def test_first_screen_offers_a_ring_or_the_example_and_no_mac():
     assert re.findall(r"\{ (ring\.\w+\(\)) \}", question) == ["ring.startWithRing()", "ring.showExample()"]
     assert "Use my Mac" not in setup
     assert "fileImporter" not in setup
-    assert "usePickedFolder" not in setup
     assert "Mac" not in setup
     # The words are FirstSetup's, whose Swift test keeps "Mac" out of them.
     assert setup.count("fileImporter") == 0 and "FirstSetup.promise" in setup
 
 
-def _block(code: str, opener: str) -> str:
-    """The text from `opener` (which ends with "{") to its matching "}", by brace count."""
-    start = code.index(opener)
-    depth = 0
-    for i in range(start, len(code)):
-        if code[i] == "{":
-            depth += 1
-        elif code[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return code[start:i + 1]
-    raise AssertionError(f"{opener} is not closed")
-
-
-GATE = "if SettingsLayout.parts(hasMacFolder: model.hasFolder).contains(.yourMac) {"
-
-
-def test_your_mac_section_only_when_a_folder_was_chosen():
-    """The whole Mac section sits inside one gate that SettingsLayout decides (its rules have Swift tests in
-    SettingsLayoutTests), and nothing of it is outside."""
-    screen = _code(APP / "SettingsPage.swift")
-    assert screen.count(GATE) == 1
-    gated = _block(screen, GATE)
-    for part in ("MacImportRows()", 'ValueRow("Backups folder"', '"Choose the folder again"', 'Text("Your Mac")'):
-        assert part in gated, part
-        assert screen.count(part) == 1, part  # and nowhere else on the screen
-    # The gated block is one Section and nothing else: the gate isn't closed early or widened.
-    inner = gated[len(GATE):-1].strip()
-    assert inner.startswith("Section {") and inner.endswith(".listRowBackground(Surface.card)"), inner[:80]
+def test_the_app_has_no_mac_section_and_no_import_from_a_mac():
+    for path in sorted(APP.glob("*.swift")):
+        code = _code(path)
+        for gone in ("Your Mac", "from your Mac", "MacImport", "importFromMac", "importBackup(", "usePickedFolder",
+                     "folderBookmarkKey", "MacBackup", "MacFolder"):
+            assert gone not in code, f"{path.name}: {gone}"
+    page = _code(APP / "SettingsPage.swift")
+    importer = page[page.index(".fileImporter("):]
+    assert re.search(r"if pickerIsForRestore \{\s*ring\.restorePhoneBackup\(from: url\)\s*\} else \{\s*"
+                     r"ring\.chooseBackupFolder\(url\)\s*\}", importer)
 
 
 def test_this_phones_own_backups_are_for_everyone():
     screen = _code(APP / "SettingsPage.swift")
-    gated = _block(screen, GATE)
     call = "BackupSection(backups: ring.backups, choosing: $pickingBackups, restoring: $pickingRestoreFile)"
     assert screen.count(call) == 1
-    assert call not in gated
-    assert screen.index(gated) < screen.index(call)
-    # Not inside any other `if` either: the line sits at the List's own depth, like SetupCheckSection().
+    # Not inside any `if`: the line sits at the List's own depth, like SetupCheckSection().
     line = next(l for l in screen.splitlines() if call in l)
     check = next(l for l in screen.splitlines() if "SetupCheckSection()" in l)
     assert len(line) - len(line.lstrip()) == len(check) - len(check.lstrip())
 
 
-def _closure(code: str, label: str) -> str:
-    """The action closure of the `Button { ... } label:` whose label contains `label`."""
-    start = code.rindex("Button {", 0, code.index(label))
-    return _block(code[start:], "Button {")
-
-
-def test_the_actions_are_still_wired():
-    setup = _code(APP / "SetupView.swift")
-    assert "SetupMainButton(FirstSetup.yes) { ring.startWithRing() }" in setup
-    rows = _code(APP / "RingSettingsSection.swift")
-    rows = rows[rows.index("struct MacImportRows"):]
-    assert re.fullmatch(r"Button \{\s*ring\.importFromMac \{ model\.folderWasFound\(\$0\) \}\s*\}", _closure(rows, '"Import history from your Mac"'))
-    screen = _code(APP / "SettingsPage.swift")
-    assert re.fullmatch(r"Button \{\s*picking = true\s*\}", _closure(screen, '"Choose the folder again"'))
-    # The picker's folder branch still saves the Mac folder.
-    importer = screen[screen.index(".fileImporter("):]
-    assert re.search(r"\} else \{\s*model\.usePickedFolder\(url\)\s*\}", importer)
+def test_yes_starts_the_rings_setup():
+    assert "SetupMainButton(FirstSetup.yes) { ring.startWithRing() }" in _code(APP / "SetupView.swift")
 
 
 def _about(screen: str) -> str:
@@ -129,15 +91,6 @@ def test_ring_and_nearby_wording_does_not_assume_a_mac():
 def test_first_screen_needs_no_mac_summary():
     setup = _code(APP / "SetupView.swift")
     assert "SummaryModel" not in setup and "model." not in setup
-
-
-def test_old_phones_keep_their_mac_folder():
-    # Nothing a phone with a chosen Mac folder relies on is gone.
-    summary = _code(APP / "SummaryModel.swift")
-    assert "func usePickedFolder" in summary
-    assert "hasFolder = defaults.data(forKey: bookmarkKey) != nil" in summary
-    settings = _code(APP / "RingSettingsSection.swift")
-    assert "struct MacImportRows" in settings
 
 
 def test_docs_say_set_up_with_my_ring_is_the_only_way_in():

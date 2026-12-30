@@ -505,8 +505,8 @@ clash, the jagged lines, the misaligned 07 plots, the Trends gridline bug, and t
   `.scrollEdgeEffectStyle(.hard, for: .top)`. This stops cards showing through the bar (04–10).
 - Demo screenshots: `RING_DIARY_DEMO_SCREEN` values `trends`, `trends-day`, `trends-recovery`, `trends-30` (Recovery on 30 days), `trends-week`, `trends-week-more`, `trends-scores-low` (the Activity row with made-up scores 80, 5, 70 and today's 1) and `trends-scores` (the Scores card) select the Trends tab
   (`trends-week` also opens "More about last week", `trends-week-more` also opens it and scrolls to it), `experiments`, `experiments-numbers`,
-  `experiments-past` and `experiments-start` open Experiments and habits from Today, `battery`, `settings`, `ring-mac`, `ring-backups`, `ring-delete` (the Delete all my data page) and `features` (What Raavu can do) select the Ring tab
-  (since 0.6.0 `ring-section` scrolls to the ring's own section, and `settings`, `settings-display`, `settings-about`, `ring-mac`, `ring-backups`, `ring-delete`, `features` and `doctor-report` open its Settings page), `whats-new` opens "New in Raavu" over Today,
+  `experiments-past` and `experiments-start` open Experiments and habits from Today, `battery`, `settings`, `ring-backups`, `ring-delete` (the Delete all my data page) and `features` (What Raavu can do) select the Ring tab
+  (since 0.6.0 `ring-section` scrolls to the ring's own section, and `settings`, `settings-display`, `settings-about`, `ring-backups`, `ring-delete`, `features` and `doctor-report` open its Settings page), `whats-new` opens "New in Raavu" over Today,
   and the others scroll Today as now. Keep the sample-data mechanism exactly as it is.
 
 ### P3. Today, above the fold (02)

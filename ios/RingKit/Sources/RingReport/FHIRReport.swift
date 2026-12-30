@@ -75,8 +75,7 @@ public enum FHIRReport {
         let device: [(String, JSONText)] = [
             ("resourceType", .string("Device")),
             ("id", .string("ring")),
-            ("manufacturer", .string("Colmi")),
-            ("deviceName", .array([.object([("name", .string("Colmi R09 smart ring")),
+            ("deviceName", .array([.object([("name", .string("R09 smart ring")),
                                             ("type", .string("user-friendly-name"))])])),
             ("modelNumber", .string("R09")),
             ("type", .object([("text", .string("Smart ring"))])),

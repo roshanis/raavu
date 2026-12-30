@@ -1,7 +1,7 @@
 import Foundation
 
 /// The app's own temporary copies of the whole ring database: a phone backup's snapshot
-/// (`tmp/phone-backup-<random>/`) and a copy of the Mac's backup for the history import
+/// (`tmp/phone-backup-<random>/`), a restore's copies and, until 0.7.6, a copy of the Mac's backup
 /// (`tmp/mac-import-<random>/`). Each is removed when its work ends; one left behind by an app that was
 /// stopped midway is removed by the app later, with the names this picks.
 public enum TempCopies {

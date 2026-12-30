@@ -25,8 +25,8 @@ final class PhoneBackupNameTests: XCTestCase {
     }
 
     func testMacAndPhoneNamesNeverMatchEachOther() {
-        XCTAssertNil(MacBackupName("ring-phone-2026-11-19.db"))
-        XCTAssertNil(MacBackupName(".ring-phone-2026-11-19.db.icloud"))
+        XCTAssertFalse(MacBackupName.matches("ring-phone-2026-11-19.db"))
+        XCTAssertFalse(MacBackupName.matches(".ring-phone-2026-11-19.db.icloud"))
         XCTAssertNil(PhoneBackupName("ring-2026-11-19.db"))
         XCTAssertNil(PhoneBackupName(".ring-2026-11-19.db.icloud"))
     }
@@ -66,7 +66,6 @@ final class PhoneBackupNameTests: XCTestCase {
             XCTAssertNotNil(pattern.firstMatch(in: name, range: range), name)
             for listed in [name, "." + name + ".icloud"] {
                 XCTAssertNil(PhoneBackupName(listed), listed)
-                XCTAssertNil(MacBackupName(listed), listed)
                 XCTAssertFalse(PhoneBackupFolder.isMacName(listed), listed)
                 XCTAssertNotEqual(listed, PhoneBackupFolder.markerName)
                 XCTAssertNotEqual(listed, PhoneBackupFolder.markerPlaceholderName)
@@ -77,7 +76,6 @@ final class PhoneBackupNameTests: XCTestCase {
         XCTAssertEqual(PhoneBackupFolder.verdict(names: leftovers, marker: .absent, owner: "owner-me"),
                        .ready(writeMarker: true, folder: nil))
         XCTAssertEqual(PhoneBackupName.backups(in: leftovers), [])
-        XCTAssertEqual(MacBackupName.backups(in: leftovers), [])
     }
 
     func testNewestPrefersTheDownloadedFile() {

@@ -76,7 +76,7 @@ public enum PhoneBackupFolder {
     /// Whether a name says "this is the Mac's backups folder": a Mac backup (or its stand-in), or
     /// today.json (or its stand-in).
     static func isMacName(_ name: String) -> Bool {
-        MacBackupName(name) != nil || name == "today.json" || name == ".today.json.icloud"
+        MacBackupName.matches(name) || name == "today.json" || name == ".today.json.icloud"
     }
 
     /// The folder check (rules 1 to 7 above). `names` is the folder's listing, `owner` this install's

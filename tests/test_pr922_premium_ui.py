@@ -49,5 +49,3 @@ def test_today_trends_and_ring_polish_controls_are_wired():
     assert 'Toggle("Hide stress"' in ring
     assert 'Toggle("Hide calorie estimates"' in ring
     assert 'Toggle("Privacy mode"' in ring
-    # The section order test_health_docs.py also checks.
-    assert ring.index("HealthSection()") < ring.index('Text("Your Mac")')

@@ -5,7 +5,7 @@ import RingHealth
 /// The only code in the app that writes to HealthKit (`HealthKitWorkouts` reads). It asks to write two kinds, steps and sleep, and
 /// reads nothing: no query of any sort, and no background delivery. It saves RingHealth's samples, each
 /// with its sync identifier and version (so Health replaces an older copy instead of adding a second one)
-/// and the fixed device "Ring" by "Colmi", model "R09"; and it deletes only what this app saved.
+/// and the fixed device "Ring", model "R09"; and it deletes only what this app saved.
 final class HealthKitWriter: HealthWriting, @unchecked Sendable {
     /// A sample whose kind and value do not go together; never made by RingHealth's mapping.
     struct UnusableSample: Error {}
@@ -16,9 +16,9 @@ final class HealthKitWriter: HealthWriting, @unchecked Sendable {
     private let store = HKHealthStore()
     private let stepType = HKQuantityType(.stepCount)
     private let sleepType = HKCategoryType(.sleepAnalysis)
-    /// Every sample names the device only by these three fields; the ring's advertised name and addresses
-    /// never reach Health.
-    private let device = HKDevice(name: HealthDevice.name, manufacturer: HealthDevice.manufacturer,
+    /// Every sample names the device only by these two fields; the maker's name and the ring's advertised name and
+    /// addresses never reach Health. Entries written before 0.7.6 still name the maker.
+    private let device = HKDevice(name: HealthDevice.name, manufacturer: nil,
                                   model: HealthDevice.model, hardwareVersion: nil, firmwareVersion: nil,
                                   softwareVersion: nil, localIdentifier: nil, udiDeviceIdentifier: nil)
 

@@ -306,7 +306,6 @@ for look in light dark; do
   shot "11f-ring-section-largest-$look" ring-section
   shot "11h-settings-about-largest-$look" settings-about
   xcrun simctl ui "$UDID" content_size large
-  shot "11b-ring-mac-$look" ring-mac        # Settings: Your Mac and the sections under it
   shot "11c-ring-backups-$look" ring-backups  # Your backups (sample mode: a fixed folder name and last backup)
   shot "11d-ring-delete-$look" ring-delete    # the Delete all my data page
   # The widget: every state, drawn in the app from made-up samples (WidgetSamples in RingDiaryCore), small

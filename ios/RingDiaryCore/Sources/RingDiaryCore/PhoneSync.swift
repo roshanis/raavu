@@ -480,7 +480,7 @@ public struct AutoSyncPolicy: Sendable {
     ///   night does not end where the phone's night ended before the last read that brought nights back
     ///   (`nightEndBeforeReread`). That is so when that read moved the end, when no read has brought
     ///   nights back since the full pull, and when the stored night was changed some other way since
-    ///   (history brought in from the Mac, or a change of time zone). `.unknown` (the app could not
+    ///   (history brought in from a backup, or a change of time zone). `.unknown` (the app could not
     ///   look) never reads again.
     ///
     /// So every morning's night is read once more after the full pull. A night that was over comes back

@@ -302,45 +302,19 @@ final class HistoryImportEdgeTests: XCTestCase {
         XCTAssertNil(try SQLiteConnection(path: ":memory:").filePath)
     }
 
-    // MARK: - Backup names (backup_db.sh: "Colmi Ring Backups/ring-YYYY-MM-DD.db")
+    // MARK: - The names of the Mac's backups (backup_db.sh)
 
-    func testNewestDatedBackup() throws {
-        let listing = ["today.json", ".today.json.4242.tmp", "ring-2026-11-13.db", "ring-2026-11-15.db",
-                       "ring-2026-11-14.db", ".ring-2026-11-16.db.tmp", ".ring-2026-11-16.db.4242.tmp",
-                       "ring-before-handover-2026-11-20.db",
-                       "ring-2026-02-30.db", "RING-2026-11-18.db", "ring-2026-11-19.DB", "ring-2026-11-19.db ",
-                       "ring-2026-1-19.db", "ring-20261119.db", "x/ring-2026-11-21.db", "ring-2026-11-21.db.icloud",
-                       "ring-2026-11-22.db-journal", ""]
-        let newest = try XCTUnwrap(MacBackupName.newest(in: listing))
-        XCTAssertEqual(newest.listedName, "ring-2026-11-15.db")
-        XCTAssertEqual(newest.fileName, "ring-2026-11-15.db")
-        XCTAssertEqual(newest.day.iso, "2026-11-15")
-        XCTAssertFalse(newest.isCloudPlaceholder)
-        XCTAssertEqual(MacBackupName.backups(in: listing).map(\.listedName),
-                       ["ring-2026-11-13.db", "ring-2026-11-14.db", "ring-2026-11-15.db"])
-        XCTAssertEqual(MacBackupName.folderName, "Colmi Ring Backups")
-    }
-
-    func testCloudPlaceholders() throws {
-        let only = try XCTUnwrap(MacBackupName.newest(in: ["ring-2026-11-15.db", ".ring-2026-11-16.db.icloud"]))
-        XCTAssertTrue(only.isCloudPlaceholder)
-        XCTAssertEqual(only.fileName, "ring-2026-11-16.db")
-        XCTAssertEqual(only.listedName, ".ring-2026-11-16.db.icloud")
-        // When both are listed, the downloaded file wins.
-        let both = try XCTUnwrap(MacBackupName.newest(in: [".ring-2026-11-16.db.icloud", "ring-2026-11-16.db"]))
-        XCTAssertFalse(both.isCloudPlaceholder)
-        XCTAssertNil(MacBackupName(".ring-2026-11-16.db.tmp.icloud"))
-        XCTAssertNil(MacBackupName(".ring-2026-11-16.db.4242.tmp.icloud"))
-        XCTAssertNil(MacBackupName("ring-2026-11-16.db.icloud"))
-    }
-
-    func testNoBackups() {
-        XCTAssertNil(MacBackupName.newest(in: []))
-        XCTAssertNil(MacBackupName.newest(in: ["today.json", "notes.txt", "ring.db"]))
-    }
-
-    func testDaysCompareAsDatesAcrossYears() throws {
-        let newest = try XCTUnwrap(MacBackupName.newest(in: ["ring-2026-12-31.db", "ring-2027-01-01.db", "ring-2026-11-30.db"]))
-        XCTAssertEqual(newest.day.iso, "2027-01-01")
+    func testOnlyTheMacsBackupsMatch() {
+        for name in ["ring-2026-11-15.db", "ring-2026-11-15.db.gz", ".ring-2026-11-16.db.icloud", ".ring-2026-11-16.db.gz.icloud",
+                     "ring-2027-01-01.db"] {
+            XCTAssertTrue(MacBackupName.matches(name), name)
+        }
+        for name in ["today.json", ".today.json.4242.tmp", "ring.db", "notes.txt", ".ring-2026-11-16.db.tmp",
+                     ".ring-2026-11-16.db.4242.tmp", ".ring-2026-11-16.db.tmp.icloud", ".ring-2026-11-20.db.gz.4242.tmp",
+                     "ring-before-handover-2026-11-20.db", "ring-2026-02-30.db", "ring-2026-02-30.db.gz", "RING-2026-11-18.db",
+                     "ring-2026-11-19.DB", "ring-2026-11-19.db ", "ring-2026-1-19.db", "ring-20261119.db",
+                     "x/ring-2026-11-21.db", "ring-2026-11-21.db.icloud", "ring-2026-11-22.db-journal", "", ".icloud"] {
+            XCTAssertFalse(MacBackupName.matches(name), name)
+        }
     }
 }

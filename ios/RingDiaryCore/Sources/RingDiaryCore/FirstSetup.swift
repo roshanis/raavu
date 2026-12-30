@@ -16,8 +16,8 @@ public enum FirstSetup {
         }
     }
 
-    /// Whether the app shows setup instead of its tabs. `inUse`: the phone has a ring, ring data or a Mac
-    /// folder, or finished setup before. A database from a newer version always opens the tabs, which say so.
+    /// Whether the app shows setup instead of its tabs. `inUse`: the phone has a ring or ring data,
+    /// or finished setup before. A database from a newer version always opens the tabs, which say so.
     public static func isShown(step: Step?, inUse: Bool, newerDatabase: Bool) -> Bool {
         if newerDatabase { return false }
         return step != nil || !inUse
@@ -87,7 +87,7 @@ public enum FirstSetup {
 
     public static let promise = "See how you slept and get a daily Readiness estimate. No account. No ads. Your scores are worked out on this iPhone."
     public static let question = "Do you have a ring?"
-    public static let supported = "Raavu is made for the Colmi R09. Other rings haven't been tested yet."
+    public static let supported = "Raavu is made for the R09 ring. Other rings haven't been tested yet."
     public static let yes = "Yes, set up my ring"
     public static let no = "Not yet, show me the app"
     public static let back = "Back"

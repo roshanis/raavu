@@ -1539,6 +1539,7 @@ final class TodaySourceTests: XCTestCase {
 
     func testCandidatesShowTheirAdvertisedNameOnly() {
         XCTAssertEqual(RingWording.candidateName("Sample ring"), "Sample ring")
+        XCTAssertEqual(RingWording.candidateName("COLMI Ring 2"), "COLMI Ring 2")   // as the ring calls itself
         XCTAssertEqual(RingWording.candidateName("  "), "Ring without a name")
         XCTAssertEqual(RingWording.candidateName(nil), "Ring without a name")
     }

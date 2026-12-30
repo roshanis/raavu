@@ -1,6 +1,6 @@
 import Foundation
 
-// RingLoggingPreferences: user-configurable background sensor logging settings for stock Colmi rings,
+// RingLoggingPreferences: user-configurable background sensor logging settings for the ring,
 // constrained strictly to the documented & PacketGuard-approved protocol values (docs/PROTOCOL.md §5):
 // - Heart rate interval: 5, 10, 15, or 30 minutes (default 30 min = standard battery life).
 // - Blood oxygen (SpO2): on or off (default on).

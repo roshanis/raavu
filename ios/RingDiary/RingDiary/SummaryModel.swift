@@ -1,20 +1,9 @@
 import Foundation
 import RingDiaryCore
 
-/// The folder with the Mac's backups that was picked before 0.6.0 (as a security-scoped bookmark, no iCloud
-/// entitlement needed), the app's expiry date, and sample mode. The folder is only read, to import its backups
-/// (`MacBackupCopy`): nothing in it is written, moved or deleted.
+/// The app's expiry date, sample mode, and waiting for files in iCloud off the main thread (for Your backups).
 @MainActor
 final class SummaryModel: ObservableObject {
-    @Published private(set) var hasFolder = false
-    @Published private(set) var folderName: String?
-    /// Why the folder just picked could not be kept, for Settings > Your Mac.
-    @Published private(set) var folderProblem: String?
-
-    /// The picked folder's bookmark. `RingSyncModel.importFromMac` reads it too.
-    nonisolated static let folderBookmarkKey = "backupsFolderBookmark"
-    private let bookmarkKey = SummaryModel.folderBookmarkKey
-    private let folderNameKey = "backupsFolderName"
     private let defaults = UserDefaults.standard
 
     /// Dedicated queue for blocking `NSFileCoordinator` and iCloud download polling so Swift Concurrency's
@@ -45,7 +34,7 @@ final class SummaryModel: ObservableObject {
     /// to that card ("activity" and "day" on yesterday, a whole day); "workouts" scrolls to two made-up Apple Watch workouts on yesterday's Activity card (with the switch on); "evening-tags" is "end" at 20:30, when a running experiment asks how much; "activity-today" scrolls to today's
     /// Activity card at 10:15 ("As of 07:42", the hours since then shaded as not synced yet); "activity-birds" is "activity" with the starlings over the step bar; "why-readiness" opens "Why this score?"; "chart-stages",
     /// "chart-overnight-hr", "chart-steps" (yesterday) and "chart-sleep-need" (the last 14 nights against the need) scroll to that chart's top, for the
-    /// large-text shots; "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more", "trends-scores", and "trends-scores-low" open the Trends tab ("trends-scores-low" at the Activity row with made-up low days, "trends-scores" scrolled to the Scores card, "trends-week" with "More about last week" open, "trends-week-more" also scrolled to it, "trends-30" on 30 days and scrolled to Recovery), "battery", "ring-section" (the ring's own section), "settings", "settings-display", "settings-about", "features" (What Raavu can do), "ring-mac", "ring-backups", "ring-delete" (the Delete all my data page) and "doctor-report" the Ring tab or its Settings page, "whats-new" opens "New in Raavu" over Today
+    /// large-text shots; "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more", "trends-scores", and "trends-scores-low" open the Trends tab ("trends-scores-low" at the Activity row with made-up low days, "trends-scores" scrolled to the Scores card, "trends-week" with "More about last week" open, "trends-week-more" also scrolled to it, "trends-30" on 30 days and scrolled to Recovery), "battery", "ring-section" (the ring's own section), "settings", "settings-display", "settings-about", "features" (What Raavu can do), "ring-backups", "ring-delete" (the Delete all my data page) and "doctor-report" the Ring tab or its Settings page, "whats-new" opens "New in Raavu" over Today
     /// "experiments" opens Experiments and habits from Today, "experiments-numbers" with "Show the numbers" open, "experiments-past"
     /// at its end with "Past experiments" open, "experiments-start" with nothing started and one tag's first look open;
     /// "moment-morning", "moment-day", "moment-evening" and "moment-night" show
@@ -60,8 +49,6 @@ final class SummaryModel: ObservableObject {
            (try? TodaySummary.decode(data)) != nil {
             isDemo = true
             demoScreen = env["RING_DIARY_DEMO_SCREEN"]
-            hasFolder = true
-            folderName = "Colmi Ring Backups"
             appExpiryDate = Date().addingTimeInterval(6 * 86_400 + 3_600)
             // The status bar in the screenshots says 08:15 (tools/ios_screenshots.sh): the app's own
             // "now" says the same. Today's Activity card is shot at 10:15 (the status bar too), so the
@@ -79,55 +66,18 @@ final class SummaryModel: ObservableObject {
             return
         }
 #endif
-        // An app with pretend rings reads no folder, also not one that an earlier build of it kept.
         guard !RingSyncModel.pretendsRings else { return }
-        hasFolder = defaults.data(forKey: bookmarkKey) != nil
-        folderName = defaults.string(forKey: folderNameKey)
-        removeOldSummary()
+        forgetTheMac()
     }
 
-    /// The app's own copy of the Mac's last summary goes; the file in the picked folder is left alone.
-    private func removeOldSummary() {
-        defaults.removeObject(forKey: "lastSummary")   // where an early version kept it
+    /// What earlier versions kept from a Mac goes: the app's own copy of the Mac's last summary (until 0.7.3) and its
+    /// access to the folder with the Mac's backups (until 0.7.6). Nothing in that folder is touched.
+    private func forgetTheMac() {
+        for key in ["lastSummary", "backupsFolderBookmark", "backupsFolderName"] { defaults.removeObject(forKey: key) }
         OldSummaryCopy.remove(from: RingFolder.path)
     }
 
-    // MARK: picking the folder
-
-    /// Called with the folder the person picked in the Files sheet.
-    func usePickedFolder(_ url: URL) {
-        guard !DeleteAllRun.shared.blocksWork else { return }
-        guard !RingSyncModel.pretendsRings else {
-            if !isDemo { folderProblem = RingSyncModel.pretendNote }
-            return
-        }
-        let ok = url.startAccessingSecurityScopedResource()
-        defer { if ok { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-            defaults.set(bookmark, forKey: bookmarkKey)
-            defaults.set(url.lastPathComponent, forKey: folderNameKey)
-            hasFolder = true
-            folderName = url.lastPathComponent
-            folderProblem = nil
-        } catch {
-            folderProblem = "Raavu couldn't keep access to that folder. Please choose it again."
-        }
-    }
-
-    /// Called with the folder as an import found it: a renewed bookmark and the folder's name are kept together, unless
-    /// another folder was picked in the meantime.
-    func folderWasFound(_ found: MacFolderFound) {
-        guard !DeleteAllRun.shared.blocksWork, !isDemo,
-              let keep = found.keep(saved: defaults.data(forKey: bookmarkKey)) else { return }
-        defaults.set(keep.bookmark, forKey: bookmarkKey)
-        defaults.set(keep.name, forKey: folderNameKey)
-        folderName = keep.name
-    }
-
     // MARK: files in iCloud
-
-    nonisolated static let lostAccess = "Raavu lost access to your backups folder. Open the Ring tab, tap Settings, then tap Choose the folder again."
 
     enum Download { case ready, stillDownloading, missing }
 
