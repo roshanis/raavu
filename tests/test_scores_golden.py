@@ -175,11 +175,18 @@ BATTERY_DRAIN_EDGES = {
     "a reading 30 s before now is kept": ([["2026-04-14T11:30:15", 23.27]], 23.27, True),
     "the same log with now in the minute of its two later readings: both are left out":
         ([["2026-04-14T11:30:02", 10.0]], None, False),
-    # the latest reading is the one with the later second, whatever the order
-    "the latest reading and the order go by the second":
-        ([["2026-04-14T11:30:00", 10.0], ["2026-04-14T13:00:15", 1200.0]], 13.3, True),
-    "the latest reading is the later second of its minute":
-        ([["2026-04-14T11:30:02", 10.0], ["2026-04-14T13:00:30", 2448.0]], 21.23, True),
+    # the latest reading is the one with the later second, whatever the order; the fall just before it waits
+    "the latest reading and the order go by the second": ([["2026-04-14T11:30:00", 10.0]], 10.0, True),
+    "the latest reading is the later second of its minute": ([["2026-04-14T11:30:02", 10.0]], 10.0, True),
+    "a fast fall that stays counts, also over 30 seconds":
+        ([["2026-04-14T11:30:00", 10.0], ["2026-04-14T13:00:15", 1200.0], ["2026-04-14T14:00:30", 1.0]], 8.39, True),
+    # a dip is a fall within one hour, to the second, both when it comes back and while nothing shows it
+    "a fall over exactly one hour that comes back is a dip":
+        ([["2026-04-14T13:30:15", 0.14], ["2026-04-14T19:00:00", 1.0]], 0.45, False),
+    "a fall over one hour and one second isn't: the rise is a charge":
+        ([["2026-04-14T10:30:00", 3.0], ["2026-04-14T19:00:00", 1.0]], 1.4, False),
+    "a fall that began exactly an hour before the last reading waits": ([["2026-04-14T12:00:15", 1.0]], 1.0, False),
+    "a second longer and it counts": ([["2026-04-14T12:00:00", 1.0], ["2026-04-14T14:30:00", 6.0]], 2.0, False),
     "a low latest reading in the later second of its minute, with no rate: Charge soon": ([], None, True),
     # an unknown level as the latest reading: no estimate and no warning, whatever came before
     "the latest reading has an unknown level: no estimate": ([["2026-04-14T11:30:02", 10.0]], None, False),
@@ -190,14 +197,23 @@ BATTERY_DRAIN_EDGES = {
         ([["2026-04-14T10:59:59", 4.96], ["2026-04-15T07:00:14", 0.79], ["2026-04-16T06:00:00", 0.62]], 0.76, False),
 }
 
+# The same for the logs of whole minutes with a dip at each sync (issue 283).
+BATTERY_DIPS = {
+    "a dip at each sync": ([["2026-04-14T13:00:00", 0.17], ["2026-04-14T19:00:00", 0.17]], 0.17, False),
+    "two syncs in a row, back only after both": ([["2026-04-14T13:00:00", 0.17]], 0.17, False),
+    "back above the level before the dip: a charge between the syncs": ([["2026-04-14T18:00:00", 1.5]], 1.5, False),
+    "charging that a reading saw ends the dip": ([["2026-04-14T18:00:00", 1.0]], 1.0, False),
+    "dips with two hours of readings: no estimate": ([["2026-04-14T11:00:00", 0.5]], None, False),
+}
+
 
 def test_battery_golden_holds_each_edge_to_the_second():
     """The table made by today's battery_stats.py holds every edge named above, with the answer stated
     there by hand: an edge that moves by a second changes this test and the Swift replay of the file."""
     drains = {c["name"]: c for c in make_scores_golden.battery_drain_table()["cases"]}
-    for name, (rates, estimate, warn) in BATTERY_DRAIN_EDGES.items():
+    for name, (rates, estimate, warn) in {**BATTERY_DRAIN_EDGES, **BATTERY_DIPS}.items():
         got = drains[name]
-        assert _carries_seconds(got), name
+        assert _carries_seconds(got) == (name in BATTERY_DRAIN_EDGES), name
         assert got["drain_rates"] == rates, name
         assert (got["projection"]["rate_pct_per_h"], got["projection"]["warn"]) == (estimate, warn), name
         assert (got["projection"]["hours_left"] is None) == (estimate is None), name

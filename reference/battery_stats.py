@@ -8,6 +8,12 @@ time-weighted: battery used divided by hours, summed over the valid intervals,
 so two readings a minute apart cannot dominate it. With under 3 hours of valid intervals in all there is
 no rate and no time left: a sync reads the level twice, and one percent less a minute later is 60% an hour.
 
+A sync pulls the level down for a while, and afterwards it comes back. That dip is no battery used, so its
+readings are left out: a fall within one hour that comes back to no more than the level before it. The time
+goes on from the reading before the dip to the one after it. A rise that isn't such a recovery is a charge
+between two syncs, and that stretch is left out, use and hours. A fall in the last hour of a stretch waits
+until a later reading shows whether it was a dip.
+
 "Charge soon" (warn) is set only when the battery is actually low: the latest reading is 25% or less,
 or under 12 hours are left at the recent rate. A full ring that drains fast (100% at 4.7% an hour is
 21 hours) gets the plain estimate, no warning.
@@ -16,6 +22,7 @@ from datetime import date, datetime, timedelta
 
 MIN_PCT = 10
 AFTER_CHARGE = timedelta(minutes=30)
+DIP = timedelta(hours=1)  # a fall over a longer time is battery used, not a sync's dip
 WINDOW = timedelta(hours=48)
 WARN_PCT = 25     # warn at this level or below
 WARN_HOURS = 12   # or with fewer hours left than this
@@ -23,26 +30,48 @@ PROJECTION_MIN_HOURS = 3  # fewer hours of valid intervals give no estimate
 SAMPLE_MINUTES = 5  # link logger interval
 
 
+def _stretches(readings):
+    """The valid readings [(time, %)] between two charges, as one list per stretch, without the readings of
+    a sync's dip. In a stretch the time goes up and the level never does."""
+    out, stretch, last_charge = [], [], None
+    for t, pct, charging in sorted(readings, key=lambda x: x[0]):
+        if charging:
+            last_charge = t
+        valid = not charging and pct is not None and pct >= MIN_PCT and (
+            last_charge is None or t - last_charge >= AFTER_CHARGE)
+        if stretch and (not valid or t == stretch[-1][0]):
+            out.append(stretch)
+            stretch = []
+        if not valid:
+            continue
+        if stretch and pct > stretch[-1][1]:
+            before = [i for i, (_, level) in enumerate(stretch) if level >= pct]
+            if before and stretch[-1][0] - stretch[before[-1]][0] <= DIP:
+                del stretch[before[-1] + 1:]
+            else:  # a charge between two syncs
+                out.append(stretch)
+                stretch = []
+        stretch.append((t, pct))
+    if stretch:
+        out.append(stretch)
+    return [_settled(s) for s in out]
+
+
+def _settled(stretch):
+    """A stretch without the fall of its last hour, which may be a dip that no later reading shows yet."""
+    end = stretch[-1][0]
+    before = next(level for t, level in stretch if end - t <= DIP)
+    return [x for x in stretch if x[1] >= before]
+
+
 def _intervals(readings):
-    """[(midpoint, % used, hours)] between valid consecutive readings."""
-    out, last_charge = [], None
-    rs = sorted(readings, key=lambda x: x[0])
-    for (t0, p0, c0), (t1, p1, c1) in zip(rs, rs[1:]):
-        if c0:
-            last_charge = t0
-        if c0 or c1 or p0 is None or p1 is None or p0 < MIN_PCT or p1 < MIN_PCT:
-            continue
-        if last_charge is not None and t0 - last_charge < AFTER_CHARGE:
-            continue
-        hours = (t1 - t0).total_seconds() / 3600
-        if hours <= 0 or p1 > p0:
-            continue
-        out.append((t0 + (t1 - t0) / 2, p0 - p1, hours))
-    return out
+    """[(midpoint, % used, hours)] between the consecutive readings of each stretch."""
+    return [(t0 + (t1 - t0) / 2, p0 - p1, (t1 - t0).total_seconds() / 3600)
+            for s in _stretches(readings) for (t0, p0), (t1, p1) in zip(s, s[1:])]
 
 
 def drain_rates(readings):
-    """[(midpoint, %/hour)] between valid consecutive readings."""
+    """[(midpoint, %/hour)] for each of those intervals."""
     return [(mid, round(used / hours, 2)) for mid, used, hours in _intervals(readings)]
 
 

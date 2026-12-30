@@ -51,6 +51,9 @@ public enum BatteryStats {
     public static let minPercent = 10
     /// A pair starting this soon after a charging reading is left out.
     public static let afterChargeSeconds = 30 * 60
+    /// A sync pulls the level down for a while, and afterwards it comes back. A fall over a longer time than
+    /// this is battery used, not a sync's dip.
+    public static let dipSeconds = 3600
     /// The projection uses intervals whose midpoint is at most this old.
     public static let windowSeconds = 48 * 3600
     /// Fewer hours of valid intervals than this give no estimate: a sync reads the level twice, and one
@@ -69,24 +72,61 @@ public enum BatteryStats {
         var hours: Double
     }
 
-    /// `_intervals`: (midpoint, % used, hours) between valid consecutive readings.
-    static func intervals(_ readings: [BatteryReading]) -> [Interval] {
-        var out: [Interval] = []
+    /// A reading of a stretch: seconds since 1970 of the naive clock, and the level.
+    private typealias Level = (seconds: Int, percent: Int)
+
+    /// `_stretches`: the valid readings between two charges, as one list per stretch, without the readings
+    /// of a sync's dip: a fall within `dipSeconds` that comes back to no more than the level before it. A
+    /// rise that isn't such a recovery is a charge between two syncs. In a stretch the time goes up and the
+    /// level never does.
+    private static func stretches(_ readings: [BatteryReading]) -> [[Level]] {
+        var out: [[Level]] = []
+        var stretch: [Level] = []
         var lastCharge: Int?
-        let rs = Py.stableSorted(readings, by: \.second)
-        guard rs.count >= 2 else { return out }
-        for k in 0..<(rs.count - 1) {
-            let a = rs[k], b = rs[k + 1]
-            let c0 = a.charging == true, c1 = b.charging == true
-            let t0 = Int(a.second.secondsSince1970), t1 = Int(b.second.secondsSince1970)
-            if c0 { lastCharge = t0 }
-            guard !c0, !c1, let p0 = a.percent, let p1 = b.percent, p0 >= minPercent, p1 >= minPercent else { continue }
-            if let lc = lastCharge, t0 - lc < afterChargeSeconds { continue }
-            let hours = Double(t1 - t0) / 3600
-            if hours <= 0 || p1 > p0 { continue }
-            out.append(Interval(midSeconds: t0 + Py.floorDiv(t1 - t0, 2), used: p0 - p1, hours: hours))
+        for r in Py.stableSorted(readings, by: \.second) {
+            let t = Int(r.second.secondsSince1970)
+            var valid: Int?
+            if r.charging == true {
+                lastCharge = t
+            } else if let p = r.percent, p >= minPercent, lastCharge.map({ t - $0 >= afterChargeSeconds }) ?? true {
+                valid = p
+            }
+            if let last = stretch.last, valid == nil || t == last.seconds {
+                out.append(stretch)
+                stretch = []
+            }
+            guard let percent = valid else { continue }
+            if let low = stretch.last, percent > low.percent {
+                if let before = stretch.lastIndex(where: { $0.percent >= percent }),
+                   low.seconds - stretch[before].seconds <= dipSeconds {
+                    stretch.removeSubrange((before + 1)...)
+                } else {
+                    out.append(stretch)
+                    stretch = []
+                }
+            }
+            stretch.append((seconds: t, percent: percent))
         }
-        return out
+        if !stretch.isEmpty { out.append(stretch) }
+        return out.map(settled)
+    }
+
+    /// `_settled`: a stretch without the fall of its last hour, which may be a dip that no later reading
+    /// shows yet.
+    private static func settled(_ stretch: [Level]) -> [Level] {
+        guard let end = stretch.last?.seconds,
+              let before = stretch.first(where: { end - $0.seconds <= dipSeconds })?.percent else { return stretch }
+        return stretch.filter { $0.percent >= before }
+    }
+
+    /// `_intervals`: (midpoint, % used, hours) between the consecutive readings of each stretch.
+    static func intervals(_ readings: [BatteryReading]) -> [Interval] {
+        stretches(readings).flatMap { stretch in
+            zip(stretch, stretch.dropFirst()).map { a, b in
+                Interval(midSeconds: a.seconds + Py.floorDiv(b.seconds - a.seconds, 2), used: a.percent - b.percent,
+                         hours: Double(b.seconds - a.seconds) / 3600)
+            }
+        }
     }
 
     /// The reading the projection and "Charge soon" go by: max(readings, key=time), the first of the latest
