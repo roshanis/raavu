@@ -131,11 +131,9 @@ BATTERY_OVERVIEW_EDGES = {
          "estimate": (19.94, 1.0), "warn": True},
     "a low reading 30 s into now's minute alone: nothing to show yet": {"chart": [], "label": "unknown", **NO_ESTIMATE},
     "two readings in one minute: the later second is the chart's point, though it is stored first":
-        {"chart": [[D + "09:00", 78.0], [D + "11:00", 76.0]], "label": "76%",
-         "rates": [[D + "09:00:30", 180.0], [D + "10:00:50", 1.0]]},
+        {"chart": [[D + "09:00", 78.0]], "label": "78%", "rates": [[D + "09:00:30", 180.0]]},
     "a sync reading and a later second in its minute: the later one is the chart's point":
-        {"chart": [[D + "09:00", 77.0], [D + "11:00", 75.0]], "label": "75%",
-         "rates": [[D + "09:00:20", 270.0], [D + "10:00:40", 1.0]]},
+        {"chart": [[D + "09:00", 77.0]], "label": "77%", "rates": [[D + "09:00:20", 270.0]]},
     # the chart and the label take the row stored last (79%); the estimate reads the first of the two (80% / 3.33)
     "the same instant written to the minute and to the second":
         {"chart": [[D + "06:00", 90.0], [D + "09:00", 79.0]], "label": "79%", "rates": [[D + "07:30:00", 3.33]],
@@ -171,7 +169,7 @@ BATTERY_OVERVIEW_EDGES = {
     "a reading on the window's first second, written to the second, is a chart point":
         {"chart": [["2026-04-11T00:00", 90.0], ["2026-04-11T06:00", 84.0]], "rates": [["2026-04-11T03:00:00", 1.0]]},
     "a drain midpoint half a second before the window is left out": {"rates": [["2026-04-11T01:00:00", 4.5]]},
-    "a drain midpoint on the window's first second is in": {"rates": [["2026-04-11T00:00:00", 0.5]]},
+    "a drain midpoint on the window's first second is in": {"rates": [["2026-04-11T00:00:00", 60.0]]},
     "a drain midpoint one second before the window is left out": {"rates": []},
     "a drain midpoint exactly 48 hours before now counts for the estimate":
         {"rates": [["2026-04-12T12:00:00", 4.96], ["2026-04-13T07:30:15", 0.81], [D + "06:00:00", 0.62]],

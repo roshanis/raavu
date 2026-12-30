@@ -285,7 +285,8 @@ only when the folder is chosen and when the person taps Back up now. Built, not 
   `PhoneBackupRetention.isOwnCopy` says this install wrote it (same folder number, day and size).
 - `PhoneBackupComparison`, which the app passes to `PhoneBackupSave.save`, unpacks that earlier file and the
   new copy and compares them row by row: the earlier one is replaced only when the new one lacks nothing of
-  it. Past readings and nights count too, and the app compares its own files itself (`filesHeld`).
+  it. Past readings and nights count too, and the app compares its own files itself (`filesHeld`). When the
+  earlier one can't be opened, or the new one lacks something, it is kept under a set-aside name.
 - `RingHistory.importPhoneBackup(atPath:now:)` brings a copy back by the same import, under
   `withNoDeletes`, and records `HistoryImport.phoneBackupKind` ("phone-backup") in the ledger.
 

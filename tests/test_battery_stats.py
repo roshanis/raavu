@@ -1,3 +1,4 @@
+import random
 from datetime import date, datetime, timedelta
 
 import battery_stats as B
@@ -107,19 +108,19 @@ def test_projection_is_time_weighted():
     # sync-start and sync-end readings a minute apart: a 1% drop inside one sync
     # is 60 %/h on its own, but must not dominate the 12 hours between syncs
     m = 1 / 60
-    hist = [r(0, 80), r(m, 80), r(12, 70), r(12 + m, 69), r(24, 60)]
-    p = B.projection(hist, now=T + timedelta(hours=24))
-    assert p["rate_pct_per_h"] == round(20 / 24.0, 2)  # 20% used over 24 hours
-    assert p["hours_left"] == round(60 / round(20 / 24.0, 2), 1)
+    hist = [r(0, 80), r(m, 80), r(12, 70), r(12 + m, 69)]
+    p = B.projection(hist, now=T + timedelta(hours=12 + m))
+    assert p["rate_pct_per_h"] == round(11 / 12.0, 2)  # 11% used over 12 hours
+    assert p["hours_left"] == round(69 / round(11 / 12.0, 2), 1)
     assert p["warn"] is False
-    # each pair on its own
-    assert [x for _, x in B.drain_rates(hist)] == [0.0, round(10 / (12 - m), 2), 60.0, round(9 / (12 - m), 2)]
+    # the per-interval rates shown on the drain chart are unchanged
+    assert [x for _, x in B.drain_rates(hist)] == [0.0, round(10 / (12 - m), 2), 60.0]
 
 
 def test_projection_weights_intervals_by_hours():
-    hist = [r(0, 90), r(10, 80), r(12, 74)]  # 1 %/h for 10 h, then 3 %/h for 2 h
-    p = B.projection(hist, now=T + timedelta(hours=12))
-    assert p["rate_pct_per_h"] == round(16 / 12, 2)  # not the plain mean (1 + 3) / 2
+    hist = [r(0, 90), r(10, 80), r(11, 77)]  # 1 %/h for 10 h, then 3 %/h for 1 h
+    p = B.projection(hist, now=T + timedelta(hours=11))
+    assert p["rate_pct_per_h"] == round(13 / 11, 2)  # not the plain mean (1 + 3) / 2
 
 
 def test_projection_keeps_exclusions():
@@ -143,91 +144,106 @@ def rate(hist):
     return B.projection(hist, now=max(t for t, _, _ in hist))["rate_pct_per_h"]
 
 
-def test_the_dip_at_each_sync_is_no_battery_used():
+def test_the_dips_at_earlier_syncs_are_no_battery_used():
     # Before this rule the same logs gave 60 % an hour for a sync every half hour and 2.7 for one every 3 hours, or
     # nothing at all: the fall counted, and the way back was left out with its hours.
-    for drain, every in ((0.8, 0.5), (0.8, 1), (0.8, 3), (0.8, 6), (1.5, 0.5), (1.5, 3), (1.5, 12)):
-        level = rate(syncs(drain, every, 0, 40))
-        assert abs(level - drain) <= 0.03, (drain, every)
+    for drain, every in ((0.8, 0.5), (0.8, 1), (0.8, 3), (1.5, 0.5), (1.5, 3), (1.5, 12)):
+        assert abs(rate(syncs(drain, every, 0, 40)) - drain) <= 0.03, (drain, every)
         for dip in (2, 3, 5):
-            assert abs(rate(syncs(drain, every, dip, 40)) - drain) <= 0.03, (drain, every, dip)
-    # A few hours after a charge the last sync's own dip still weighs a lot, so it waits for the next reading.
-    hist = syncs(1.5, 3, 3, 3)
-    assert [p for _, p, _ in hist] == [100, 97, 96, 93]
-    assert rate(hist) == 1.33 and rate(hist[:-1]) == 1.33
+            hist = syncs(drain, every, dip, 40)
+            # The last dip counts until a reading shows the level back: its % over all 40 hours.
+            assert abs(rate(hist) - (drain + dip / 40)) <= 0.03, (drain, every, dip)
+            assert abs(rate(hist[:-1]) - drain) <= 0.03, (drain, every, dip)
     # One sync right after another: the level comes back all the way only once the ring rests.
     m = 1 / 60
-    twice = [r(0, 90), r(2 * m, 87), r(12 * m, 88), r(14 * m, 85), r(6, 89)]
-    assert [(u, round(h, 2)) for _, u, h in B._intervals(twice)] == [(1, 6.0)]
+    twice = [r(0, 90), r(2 * m, 87), r(12 * m, 88), r(14 * m, 85), r(3, 89)]
+    assert [(u, round(h, 2)) for _, u, h in B._intervals(twice)] == [(1, 3.0)]
+
+
+def test_the_rule_never_reads_higher_than_counting_every_fall():
+    """Every fall counted, and every rise left out with its hours, is what the rule was before. Leaving out dips
+    can only take use away and add hours, and without a rise nothing changes."""
+    rnd = random.Random(283)
+    for _ in range(3000):
+        hist, minutes, level = [], 0, rnd.randint(30, 100)
+        for _ in range(rnd.randint(2, 12)):
+            minutes += rnd.choice([1, 3, 10, 20, 21, 60, 90, 180, 181, 360])
+            level = max(10, min(100, level + rnd.choice([0, -1, -3, -5, -9, 1, 2, 3, 25])))
+            hist.append((T + timedelta(minutes=minutes), level, False))
+        falls = [(p0 - p1, (t1 - t0).total_seconds() / 3600)
+                 for (t0, p0, _), (t1, p1, _) in zip(hist, hist[1:]) if p1 <= p0]
+        got = [(used, hours) for _, used, hours in B._intervals(hist)]
+        assert sum(u for u, _ in got) <= sum(u for u, _ in falls), hist
+        assert sum(h for _, h in got) >= sum(h for _, h in falls) - 1e-9, hist
+        if len(falls) == len(hist) - 1:
+            assert got == falls, hist
 
 
 def test_a_real_fast_drain_still_shows():
     for dip in (0, 3):
-        assert abs(rate(syncs(8, 3, dip, 9)) - 8) <= 0.1
-        # The level never comes back between syncs this close, so one dip can stay in it: never too low, at most a little high.
-        assert 9.9 <= rate(syncs(10, 0.5, dip, 6)) <= 10.5
+        assert 7.9 <= rate(syncs(8, 3, dip, 9)) <= 8.1 + dip / 9
+        # The level never comes back between syncs this close, so a dip can stay in it: never too low.
+        assert 9.9 <= rate(syncs(10, 0.5, dip, 6)) <= 10.1 + dip / 6
     p = B.projection(syncs(8, 3, 3, 6), now=T + timedelta(hours=7))
-    assert p["hours_left"] == round(49 / 8, 1) and p["warn"] is True
-    # A sudden fall that doesn't come back counts once 20 minutes have passed.
-    drop = [r(0, 90), r(5, 85), r(5.1, 60)]
-    assert rate(drop) == 1.0
-    assert rate(drop + [r(5.5, 60)]) == round(30 / 5.5, 2)
+    assert p["hours_left"] == round(49 / 8.43, 1) and p["warn"] is True
+    # A sudden fall counts at once.
+    assert rate([r(0, 90), r(5, 85), r(5.1, 60)]) == round(30 / 5.1, 2)
 
 
 def test_a_battery_running_down_still_says_charge_soon():
     # A fall at every reading, the last ones half an hour apart: 10 hours left.
     p = B.projection([r(0, 60), r(3, 51), r(3.5, 47), r(4, 43)], now=T + timedelta(hours=4))
     assert p["hours_left"] == 10.1 and p["warn"] is True
-    p = B.projection([r(0, 43), r(3, 43), r(3.5, 37), r(4, 31)], now=T + timedelta(hours=4))
-    assert p["rate_pct_per_h"] == 3.0 and p["warn"] is True
+    # The same with the last ones minutes apart, at two syncs.
+    m = 1 / 60
+    p = B.projection([r(0, 51), r(3, 42), r(182 * m, 41), r(196 * m, 39), r(199 * m, 38)], now=T + timedelta(hours=4))
+    assert p["hours_left"] == 9.7 and p["warn"] is True
 
 
-def test_a_level_that_stood_still_until_the_last_sync_gives_no_estimate():
-    # A rate of 0 would be shown as "hasn't run down in the last 48 hours" beside a lower level.
+def test_a_rate_of_0_only_when_the_level_stood_still():
+    # A rate of 0 is shown as "hasn't run down in the last 48 hours", so no reading may be lower.
     still = [r(0, 43), r(3, 43), r(4, 43)]
-    end = T + timedelta(hours=5)
-    assert B.projection(still, end)["rate_pct_per_h"] == 0
-    for last in (r(4.05, 38), r(4.05, 38, True), r(4.05, 9)):
-        assert B.projection(still + [last], end)["rate_pct_per_h"] is None, last
-    assert B.projection(still + [r(4.05, 25)], end)["warn"] is True
-    # A higher last reading is no fall.
-    assert B.projection(still + [r(4.05, 90, True)], end)["rate_pct_per_h"] == 0
-
-
-def test_a_dip_that_no_reading_has_shown_the_end_of_waits():
-    # The fall of the last 20 minutes is left out with its time, whatever ends the stretch: now, a charge, an unknown level.
-    for end in ([], [r(6, 100, True)], [r(6, None)], [r(6, 9)], [r(6, 95)]):
-        hist = [r(0, 90), r(4, 86), r(4.05, 83), *end]
-        assert B.drain_rates(hist) == [(T + timedelta(hours=2), 1.0)], end
-    # After 20 minutes and a second it counts.
-    late = [r(0, 90), r(4, 86), (T + timedelta(hours=4, minutes=20, seconds=1), 83, False)]
-    assert [u for _, u, _ in B._intervals(late)] == [4, 3]
-    assert [u for _, u, _ in B._intervals(late[:-1] + [(T + timedelta(hours=4, minutes=20), 83, False)])] == [4]
+    assert B.projection(still, T + timedelta(hours=10))["rate_pct_per_h"] == 0
+    assert B.projection(still + [r(4.05, 38)], T + timedelta(hours=10))["rate_pct_per_h"] == round(5 / 4.05, 2)
+    assert B.projection(still + [r(4.05, 38), r(10, 39)], T + timedelta(hours=10))["rate_pct_per_h"] == round(5 / 4.05, 2)
+    assert B.projection(still + [r(4.05, 38), r(6, 43)], T + timedelta(hours=10))["rate_pct_per_h"] == 0
 
 
 def test_a_charge_between_two_syncs_is_no_recovery():
-    # Higher than before the dip: a charge that no reading saw. That stretch is left out, use and hours.
+    # Higher than before the dip: a charge that no reading saw. The time up to it is left out.
     seen = [r(0, 60), r(5, 50), r(10, 80), r(15, 70)]
     assert [(u, h) for _, u, h in B._intervals(seen)] == [(10, 5.0), (10, 5.0)]
-    dips = [r(0, 60), r(0.05, 57), r(5, 50), r(5.05, 47), r(10, 80), r(10.05, 77), r(15, 70), r(15.05, 67)]
-    assert rate(dips) == 2.0
     # One more percent than before the dip is a charge, and so is any rise after a fall that took over 20 minutes.
-    assert B._intervals([r(0, 90), r(0.05, 87), r(6, 91)]) == []
-    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.05, 87), r(6, 90)])] == [0]
-    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.5, 87), r(6, 89), r(9, 86)])] == [3, 3]
-    # A rise more than 6 hours after the dip is a charge too: a ring in use is lower by then, not higher.
-    part = [r(0, 90), r(3, 72), r(4, 66), r(14, 71), r(17, 53)]
-    p = B.projection(part, now=T + timedelta(hours=17))
-    assert p["rate_pct_per_h"] == 6.0 and p["warn"] is True
-    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.05, 87), r(6.05, 88)])] == [2]
-    assert B._intervals([r(0, 90), r(0.05, 87), r(6.06, 88)]) == []
+    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.05, 87), r(2, 91)])] == [3]
+    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.05, 87), r(2, 90)])] == [0]
+    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.5, 87), r(2, 89), r(5, 86)])] == [3, 3]
+    # A rise more than 3 hours after the dip is a charge too.
+    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.05, 87), r(3.05, 88)])] == [2]
+    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.05, 87), r(3.06, 88)])] == [3]
+    # A ring that loses 6 % an hour and is charged a little five hours after a sync: that fall still counts.
+    m = 1 / 60
+    part = [r(0, 90), r(3 * m, 87), r(3, 72), r(3 + 3 * m, 69), r(8, 71), r(8 + 3 * m, 68), r(11, 53), r(11 + 3 * m, 50)]
+    p = B.projection(part, now=T + timedelta(hours=12))
+    assert p["hours_left"] == 7.3 and p["warn"] is True
     # A charge that was seen ends the dip too, also one that didn't reach the level before it.
-    assert B._intervals([r(0, 90), r(0.05, 87), r(0.5, 88, True), r(6, 89)]) == []
+    assert [u for _, u, _ in B._intervals([r(0, 90), r(0.05, 87), r(0.5, 88, True), r(2, 89)])] == [3]
+
+
+def test_a_low_reading_that_repeats_counts_from_the_first():
+    # The fall and the way back go from the first reading at the lowest level.
+    m = 1 / 60
+    p = B.projection([r(0, 43), r(3, 35), r(3 + 3 * m, 32), r(3.5, 32), r(4, 35)], now=T + timedelta(hours=4))
+    assert p["rate_pct_per_h"] == 2.0 and p["hours_left"] == 17.5
+    late = [r(0, 58), r(3 * m, 55), r(1, 55), r(3 + 4 * m, 57)]     # 3 hours and a minute after the first
+    assert [u for _, u, _ in B._intervals(late)] == [3, 0]
+    # From the lowest, also when the level fell in two steps.
+    assert [u for _, u, _ in B._intervals([r(0, 58), r(1 * m, 56), r(15 * m, 55), r(1, 57)])] == [1]
+    assert [u for _, u, _ in B._intervals([r(0, 58), r(1 * m, 56), r(25 * m, 55), r(1, 57)])] == [2, 1]
 
 
 def test_dips_alone_give_no_estimate_before_three_hours():
     assert rate(syncs(1, 1, 3, 2)) is None
-    assert rate(syncs(1, 1, 3, 3)) == 1.0
+    assert rate(syncs(1, 1, 3, 3)[:-1]) == 1.0
 
 
 # ---------------------------------------------------------------- readings that carry seconds
@@ -247,17 +263,16 @@ def test_the_30_minutes_after_a_charge_go_by_the_second():
 
 def test_drain_between_two_readings_goes_by_the_second():
     # one second apart: 1% in a second is 3600% an hour, placed half a second on
-    pair = B.drain_rates([(T, 80, False), (T + timedelta(seconds=1), 79, False), (T + timedelta(hours=2), 70, False)])
-    assert pair[0] == (T + timedelta(microseconds=500000), 3600.0)
+    pair = B.drain_rates([(T, 80, False), (T + timedelta(seconds=1), 79, False)])
+    assert pair == [(T + timedelta(microseconds=500000), 3600.0)]
     # written to the second, as the golden files and the phone hold it, the half second is dropped
     assert pair[0][0].isoformat(timespec="seconds") == "2026-01-10T08:00:00"
     odd = B.drain_rates([(T, 90, False), (T + timedelta(hours=1, seconds=15), 85, False)])
     assert odd == [(T + timedelta(minutes=30, seconds=7, microseconds=500000), 4.98)]
     assert odd[0][0].isoformat(timespec="seconds") == "2026-01-10T08:30:07"
     # the order of two readings in one minute goes by the second, whatever order they are given in
-    hist = [(T + timedelta(hours=3, seconds=30), 50, False), (T + timedelta(hours=3), 60, False), (T, 90, False),
-            (T + timedelta(hours=5, seconds=30), 48, False)]
-    assert [x for _, x in B.drain_rates(hist)] == [10.0, 1200.0, 1.0]
+    hist = [(T + timedelta(hours=3, seconds=30), 50, False), (T + timedelta(hours=3), 60, False), (T, 90, False)]
+    assert [x for _, x in B.drain_rates(hist)] == [10.0, 1200.0]
     # two readings in the same second are no pair
     same = [(T + timedelta(seconds=7), 80, False), (T + timedelta(seconds=7), 79, False),
             (T + timedelta(hours=2, seconds=7), 70, False)]
@@ -278,7 +293,7 @@ def test_projection_reads_the_latest_reading_by_the_second():
     now = at + timedelta(minutes=1)
     # the later second of the last minute is the latest reading, though the earlier one comes first
     hist = [(T, 90, False), (at + timedelta(seconds=5), 60, False), (at + timedelta(seconds=55), 26, False)]
-    assert B.projection(hist, now) == {"rate_pct_per_h": 10.0, "hours_left": 2.6, "days_left": 0.1, "warn": True}
+    assert B.projection(hist, now) == {"rate_pct_per_h": 21.23, "hours_left": 1.2, "days_left": 0.0, "warn": True}
     # an unknown level as the latest reading: no estimate and no warning, whatever came before it
     hist = [(T, 90, False), (at + timedelta(seconds=5), 60, False), (at + timedelta(seconds=55), None, False)]
     none = {"rate_pct_per_h": None, "hours_left": None, "days_left": None, "warn": False}

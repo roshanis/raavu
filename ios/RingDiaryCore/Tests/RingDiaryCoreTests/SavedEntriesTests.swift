@@ -234,12 +234,47 @@ final class SavedEntriesTests: XCTestCase {
         XCTAssertTrue(SavedEntries.holdsAll(of: [:], in: [:]))
         XCTAssertTrue(SavedEntries.holdsAll(of: [:], in: earlier))
         XCTAssertTrue(SavedEntries.holdsAll(of: earlier, in: earlier))
-        // New days, another answer for a day, an experiment that was ended since.
-        let newer = ["day-tags.json": tags(["2026-12-01": ["nothing"], "2026-12-02": ["travel"], "2026-12-03": ["travel"]]),
-                     "morning-checkins.json": checkIns(["2026-12-01": .great, "2026-12-02": .low, "2026-12-03": .good]),
-                     "experiments.json": experiments([alcohol("2026-12-01", ended: "2026-12-03"), alcohol("2026-11-01"), alcohol("2026-12-03")])]
+        // New days and a new experiment beside the same ones.
+        let newer = ["day-tags.json": tags(["2026-12-01": ["alcohol"], "2026-12-02": ["travel"], "2026-12-03": ["travel"]]),
+                     "morning-checkins.json": checkIns(["2026-12-01": .good, "2026-12-02": .low, "2026-12-03": .good]),
+                     "experiments.json": experiments([alcohol("2026-12-03"), alcohol("2026-12-01"), alcohol("2026-11-01")])]
         XCTAssertTrue(SavedEntries.holdsAll(of: earlier, in: newer))
         XCTAssertFalse(SavedEntries.holdsAll(of: newer, in: earlier))
+    }
+
+    /// Two answers for the same day: after a restore the new backup can have the older one, so neither holds the other.
+    func test_D3_anotherAnswerForTheSameDayIsNotHeld() {
+        let other: [(SavedEntries.Kind, Data)] = [
+            (.tags, tags(["2026-12-01": ["nothing"], "2026-12-02": ["travel"]])),
+            (.tags, tags(["2026-12-01": ["alcohol", "travel"], "2026-12-02": ["travel"]])),
+            (.checkIns, checkIns(["2026-12-01": .great, "2026-12-02": .low])),
+            (.experiments, experiments([alcohol("2026-12-01", ended: "2026-12-03"), alcohol("2026-11-01")])),
+        ]
+        for (kind, data) in other {
+            var changed = whole()
+            changed[kind.fileName] = data
+            XCTAssertFalse(SavedEntries.holdsAll(of: whole(), in: changed), kind.rawValue)
+            XCTAssertFalse(SavedEntries.holdsAll(of: changed, in: whole()), kind.rawValue)
+        }
+        // The same answer, with whether it came before or after the score: that has to be there too.
+        func ordered(_ order: String) -> [String: Data] {
+            let days = #"{"2026-12-01":"good","2026-12-02":"low"}"#
+            let text = #"{"days":\#(days),"kind":"ring-diary-morning-checkins","order":{"2026-12-01":"\#(order)"},"schema":1}"#
+            return whole().merging(["morning-checkins.json": Data(text.utf8)]) { $1 }
+        }
+        XCTAssertTrue(SavedEntries.holdsAll(of: whole(), in: ordered("before")))
+        XCTAssertFalse(SavedEntries.holdsAll(of: ordered("before"), in: whole()))
+        XCTAssertFalse(SavedEntries.holdsAll(of: ordered("before"), in: ordered("after")))
+    }
+
+    /// The history of the finding: the newer answer is only in today's copy, the phone has the older one from a restore.
+    func test_D3_anOlderAnswerFromARestoreDoesntHoldTheNewerOne() throws {
+        XCTAssertEqual(SavedEntries.restore(whole(), to: folder).count, 3)
+        let newer = ["experiments.json": experiments([alcohol("2026-12-01", ended: "2026-12-03"), alcohol("2026-11-01")])]
+        XCTAssertFalse(SavedEntries.holdsAll(of: newer, in: try SavedEntries.files(in: folder)))
+        // Restoring today's copy keeps this phone's own answer, so the two still differ.
+        XCTAssertEqual(SavedEntries.restore(newer, to: folder).first?.outcome, .added(AddedEntries(new: 0, same: 1, kept: 1, unread: 0)))
+        XCTAssertFalse(SavedEntries.holdsAll(of: newer, in: try SavedEntries.files(in: folder)))
     }
 
     /// A file that is there and can be read, with a day or an experiment less than before.

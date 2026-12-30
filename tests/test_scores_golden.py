@@ -175,22 +175,20 @@ BATTERY_DRAIN_EDGES = {
     "a reading 30 s before now is kept": ([["2026-04-14T11:30:15", 23.27]], 23.27, True),
     "the same log with now in the minute of its two later readings: both are left out":
         ([["2026-04-14T11:30:02", 10.0]], None, False),
-    # the latest reading is the one with the later second, whatever the order; the fall just before it waits
-    "the latest reading and the order go by the second": ([["2026-04-14T11:30:00", 10.0]], 10.0, True),
-    "the latest reading is the later second of its minute": ([["2026-04-14T11:30:02", 10.0]], 10.0, True),
-    "a fast fall that stays counts, also over 30 seconds":
-        ([["2026-04-14T11:30:00", 10.0], ["2026-04-14T13:00:15", 1200.0], ["2026-04-14T14:00:30", 1.0]], 8.39, True),
-    # a dip is a fall within 20 minutes, to the second, both when it comes back and while nothing shows it
+    # the latest reading is the one with the later second, whatever the order
+    "the latest reading and the order go by the second":
+        ([["2026-04-14T11:30:00", 10.0], ["2026-04-14T13:00:15", 1200.0]], 13.3, True),
+    "the latest reading is the later second of its minute":
+        ([["2026-04-14T11:30:02", 10.0], ["2026-04-14T13:00:30", 2448.0]], 21.23, True),
+    # a dip is a fall within 20 minutes that is back within 3 hours, both to the second
     "a fall over exactly 20 minutes that comes back is a dip":
-        ([["2026-04-14T13:00:15", 0.17], ["2026-04-14T18:00:00", 1.0]], 0.5, False),
+        ([["2026-04-14T11:30:15", 0.33], ["2026-04-14T15:00:00", 1.0]], 0.72, False),
     "a fall over 20 minutes and one second isn't: the rise is a charge":
-        ([["2026-04-14T10:10:00", 8.99], ["2026-04-14T18:00:00", 1.0]], 1.62, False),
-    "a fall that began exactly 20 minutes before the last reading waits": ([["2026-04-14T12:00:15", 1.0]], 1.0, False),
-    "a second longer and it counts": ([["2026-04-14T12:00:00", 1.0], ["2026-04-14T14:10:00", 17.99]], 2.31, False),
-    # and it is back within 6 hours, to the second
-    "back exactly 6 hours after the dip: a recovery":
-        ([["2026-04-14T13:00:15", 0.17], ["2026-04-14T18:00:15", 1.0]], 0.5, False),
-    "back 6 hours and a second after the dip: a charge": ([["2026-04-14T18:00:15", 1.0]], 1.0, False),
+        ([["2026-04-14T10:10:00", 8.99], ["2026-04-14T15:00:00", 1.0]], 1.62, False),
+    "back exactly 3 hours after the dip: a recovery":
+        ([["2026-04-14T11:30:15", 0.33], ["2026-04-14T15:00:15", 1.0]], 0.71, False),
+    "back 3 hours and a second after the dip: a charge":
+        ([["2026-04-14T10:00:15", 360.0], ["2026-04-14T15:00:15", 1.0]], 1.75, False),
     "a low latest reading in the later second of its minute, with no rate: Charge soon": ([], None, True),
     # an unknown level as the latest reading: no estimate and no warning, whatever came before
     "the latest reading has an unknown level: no estimate": ([["2026-04-14T11:30:02", 10.0]], None, False),
@@ -203,20 +201,31 @@ BATTERY_DRAIN_EDGES = {
 
 # The same for the logs of whole minutes with a dip at each sync (issue 283).
 BATTERY_DIPS = {
-    "a dip at each sync": ([["2026-04-14T13:00:00", 0.17], ["2026-04-14T19:00:00", 0.17]], 0.17, False),
-    "two syncs in a row, back only after both": ([["2026-04-14T13:00:00", 0.17]], 0.17, False),
-    "back above the level before the dip: a charge between the syncs": ([["2026-04-14T18:00:00", 1.5]], 1.5, False),
-    "charging that a reading saw ends the dip": ([["2026-04-14T18:00:00", 1.0]], 1.0, False),
-    "dips with two hours of readings: no estimate": ([["2026-04-14T11:00:00", 0.5]], None, False),
-    # what the rule must not hide: a real fall at every reading, and a charge that no reading saw
+    # the last dip counts until the level is back
+    "a dip at each sync":
+        ([["2026-04-14T11:30:00", 0.33], ["2026-04-14T14:30:00", 0.33], ["2026-04-14T16:01:00", 90.0]], 0.83, False),
+    "two syncs in a row, back only after both": ([["2026-04-14T11:30:00", 0.33]], 0.33, False),
+    "the lowest level read twice: both times count from the first":
+        ([["2026-04-14T11:30:00", 2.67], ["2026-04-14T13:30:00", 0.0]], 2.0, False),
+    "the lowest level read twice, back 3 hours and a minute after the first: a charge":
+        ([["2026-04-14T10:01:30", 60.0], ["2026-04-14T10:31:30", 0.0], ["2026-04-14T15:04:00", 1.0]], 1.4, False),
+    "back above the level before the dip: a charge between the syncs":
+        ([["2026-04-14T10:01:00", 90.0], ["2026-04-14T14:00:00", 1.5]], 2.23, False),
+    "charging that a reading saw ends the dip":
+        ([["2026-04-14T10:01:00", 90.0], ["2026-04-14T14:00:00", 1.0]], 1.74, False),
+    "dips with two hours of readings: no estimate":
+        ([["2026-04-14T11:00:00", 0.5], ["2026-04-14T12:01:00", 90.0]], None, False),
+    # what the rule must not hide: a real fall, and a charge that no reading saw
     "a battery that falls at every reading: Charge soon":
         ([["2026-04-14T11:30:00", 3.0], ["2026-04-14T13:15:00", 8.0], ["2026-04-14T13:45:00", 8.0]], 4.25, True),
-    "a part charge ten hours later is no recovery":
-        ([["2026-04-14T11:30:00", 6.0], ["2026-04-14T13:30:00", 6.0], ["2026-04-15T01:30:00", 6.0]], 6.0, True),
-    "the same with the last fall within a sync":
-        ([["2026-04-14T11:30:00", 6.0], ["2026-04-15T01:30:00", 6.0]], 6.0, True),
-    "the level stood still, then a fall within the last sync: no estimate yet":
-        ([["2026-04-14T11:30:00", 0.0], ["2026-04-14T13:30:00", 0.0]], None, False),
+    "two syncs close together at the end of a fast drain: Charge soon":
+        ([["2026-04-14T11:30:00", 3.0], ["2026-04-14T13:01:00", 30.0], ["2026-04-14T13:09:00", 8.57],
+          ["2026-04-14T13:17:30", 20.0]], 3.92, True),
+    "a small charge five hours after a sync is no recovery: Charge soon":
+        ([["2026-04-14T10:01:30", 60.0], ["2026-04-14T11:31:30", 5.08], ["2026-04-14T13:01:30", 60.0],
+          ["2026-04-14T18:01:30", 60.0], ["2026-04-14T19:31:30", 5.08], ["2026-04-14T21:01:30", 60.0]], 6.89, True),
+    "the level stood still, then a fall within the last sync: the fall counts":
+        ([["2026-04-14T11:30:00", 0.0], ["2026-04-14T13:30:00", 0.0], ["2026-04-14T14:01:30", 100.0]], 1.23, False),
 }
 
 

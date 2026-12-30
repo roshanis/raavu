@@ -163,7 +163,7 @@ final class BatteryOverviewGoldenTests: XCTestCase {
             if b.projection.ratePercentPerHour != nil { estimates += 1 }
         }
         // What the file holds: rows to the second, rows without a level, recovered rows that are both ...
-        XCTAssertEqual(toTheSecond, 427)
+        XCTAssertEqual(toTheSecond, 425)
         XCTAssertEqual(withoutLevel, 92)
         XCTAssertEqual(recoveredWithoutLevel, 71)
         // ... and what the phone made of them.

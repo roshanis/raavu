@@ -157,11 +157,11 @@ extension RingDatabase {
         return true
     }
 
-    /// Every night, shown or past, by what makes it the same one: start, end and stages.
+    /// Every night, shown or past: start, end, day and stages.
     private func allNights() throws -> Set<[String]> {
-        var nights = Set(try connection.query("SELECT start, end, stages FROM past_sleep").map { $0.map { $0.string ?? "" } })
+        var nights = Set(try connection.query("SELECT start, end, wake_day, stages FROM past_sleep").map { $0.map { $0.string ?? "" } })
         for start in try connection.query("SELECT start FROM sleep_sessions").compactMap({ $0[0].string }) {
-            if let night = try storedNight(start: start) { nights.insert([night.start, night.end, night.stages]) }
+            if let night = try storedNight(start: start) { nights.insert([night.start, night.end, night.wakeDay, night.stages]) }
         }
         return nights
     }

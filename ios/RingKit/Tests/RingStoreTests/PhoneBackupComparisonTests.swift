@@ -278,6 +278,7 @@ final class PhoneBackupComparisonTests: XCTestCase {
             ("past_samples", "DELETE FROM past_samples"),
             ("sleep_sessions", "DELETE FROM sleep_sessions"),
             ("sleep_sessions", "UPDATE sleep_sessions SET end = '2026-12-29T05:00'"),
+            ("sleep_sessions", "UPDATE sleep_sessions SET wake_day = '2026-12-28'"),
             ("sleep_stages", "DELETE FROM sleep_stages WHERE stage = 'deep'"),
             ("sleep_stages", "UPDATE sleep_stages SET minutes = 61 WHERE stage = 'deep'"),
             ("past_sleep", "DELETE FROM past_sleep"),

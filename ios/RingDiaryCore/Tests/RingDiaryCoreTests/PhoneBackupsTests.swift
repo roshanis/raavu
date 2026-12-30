@@ -237,10 +237,11 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertEqual(PhoneBackupWording.stopConfirm, "Stop backups")
         XCTAssertEqual(PhoneBackupWording.stopCancel, "Cancel")
         XCTAssertEqual(PhoneBackupWording.footerOn,
-                       "Raavu saves a copy of this phone's ring history, with your tags, morning check-ins and "
-                       + "experiments, in this folder each time you tap Back up now. "
-                       + "A second backup on the same day takes the place of the first only if this phone made that one and "
-                       + "the new copy has everything in it. Otherwise the first one stays. Raavu never deletes anything in this folder. The copies are locked: only "
+                       "Each time you tap Back up now, Raavu saves a copy of this phone's ring history, with your tags, morning "
+                       + "check-ins and experiments, in this folder, unless nothing has changed since the last one. "
+                       + "A second copy on the same day takes the place of the first only if this phone made that one and "
+                       + "the new one has everything in it, your answers unchanged. Otherwise the first one stays. "
+                       + "Raavu never deletes anything in this folder. The copies are locked: only "
                        + "Raavu, with the key in your iCloud Keychain, can open them.")
         XCTAssertEqual(PhoneBackupWording.problem(.noAccess),
                        "Raavu can't reach your backups folder. Tap Choose another folder and pick it again.")
