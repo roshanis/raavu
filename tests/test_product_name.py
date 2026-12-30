@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from test_release_safety import strip_comments
+
 REPO = Path(__file__).resolve().parent.parent
 OLD = re.compile(r"(?i)roshi|vilya|nokte")
 
@@ -61,6 +63,43 @@ def test_no_old_name_in_any_tracked_file_or_path():
             continue
         found += [f"{f}: {line[:120]}" for line in leftovers(f, text)]
     assert not found, "old app name still used:\n" + "\n".join(found)
+
+
+# The ring's maker is never named in the app (the owner, 2026-12-30): not on a screen, by VoiceOver, in a report or in
+# Apple Health. The website and the guides say which rings work. Only the code that reads a ring's own name may hold it.
+MAKER = re.compile(r"(?i)colmi")
+APP_SOURCES = ("ios/RingDiary/", "ios/RingDiaryCore/Sources/", "ios/RingKit/Sources/", "android/app/src/main/", "android/engine/Sources/")
+READS_THE_NAME = {
+    "ios/RingDiaryCore/Sources/RingDiaryCore/PhoneSync.swift": ['name.range(of: "colmi", options: .caseInsensitive)'],
+    "ios/RingDiaryCore/Sources/RingDiaryCore/FirstSetup.swift": [
+        'if name == "COLMI RING" || name.hasPrefix("COLMI RING ") { return brandName }', '|| name.hasPrefix("COLMI R09") ? nil : otherModel'],
+    "ios/RingKit/Sources/RingSync/RingPin.swift": ['return name == "COLMI RING" || ["COLMI RING ", "COLMI R0", "COLMI R1"].contains {'],
+}
+
+
+def names_the_maker(path, text):
+    if path.endswith((".swift", ".kt")):
+        text = strip_comments(text)
+    for kept in READS_THE_NAME.get(path, []):
+        assert text.count(kept) == 1, f"{path}: {kept}"
+        text = text.replace(kept, "")
+    return [line.strip() for line in text.splitlines() if MAKER.search(line)]
+
+
+def test_the_app_never_names_the_rings_maker():
+    found, read = [], 0
+    for f in tracked_files():
+        if not f.startswith(APP_SOURCES):
+            continue
+        try:
+            text = (REPO / f).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        read += 1
+        found += [f"{f}: {line[:120]}" for line in names_the_maker(f, text)]
+    assert read > 200 and not found, "the app names the ring's maker:\n" + "\n".join(found)
+    assert names_the_maker("x.swift", 'Text("Made for the Colmi R09") // yes')
+    assert not names_the_maker("x.swift", 'Text("Made for the R09") // a Colmi ring')
 
 
 def test_the_app_shows_raavu():

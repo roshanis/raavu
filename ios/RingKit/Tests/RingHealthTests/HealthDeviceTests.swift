@@ -9,11 +9,9 @@ import RingTime
 final class HealthDeviceTests: XCTestCase {
     func testNoRingNameOrIdentifier() throws {
         XCTAssertEqual(HealthDevice.name, "Ring")
-        XCTAssertEqual(HealthDevice.manufacturer, "Colmi")
         XCTAssertEqual(HealthDevice.model, "R09")
         let day = H.day("2026-11-18")
-        var texts = [HealthDevice.name, HealthDevice.manufacturer, HealthDevice.model, HealthIDs.prefix,
-                     HealthIDs.bed(wakeDay: day)]
+        var texts = [HealthDevice.name, HealthDevice.model, HealthIDs.prefix, HealthIDs.bed(wakeDay: day)]
         texts += (0..<96).map { HealthIDs.steps(slot: day.midnight.adding(minutes: 15 * $0)!) }
         texts += (0..<HealthIDs.maxStages).map { HealthIDs.stage(wakeDay: day, place: $0) }
         let patterns = [
@@ -33,7 +31,7 @@ final class HealthDeviceTests: XCTestCase {
         let sample = "R09_" + "00AA"
         XCTAssertNotNil(probe.firstMatch(in: sample, range: NSRange(sample.startIndex..., in: sample)))
         // Every identifier starts with the prefix and holds only ASCII letters, digits, ".", "-" and ":".
-        for id in texts.dropFirst(4) {
+        for id in texts.dropFirst(3) {
             XCTAssertTrue(id.hasPrefix("roshiring."), id)
             XCTAssertTrue(id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || ".-:".contains($0)) }, id)
         }

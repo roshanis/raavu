@@ -87,7 +87,7 @@ public enum FirstSetup {
 
     public static let promise = "See how you slept and get a daily Readiness estimate. No account. No ads. Your scores are worked out on this iPhone."
     public static let question = "Do you have a ring?"
-    public static let supported = "Raavu is made for the Colmi R09. Other rings haven't been tested yet."
+    public static let supported = "Raavu is made for the R09 ring. Other rings haven't been tested yet."
     public static let yes = "Yes, set up my ring"
     public static let no = "Not yet, show me the app"
     public static let back = "Back"
@@ -271,7 +271,8 @@ public enum FirstSetup {
     /// Under a listed ring that isn't known to be an R09.
     public static let otherModel = "Not tested with Raavu yet"
     public static let unknownModel = "Model not known. Only the R09 has been tested."
-    /// A new R09 names itself "COLMI Ring 2"; whether other models do too isn't known.
+    /// A new R09 names itself "COLMI Ring 2", which the app shows as "Ring 2" (`RingWording.candidateName`); whether other
+    /// models do too isn't known.
     public static let brandName = "An R09 can have this name. Only the R09 has been tested."
     public static func modelNote(_ name: String?) -> String? {
         let name = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()

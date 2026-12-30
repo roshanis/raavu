@@ -263,6 +263,8 @@ final class FirstSetupTests: XCTestCase {
         let names: [String?] = ["COLMI Ring 2", "R09 one", " COLMI RING 2", nil, " "]
         XCTAssertEqual(names.map { FirstSetup.mustBeAlone($0, among: names) }, [true, false, true, true, true])
         for name in names { XCTAssertFalse(FirstSetup.mustBeAlone(name, among: [name, "R09 two"])) }
+        // Shown alike once the maker's name is left out: both wait.
+        XCTAssertTrue(FirstSetup.mustBeAlone("COLMI R09_TEST", among: ["COLMI R09_TEST", "R09_TEST"]))
     }
 
     func testTheWords() {
@@ -282,5 +284,7 @@ final class FirstSetupTests: XCTestCase {
                 XCTAssertFalse(text.contains(word), "\(word): \(text)")
             }
         }
+        // Which ring works is said by its model.
+        XCTAssertEqual(FirstSetup.supported, "Raavu is made for the R09 ring. Other rings haven't been tested yet.")
     }
 }

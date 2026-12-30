@@ -876,11 +876,16 @@ extension RingWording {
         return "More than one ring could be yours: \(list). Tap the one you wear."
     }
 
-    /// The name shown in "Choose my ring": the advertised name only, never an address.
+    /// The name the app shows for a ring, in "Choose my ring" and everywhere else: the advertised name only, never an
+    /// address, and without the maker's name, which the app never shows ("COLMI Ring 2" is "Ring 2").
     public static func candidateName(_ advertised: String?) -> String {
-        guard let name = advertised?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
-            return "Ring without a name"
+        var name = (advertised ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while let maker = name.range(of: "colmi", options: .caseInsensitive) {
+            let before = name[..<maker.lowerBound], after = name[maker.upperBound...]
+            let gap = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "_-"))
+            name = [String(before), String(after)].map { $0.trimmingCharacters(in: gap) }.filter { !$0.isEmpty }
+                .joined(separator: " ")
         }
-        return name
+        return name.isEmpty ? "Ring without a name" : name
     }
 }

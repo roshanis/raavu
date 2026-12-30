@@ -46,10 +46,9 @@ public struct HealthSample: Hashable, Sendable {
     }
 }
 
-/// The fixed device: name, manufacturer and model. The ring's advertised name and its addresses are not among them.
+/// The fixed device: name and model. The maker, the ring's advertised name and its addresses are not among them.
 public enum HealthDevice {
     public static let name = "Ring"
-    public static let manufacturer = "Colmi"
     public static let model = "R09"
 }
 

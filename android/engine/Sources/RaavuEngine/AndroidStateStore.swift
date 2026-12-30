@@ -92,7 +92,8 @@ public struct AndroidSyncState: Codable, Equatable, Sendable {
         self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? defaults.schemaVersion
         self.pinnedRing = try c.decodeIfPresent(RingPin.self, forKey: .pinnedRing)
         self.phoneBindingTag = try c.decodeIfPresent(String.self, forKey: .phoneBindingTag)
-        self.ringName = try c.decodeIfPresent(String.self, forKey: .ringName)
+        // Builds before 0.7.6 stored the maker's name too.
+        self.ringName = try c.decodeIfPresent(String.self, forKey: .ringName).map(RingWording.candidateName)
         self.zoneOpen = try c.decodeIfPresent(Bool.self, forKey: .zoneOpen) ?? defaults.zoneOpen
         self.clockSetPin = try c.decodeIfPresent(RingPin.self, forKey: .clockSetPin)
         self.clockSetLog = try c.decodeIfPresent([String].self, forKey: .clockSetLog) ?? defaults.clockSetLog
