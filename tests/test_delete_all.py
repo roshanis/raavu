@@ -93,7 +93,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     for opener in ("func start()", "private func openStoreIfNeeded()", "func appBecameActive()",
                    "private func runSync(", "func planAutomaticSync()", "func refreshPhoneSummary() async",
                    "private func publishWidget()", "func findRing()", "func choose(", "func importFromMac(",
-                   "func chooseBackupFolder(", "func backUpNow()", "func weekSettled(", "func markWeekSeen(",
+                   "func chooseBackupFolder(", "func backUpNow()", "private func backUpByItself()", "func weekSettled(", "func markWeekSeen(",
                    "func restorePhoneBackup(", "func goOnSaving(", "func startNearby() async"):
         assert "DeleteAllRun.shared.blocksWork" in _function(ring, opener), opener
     health = _code(APP / "HealthExport.swift")
@@ -105,7 +105,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     assert late.index("blocksWork") < late.index("saveSwitch()")
     backups = _code(APP / "PhoneBackupModel.swift")
     assert "private var deleting: Bool { DeleteAllRun.shared.blocksWork }" in backups
-    for opener in ("func keep(", "func refresh(_ fresh", "func backUpNow("):
+    for opener in ("func keep(", "func refresh(_ fresh", "func backUpNow(", "func backUpByItself(", "func setDaily("):
         assert "!deleting" in _function(backups, "private " + opener if "private " + opener in backups else opener), opener
     chosen = _function(backups, "func chooseFolder(")
     assert chosen.count("!deleting") == 2 and chosen.rindex("!deleting") < chosen.index("startUsing(")
@@ -115,7 +115,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     code = _function(backups, "func useCode(")
     assert code.index("!deleting") < code.index("defaults.set(")
     assert backups.count("defaults.set(") == sum(_function(backups, name).count("defaults.set(") for name in (
-        "private func startUsing(", "func useCode(", "private func keep(", "private func refresh(_ fresh")) + 1   # the owner number
+        "private func startUsing(", "func setDaily(", "func useCode(", "private func keep(", "private func refresh(_ fresh")) + 1   # the owner number
     # Health is asked again after a cold start without making the ring model, which reads and tidies the settings.
     assert "RingSyncModel.shared" not in _function(health, "private func makeRunner()")
     removal = _function(health, "func removeForDeletion() async") + _function(health, "private func removeNow(")

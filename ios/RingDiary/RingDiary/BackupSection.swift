@@ -2,9 +2,9 @@ import RingDiaryCore
 import SwiftUI
 
 /// Ring tab > Settings > Your backups: off, one button that first explains what happens (with the copy's size), then
-/// opens the folder picker; on, the folder, the last backup, a problem line when there is one, Back up now, the recovery
-/// code, Choose another folder and Stop backups. The texts are in `PhoneBackupWording`, `RecoveryCodeWording` and
-/// `RestoreWording`. No status colour: a problem is plain text with a small symbol. The folder picker itself is the page's
+/// opens the folder picker; on, the folder, the last backup, a problem line when there is one, Back up now, the switch for
+/// one a day, the recovery code, Choose another folder and Stop backups. The texts are in `PhoneBackupWording`,
+/// `RecoveryCodeWording` and `RestoreWording`. No status colour: a problem is plain text with a small symbol. The folder picker itself is the page's
 /// one `.fileImporter` (`SettingsPage`), opened through `choosing`; the sheets are the page's too (`BackupSheets`).
 struct BackupSection: View {
     @EnvironmentObject var ring: RingSyncModel
@@ -43,6 +43,9 @@ struct BackupSection: View {
                     Label(PhoneBackupWording.backUpNow, systemImage: "square.and.arrow.up")
                 }
                 .disabled(busy || !ring.phoneHasData || !StoreAvailability.canBackUp(ring.syncProblem))
+                Toggle(PhoneBackupWording.daily, isOn: Binding(get: { backups.daily }, set: { backups.setDaily($0) }))
+                    .tint(Status.good)
+                    .settingNote(PhoneBackupWording.dailyNote)
                 codeRows
                 chooseButton(PhoneBackupWording.chooseAnother, symbol: "folder")
                 restoreButton
@@ -71,7 +74,8 @@ struct BackupSection: View {
         } header: {
             Text(PhoneBackupWording.sectionHeader).foregroundStyle(Ink.secondary)
         } footer: {
-            Text(backups.hasFolder ? PhoneBackupWording.footerOn : PhoneBackupWording.footerOff)
+            Text(!backups.hasFolder ? PhoneBackupWording.footerOff
+                 : backups.daily ? PhoneBackupWording.footerOnDaily : PhoneBackupWording.footerOn)
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)
@@ -186,6 +190,22 @@ struct BackupSection: View {
                     Text(line).font(.footnote).foregroundStyle(Ink.secondary)
                 }
             }
+        }
+    }
+}
+
+/// The quiet line on Today when the last backup is long ago (`PhoneBackupPolicy.overdue`). It goes with the next backup.
+struct OverdueBackupNote: View {
+    @ObservedObject var backups: PhoneBackupModel
+
+    var body: some View {
+        if let line = backups.overdueLine(now: Date()) {
+            Label(line, systemImage: "externaldrive")
+                .font(.footnote)
+                .foregroundStyle(Ink.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+                .accessibilityElement(children: .combine)
         }
     }
 }

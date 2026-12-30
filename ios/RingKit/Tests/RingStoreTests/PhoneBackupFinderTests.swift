@@ -47,7 +47,7 @@ final class PhoneBackupFinderTests: XCTestCase {
 
     // MARK: - Looking into a copy
 
-    private func copy(_ phone: RingDatabase? = nil, files: [String: Data] = [:]) throws -> PhoneBackupCopy {
+    private func makeCopy(_ phone: RingDatabase? = nil, files: [String: Data] = [:]) throws -> PhoneBackupCopy {
         let phone = try phone ?? BackupSnapshotTests.makePhoneDatabase(at: root.appendingPathComponent("ring.db").path)
         return try phone.writeBackup(toPath: root.appendingPathComponent(file).path, files: files)
     }
@@ -67,7 +67,7 @@ final class PhoneBackupFinderTests: XCTestCase {
     }
 
     func testFromWhenToWhenACopyGoes() throws {
-        let plain = try copy(files: ["day-tags.json": Data("{}".utf8)])
+        let plain = try makeCopy(files: ["day-tags.json": Data("{}".utf8)])
         let locked = try BackupLock.lockCopy(plain, key: key, sealer: XORSealer())
         let seen = try look(locked.path, keys: [BackupRecoveryCode.new().key, key])
         XCTAssertEqual([seen.firstDay.iso, seen.lastDay.iso], ["2026-11-17", "2026-11-18"])
@@ -82,7 +82,7 @@ final class PhoneBackupFinderTests: XCTestCase {
     }
 
     func testWhyACopyCantBeLookedInto() throws {
-        let plain = try copy()
+        let plain = try makeCopy()
         let locked = try BackupLock.lockCopy(plain, key: key, sealer: XORSealer())
         XCTAssertEqual(problem(locked.path, keys: []), .noKey(BackupLock.keyID(key)))
         var bytes = try Data(contentsOf: URL(fileURLWithPath: locked.path))
@@ -105,7 +105,7 @@ final class PhoneBackupFinderTests: XCTestCase {
     }
 
     func testACopyWithoutAReadingIsEmpty() throws {
-        XCTAssertEqual(problem(try copy(RingDatabase.inMemory()).path, keys: []), .empty)
+        XCTAssertEqual(problem(try makeCopy(RingDatabase.inMemory()).path, keys: []), .empty)
     }
 
     // MARK: - The search
@@ -140,7 +140,7 @@ final class PhoneBackupFinderTests: XCTestCase {
 
     /// A folder whose copies of the days 1 to `count` are all the same sound backup, locked with `key`.
     private func folder(_ count: Int) throws -> Folder {
-        let locked = try Data(contentsOf: URL(fileURLWithPath: BackupLock.lockCopy(try copy(), key: key, sealer: XORSealer()).path))
+        let locked = try Data(contentsOf: URL(fileURLWithPath: BackupLock.lockCopy(try makeCopy(), key: key, sealer: XORSealer()).path))
         let folder = Folder()
         for n in 1...count { folder.files[day(n)] = locked }
         return folder

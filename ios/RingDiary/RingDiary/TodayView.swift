@@ -372,6 +372,7 @@ struct TodayView: View {
                           momentGlow: contrast == .increased ? nil : shown.tinted)
             }
             banners
+            if !shown.nightPage, shownDay == index.today { OverdueBackupNote(backups: ring.backups) }
             dreamQuestion
             if let page = dash.shownPage {
                 dayCards(page, today: index.today, proxy: proxy)

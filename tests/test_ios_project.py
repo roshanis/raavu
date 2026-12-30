@@ -537,12 +537,12 @@ def test_the_summary_after_a_sync_holds_background_time():
     # The early return ends it.
     early = finish[finish.index("guard let result else {"):]
     assert [ln.strip() for ln in early.splitlines()[:3]] == ["guard let result else {", "grace.end()", "return"]
-    # The summary read (and so the widget's entry), Apple Health's trigger, the pairing line and the plan, then the
-    # end of the grace, last.
+    # The summary read (and so the widget's entry), Apple Health's trigger, the pairing line, the plan and the day's
+    # backup (which has a grace of its own), then the end of the grace, last.
     task = _body(finish, "Task {")
     steps = [ln.strip() for ln in task.strip("{}").splitlines() if ln.strip()]
     assert steps == ["await refreshPhoneSummary()", "HealthExportModel.shared.trigger(.syncEnded)", "refreshPairing()",
-                     "planAutomaticSync()", "grace.end()"]
+                     "planAutomaticSync()", "if !stepsOnly { backUpByItself() }", "grace.end()"]
     assert finish.count("grace.end()") == 2
     # Then, holding no background time, the pairing line once more when the link can tell: it answers only
     # once its systemHoldDelay has passed since the app let the ring go, which a sync that reached the ring
@@ -1513,7 +1513,8 @@ def test_backup_code_never_talks_to_the_ring():
 def test_backup_code_changes_files_only_through_its_rules():
     # In the app, each file change has one place: the marker and the copy are created only under a new
     # name, a rename never goes over an existing name, the swap is only `replace` (which RingStore calls
-    # for this install's own copy only), and the only removal is the snapshot's own temporary folder.
+    # for this install's own copy only), and there are two removals: the snapshot's own temporary folder, and
+    # `remove` (which RingStore's clearing calls for this install's own old copies only).
     code = _code(APP / "PhoneBackupFiles.swift")
     # Reading a copy back out of the folder is no change to it: a coordinated read, to a local path.
     out = _function(code, "copyOut")
@@ -1521,18 +1522,21 @@ def test_backup_code_changes_files_only_through_its_rules():
     assert out.count("copyItem(") == 1 and "copyItem(at: url, to: URL(fileURLWithPath: path))" in out
     code = code.replace(out, "")
     for call, owner in (("contents.write(", "create"), ("copyItem(", "copy"), ("moveItem(", "rename"),
-                        ("replaceItemAt(", "replace"), ("removeItem(", "removeSnapshot")):
+                        ("replaceItemAt(", "replace"), ("removeItem(at: url)", "remove"), ("removeItem(at: work)", "removeSnapshot")):
         assert len(re.findall(r"(?<!\w)" + re.escape(call), code)) == 1, call
         assert re.search(r"(?<!\w)" + re.escape(call), _function(code, owner)), (call, owner)
     assert ".withoutOverwriting" in _function(code, "create")
-    assert ".forDeleting" not in code
+    assert len(re.findall(r"(?<!\w)removeItem\(", code)) == 2 and code.count(".forDeleting") == 1
     assert "removeItem(" not in _code(APP / "PhoneBackupModel.swift")
     assert "removeItem(" not in _code(APP / "BackupSection.swift")
-    # RingStore's folder access has no call that removes a file, and the save never writes the real name
-    # directly: it copies to the temporary name and renames, or swaps only after `isOwnCopy`.
+    # The save never writes the real name directly: it copies to the temporary name and renames, or swaps only
+    # after `isOwnCopy`. It removes nothing.
     save = _code(RINGSTORE / "PhoneBackupSave.swift")
     protocol = save[save.index("public protocol PhoneBackupFolderAccess"):save.index("public enum PhoneBackupProblem")]
-    assert not re.search(r"(?i)func (remove|delete)", protocol)
+    # One call removes a file, and it names the digest too. A folder that doesn't implement it removes nothing.
+    named = "func remove(_ name: String, expecting digest: String) throws"
+    assert re.findall(r"(?i)func (?:remove|delete)\w*\(.*", protocol) == [named, named + " { throw PhoneBackupCannot() }"]
+    assert ".remove(" not in save
     body = _function(save, "save")
     assert "access.copy(localFile: copy.path, to: temp)" in body
     assert "access.rename(temp, to: plan.name.fileName)" in body
@@ -1547,11 +1551,77 @@ def test_backup_code_changes_files_only_through_its_rules():
     assert "isOwnCopy" in _function(save, "plan")
 
 
+def test_D10_a_backup_is_deleted_in_one_place_only_and_with_its_bytes_checked():
+    # The removal checks the file's bytes inside its own coordinated write, right before it.
+    files = _code(APP / "PhoneBackupFiles.swift")
+    remove = _function(files, "remove")
+    assert "coordinate(writingItemAt: file(name), options: .forDeleting" in remove
+    assert (remove.index("coordinate(") < remove.index("fileDigest(at: url) == digest else { throw PhoneBackupFileChanged() }")
+            < remove.index("removeItem(at: url)"))
+    # One caller in RingStore, after the place, the record and everything in the copy were looked at.
+    callers = {p.name: _code(p).count(".remove(name") for p in sorted((HERE / "ios").glob("*/Sources/**/*.swift"))}
+    callers |= {p.name: _code(p).count(".remove(") for p in (APP / "PhoneBackupFiles.swift", APP / "PhoneBackupModel.swift")}
+    assert {name: n for name, n in callers.items() if n} == {"PhoneBackupClearing.swift": 1}
+    run = _function(_code(RINGSTORE / "PhoneBackupClearing.swift"), "run")
+    steps = ["PhoneBackupRetention.pastTheirPlace(", "copy.stays != true && copy != newest", "let digest = copy.fileSHA256, !digest.isEmpty",
+             "copy.damage == damage", "access.isOnThisPhone(name)", "comparison.look(into: name, digest: digest", "case .held:",
+             "access.remove(name, expecting: digest)"]
+    assert [run.index(step) for step in steps] == sorted(run.index(step) for step in steps)
+    # The app runs it only after a save, with the switch on, and only there an answer changed since doesn't count.
+    save = files[files.index("static func save("):files.index("static func removeSnapshot(")]
+    assert files.count("PhoneBackupClearing.run(") == 1 and "clearsOut ? PhoneBackupClearing.run(" in save
+    assert save.count("comparison(changedSince: false)") == 1 and save.count("comparison(changedSince: true)") == 1
+    assert save.index("comparison(changedSince: false)") < save.index("PhoneBackupClearing.run(") < save.index("comparison(changedSince: true)")
+    model = _code(APP / "PhoneBackupModel.swift")
+    assert "let clearsOut = daily" in _function(model, "save") and model.count("clearsOut: clearsOut") == 1
+    # What stays is written down, and a restore marks everything saved before it, before it adds anything.
+    assert ".recordingCleared(folder: s.written.folder, removed: done.cleared.removed.map(\\.day)," in model
+    assert "stays: $0.stays)" in model and "stays: s.written.stays)" in model
+    restore = _function(_code(APP / "RingSyncModel.swift"), "restorePhoneBackup")
+    assert restore.index("backups.noteRestore()") < restore.index("store.importPhoneBackup(")
+    assert "keep(state.recordingRestore())" in _function(model, "noteRestore")
+
+
+def test_a_backup_by_itself_comes_once_a_day_after_a_sync():
+    model = _code(APP / "PhoneBackupModel.swift")
+    by_itself = _function(model, "backUpByItself")
+    assert "PhoneBackupPolicy.byItself(on: daily, foreground: UIApplication.shared.applicationState == .active, busy: busy," in by_itself
+    assert "!isDemo, !isSaving, !deleting" in by_itself and "problem" not in by_itself
+    assert by_itself.index("else { return }") < by_itself.index("save(store, in: bookmark, byItself: true)")
+    # It says nothing when a sync got in its way or there is nothing to save.
+    save = _function(model, "save") + model[model.index("private func finishBusy("):]
+    assert save.count("finishBusy(says: !byItself)") == 2 and "if !byItself { problem = PhoneBackupWording.problem(.noData) }" in save
+    # Someone who leaves the app then doesn't cut it off.
+    assert save.index('BackgroundGrace.begin("Your backups")') < save.index("Task {") < save.index("defer { grace.end() }")
+    calls = {p.name: _code(p).count("backUpByItself(") for p in sorted(APP.glob("*.swift"))}
+    assert {name: n for name, n in calls.items() if n} == {"PhoneBackupModel.swift": 1, "RingSyncModel.swift": 3}
+    ring = _function(_code(APP / "RingSyncModel.swift"), "backUpByItself")
+    assert "!isDemo, !DeleteAllRun.shared.blocksWork, !Self.pretendsRings" in ring
+    # On for a folder chosen since 0.7.6, whose alert says it. A folder from before has no value stored, so it is off there.
+    assert "daily = defaults.bool(forKey: Key.daily)" in model
+    assert "setDaily(true)" in _function(model, "startUsing") and model.count("setDaily(") == 2
+    section = _code(APP / "BackupSection.swift")
+    assert "Toggle(PhoneBackupWording.daily, isOn: Binding(get: { backups.daily }, set: { backups.setDaily($0) }))" in section
+    assert "backups.daily ? PhoneBackupWording.footerOnDaily : PhoneBackupWording.footerOn" in section
+
+
+def test_today_says_when_the_last_backup_is_old():
+    # Only on today's own page, not over the night, and never in sample mode.
+    today = _code(APP / "TodayView.swift")
+    assert today.count("if !shown.nightPage, shownDay == index.today { OverdueBackupNote(backups: ring.backups) }") == 1
+    line = _function(_code(APP / "PhoneBackupModel.swift"), "overdueLine")
+    assert "guard !isDemo else { return nil }" in line and "PhoneBackupPolicy.overdue(hasFolder: hasFolder, state: state" in line
+    note = _code(APP / "BackupSection.swift")
+    note = note[note.index("struct OverdueBackupNote"):note.index("enum BackupSheet")]
+    assert "backups.overdueLine(now: Date())" in note and "Ink.secondary" in note and "Status." not in note
+
+
 def test_a_backup_never_takes_the_place_of_a_fuller_one():
     # Issue 282: the snapshot's own readings decide whether there is anything to save, before a key is asked for and
     # before the folder is touched, and an empty one is removed without counting as a failed or a good backup.
     model = _code(APP / "PhoneBackupModel.swift")
-    backup = _function(model, "backUpNow")
+    assert "save(store, in: bookmark, byItself: false)" in _function(model, "backUpNow")
+    backup = _function(model, "save")
     empty = backup[backup.index("guard copy.hasReadings else {"):]
     empty = empty[:empty.index("return")]
     assert "PhoneBackupFiles.removeSnapshot(copy)" in empty and "PhoneBackupWording.problem(.noData)" in empty
@@ -1559,9 +1629,10 @@ def test_a_backup_never_takes_the_place_of_a_fuller_one():
     assert (backup.index("store.writeBackup(") < backup.index("guard copy.hasReadings") < backup.index("BackupKeychain.current(codeKeyID:")
             < backup.index("PhoneBackupFiles.save(locked, plain: copy,"))
     # The save looks into the earlier copy, with the unlocked snapshot and every key this phone holds.
-    save = _function(_code(APP / "PhoneBackupFiles.swift"), "save")
-    assert "PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all()" in save
-    assert "comparison: comparison)" in save
+    files = _code(APP / "PhoneBackupFiles.swift")
+    save = files[files.index("static func save("):files.index("static func removeSnapshot(")]
+    assert "let keys = BackupKeychain.all()" in save and "PhoneBackupComparison(snapshotPath: plain.path, keys: keys," in save
+    assert "comparison: comparison(changedSince: false))" in save
     # The unlocked snapshot is still there then: only the save's own end removes it.
     assert save.index("defer { removeSnapshot(copy) }") < save.index("PhoneBackupComparison(")
     # A copy that was kept is named once under "Last backup", until the next backup starts.
@@ -1783,7 +1854,7 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     assert page.count("DoctorReportFiles.removeAll()") == 0
     model = _code(APP / "PhoneBackupModel.swift")
     assert _body(model, "init()").count("TempCopiesOnDisk.removeAtLaunch()") == 1
-    backup = _function(model, "backUpNow")
+    backup = _function(model, "save")
     assert (backup.index("removeLeftovers(prefixes: [PhoneBackupFiles.snapshotFolderPrefix])")
             < backup.index("store.writeBackup(day: day, entries: try BackupEntries.files(in: folder))"))
     mac = _code(APP / "MacBackupCopy.swift")

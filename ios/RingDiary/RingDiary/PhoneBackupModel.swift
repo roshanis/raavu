@@ -10,17 +10,17 @@ struct PickedBackupFolder: Equatable, Sendable {
 }
 
 /// Ring tab > Settings > Your backups: a copy of the phone's ring history, with the app's own files
-/// (`BackupEntries`), in a folder its owner chose, saved when the
-/// folder is chosen and each time the person taps Back up now. Nothing runs by itself, nothing runs in the
-/// background, the ring is never asked for anything, and nothing in the folder is ever removed.
+/// (`BackupEntries`), in a folder its owner chose, saved when the folder is chosen, each time the person taps Back up
+/// now and, with "Back up once a day" on, by itself after a sync. Nothing starts in the background, the ring is never
+/// asked for anything, and only this install's own old copies are ever removed, with that switch on.
 ///
 /// The steps: the folder check (reads only), then the snapshot on the store's actor (SQLite's own backup of
 /// the store's writing connection; it changes no row), then the copy into the folder through a temporary name and a
-/// rename. The rules are in RingStore (`PhoneBackupSave`, `PhoneBackupFolder`, `PhoneBackupRetention`,
+/// rename. The rules are in RingStore (`PhoneBackupSave`, `PhoneBackupClearing`, `PhoneBackupFolder`,
 /// `RingDatabase.writeBackup`) and RingDiaryCore (`PhoneBackupState`, `PhoneBackupPolicy`,
 /// `PhoneBackupWording`), with tests; this model only connects them.
 ///
-/// Kept in the app's settings storage: the folder's bookmark and name, this install's random owner number,
+/// Kept in the app's settings storage: the folder's bookmark and name, the switch, this install's random owner number,
 /// the id of the key whose recovery code the person saved (not the key, not the code)
 /// and the state (times, and the day, size and folder number of each copy this install wrote).
 @MainActor
@@ -28,6 +28,9 @@ final class PhoneBackupModel: ObservableObject {
     /// The chosen folder's name; nil while backups are off.
     @Published private(set) var folderName: String?
     @Published private(set) var lastBackupAt: Date?
+    /// "Back up once a day". On for a folder chosen since 0.7.6, whose alert says so. For one from before it is off until the
+    /// person turns it on: they were told that nothing is saved by itself and nothing is ever deleted there.
+    @Published private(set) var daily = false
     @Published private(set) var isSaving = false
     /// The problem line under "Last backup", or under the button while off.
     @Published private(set) var problem: String?
@@ -54,6 +57,7 @@ final class PhoneBackupModel: ObservableObject {
         static let owner = "phoneBackups.owner"
         static let state = "phoneBackups.state"
         static let codeKeyID = "phoneBackups.codeKeyID"
+        static let daily = "phoneBackups.daily"
     }
 
     private let defaults = UserDefaults.standard
@@ -68,6 +72,7 @@ final class PhoneBackupModel: ObservableObject {
             isDemo = true
             state = PhoneBackupState()
             folderName = "Raavu Backups"
+            daily = true
             lastBackupAt = Calendar.current.date(bySettingHour: 7, minute: 45, second: 0, of: Date())
             return
         }
@@ -75,6 +80,7 @@ final class PhoneBackupModel: ObservableObject {
         folderName = defaults.data(forKey: Key.bookmark) == nil ? nil : (defaults.string(forKey: Key.folderName) ?? "")
         lastBackupAt = state.lastBackupAt
         codeKeyID = defaults.data(forKey: Key.codeKeyID)
+        daily = defaults.bool(forKey: Key.daily)
         // Once per launch, before any backup or Mac import can start: copies of the ring data left in the
         // app's temporary folder by one that was stopped midway.
         TempCopiesOnDisk.removeAtLaunch()
@@ -97,7 +103,7 @@ final class PhoneBackupModel: ObservableObject {
     private var written: [WrittenCopy] {
         state.written.map {
             WrittenCopy(folder: $0.folder, day: $0.day, bytes: $0.bytes, contentSHA256: $0.contentSHA256, fileSHA256: $0.fileSHA256,
-                        damage: $0.damage)
+                        damage: $0.damage, stays: $0.stays)
         }
     }
 
@@ -187,6 +193,27 @@ final class PhoneBackupModel: ObservableObject {
         folderName = folder.name
         uploadNotice = nil
         keptNotice = nil
+        setDaily(true)
+    }
+
+    func setDaily(_ on: Bool) {
+        guard !isDemo, !deleting else { return }
+        daily = on
+        defaults.set(on, forKey: Key.daily)
+    }
+
+    /// A backup is about to be restored on this phone (`PhoneBackupState.recordingRestore`).
+    func noteRestore() {
+        guard !isDemo else { return }
+        keep(state.recordingRestore())
+    }
+
+    /// The line on Today when the last backup is long ago.
+    func overdueLine(now: Date) -> String? {
+        guard !isDemo else { return nil }
+        return PhoneBackupPolicy.overdue(hasFolder: hasFolder, state: state, now: now).map {
+            PhoneBackupWording.overdue(days: $0, saved: state.lastBackupAt != nil)
+        }
     }
 
     /// The person has brought back the history in `opened`, a copy in `folder`, and goes on saving there: the folder's
@@ -308,15 +335,32 @@ final class PhoneBackupModel: ObservableObject {
         case .notNow:
             return
         }
+        save(store, in: bookmark, byItself: false)
+    }
+
+    /// At the end of a sync: a backup by itself, if `PhoneBackupPolicy.byItself` allows it. No line when it doesn't.
+    func backUpByItself(store: PhoneRingStore?, hasData: Bool, busy: Bool) {
+        guard !isDemo, !isSaving, !deleting, let store, let bookmark = defaults.data(forKey: Key.bookmark),
+              PhoneBackupPolicy.byItself(on: daily, foreground: UIApplication.shared.applicationState == .active, busy: busy,
+                                         hasFolder: true, hasData: hasData, codeKeyMissing: codeKeyMissing, state: state,
+                                         now: Date()) else { return }
+        save(store, in: bookmark, byItself: true)
+    }
+
+    private func save(_ store: PhoneRingStore, in bookmark: Data, byItself: Bool) {
         let owner = self.owner
         let written = self.written
         let day = Self.day(Date())
         let codeKeyID = self.codeKeyID
+        let clearsOut = daily
         isSaving = true
         problem = nil
         earlierFolder = nil
         keptNotice = nil
+        // Someone who leaves the app now doesn't cut the copy off.
+        let grace = BackgroundGrace.begin("Your backups")
         Task {
+            defer { grace.end() }
             // 1. The folder check, before any snapshot is made.
             let checked = await SummaryModel.runBlockingIO {
                 PhoneBackupFiles.check(bookmark: bookmark, owner: owner, written: written, day: day)
@@ -344,10 +388,10 @@ final class PhoneBackupModel: ObservableObject {
                 isSaving = false
                 return
             } catch PhoneRingStore.StoreError.busy {
-                finishBusy()
+                finishBusy(says: !byItself)
                 return
             } catch PhoneBackupError.storeBusy {
-                finishBusy()
+                finishBusy(says: !byItself)
                 return
             } catch {
                 finish(failed: .notSaved)
@@ -357,7 +401,7 @@ final class PhoneBackupModel: ObservableObject {
             // history is no backup, and it could take the place of a full one.
             guard copy.hasReadings else {
                 PhoneBackupFiles.removeSnapshot(copy)
-                problem = PhoneBackupWording.problem(.noData)
+                if !byItself { problem = PhoneBackupWording.problem(.noData) }
                 isSaving = false
                 return
             }
@@ -383,15 +427,19 @@ final class PhoneBackupModel: ObservableObject {
             let bookmarkNow = defaults.data(forKey: Key.bookmark) ?? bookmark
             let saved = await SummaryModel.runBlockingIO {
                 PhoneBackupFiles.save(locked, plain: copy, day: day, bookmark: bookmarkNow, owner: owner,
-                                      written: written, damage: damage)
+                                      written: written, damage: damage, clearsOut: clearsOut)
             }
             refresh(saved.freshBookmark, replacing: bookmarkNow)
             switch saved.result {
-            case .success(let s):
+            case .success(let done):
+                let s = done.backup
                 let entry = PhoneBackupState.Copy(folder: s.written.folder, day: s.written.day,
                                                   bytes: s.written.bytes, contentSHA256: s.written.contentSHA256,
-                                                  fileSHA256: s.written.fileSHA256, damage: s.written.damage, keyID: keyID)
-                keep(state.recordingSuccess(at: Date(), day: s.written.day, copy: entry))
+                                                  fileSHA256: s.written.fileSHA256, damage: s.written.damage, keyID: keyID,
+                                                  stays: s.written.stays)
+                keep(state.recordingSuccess(at: Date(), day: s.written.day, copy: entry)
+                    .recordingCleared(folder: s.written.folder, removed: done.cleared.removed.map(\.day),
+                                      staying: done.cleared.staying.map(\.day)))
                 keptNotice = s.setAsideName.map(PhoneBackupWording.kept)
                 codeKeyMissing = false
                 offersCode = isFirstCopy && self.codeKeyID == nil
@@ -410,8 +458,8 @@ final class PhoneBackupModel: ObservableObject {
         isSaving = false
     }
 
-    private func finishBusy() {
-        problem = PhoneBackupWording.problem(.busy)
+    private func finishBusy(says: Bool) {
+        if says { problem = PhoneBackupWording.problem(.busy) }
         isSaving = false
     }
 }

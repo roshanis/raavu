@@ -55,6 +55,10 @@ final class SleepTimesBackupTests: XCTestCase {
         XCTAssertFalse(SleepTimes.holdsAll(of: one, in: changed))
         XCTAssertFalse(SleepTimes.holdsAll(of: one, in: Data("{".utf8)))
         XCTAssertFalse(SleepTimes.holdsAll(of: Data("{".utf8), in: two))
+        // Before an old copy is cleared out, other times since are no reason to keep it. A night that is gone is.
+        XCTAssertTrue(SleepTimes.holdsAll(of: one, in: changed, changedSince: true))
+        XCTAssertFalse(SleepTimes.holdsAll(of: two, in: one, changedSince: true))
+        XCTAssertFalse(SleepTimes.holdsAll(of: Data("{".utf8), in: two, changedSince: true))
     }
 
     func testWhatIsWrongWithTheFile() throws {

@@ -266,7 +266,7 @@ newest file out with a file coordinator, and imports the copy.
 ### Phone backups in short
 
 The phone can save a copy of its own database in a folder its owner chose (Ring tab > Settings > Your backups),
-only when the folder is chosen and when the person taps Back up now. Built, not yet on any phone.
+when the folder is chosen, when the person taps Back up now and, if they leave that on, once a day after a sync.
 
 - `RingDatabase.writeBackup(toPath:)` (facade: `RingHistory.writeBackup(toPath:)`) copies the database with
   SQLite's online backup (`SQLiteConnection.backup(intoNewFileAt:)`) on its own connection, never as a
@@ -280,13 +280,17 @@ only when the folder is chosen and when the person taps Back up now. Built, not 
   `roshi-ring-backups.json` (schema, kind and two random numbers): the Mac's folder and another install's
   folder are refused; a marker still in iCloud is "not readable", never "another owner".
 - `PhoneBackupSave` writes into the folder through `PhoneBackupFolderAccess` (the app's coordinated file
-  access; it has no call that removes a file): the marker first when there is none, then the copy under
+  access) and removes nothing there: the marker first when there is none, then the copy under
   its temporary name, its size checked, then a rename. Today's file is replaced only when
   `PhoneBackupRetention.isOwnCopy` says this install wrote it (same folder number, day and size).
 - `PhoneBackupComparison`, which the app passes to `PhoneBackupSave.save`, unpacks that earlier file and the
   new copy and compares them row by row: the earlier one is replaced only when the new one lacks nothing of
   it. Past readings and nights count too, and the app compares its own files itself (`filesHeld`). When the
   earlier one can't be opened, or the new one lacks something, it is kept under a set-aside name.
+- `PhoneBackupClearing` removes this install's own old copies after a backup, when the app asks for it. Which ones have
+  no place any more says `PhoneBackupRetention.pastTheirPlace` (the newest 7 and one a week for 8 weeks stay). Each
+  is compared as above first, and `PhoneBackupFolderAccess.remove(_:expecting:)` checks its bytes again. A copy that
+  holds more, or that is marked `WrittenCopy.stays`, is never removed.
 - `RingHistory.importPhoneBackup(atPath:now:)` brings a copy back by the same import, under
   `withNoDeletes`, and records `HistoryImport.phoneBackupKind` ("phone-backup") in the ledger.
 - `BackupRecoveryCode` is a backup key as 28 letters and digits to keep: 16 random bytes and a 12-bit check, from

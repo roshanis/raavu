@@ -5,9 +5,10 @@ import RingKit
 /// The folder the person chose for this phone's backups (Ring tab > Settings > Your backups), as RingStore's
 /// `PhoneBackupSave` sees it. Every rule (the folder check, the marker, whose file today's is, the
 /// temporary name and the rename) is in RingStore and tested there; this file only does the file work,
-/// each change through `NSFileCoordinator`, off the main thread. There is no call that removes or
-/// overwrites a file in the folder: `create` and `copy` fail when the name exists, `rename` fails when
-/// the new name exists, and `replace` is used by `PhoneBackupSave` only for this install's own copy.
+/// each change through `NSFileCoordinator`, off the main thread. No call overwrites a file unseen: `create` and
+/// `copy` fail when the name exists, `rename` fails when the new name exists, `replace` is used by `PhoneBackupSave`
+/// only for this install's own copy, and `remove` by `PhoneBackupClearing` only for its old ones. Both check the
+/// file's bytes first.
 /// `copyOut` reads the folder and writes into the backup's own temporary folder.
 final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
     struct Failed: Error {}
@@ -149,6 +150,28 @@ final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
         if let error = coordinationError ?? failure { throw error }
     }
 
+    /// Asks for no download. A file that a cloud service took off the phone has its name and size here, but takes up no space.
+    func isOnThisPhone(_ name: String) -> Bool {
+        let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
+        guard let values = try? file(name).resourceValues(forKeys: keys), values.totalFileAllocatedSize ?? 0 > 0 else { return false }
+        return values.isUbiquitousItem != true || values.ubiquitousItemDownloadingStatus == .current
+    }
+
+    func remove(_ name: String, expecting digest: String) throws {
+        var failure: Error?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(writingItemAt: file(name), options: .forDeleting, error: &coordinationError) { url in
+            do {
+                // Read and removed inside this one coordinated write, as in `replace`.
+                guard try PhoneBackupSave.fileDigest(at: url) == digest else { throw PhoneBackupFileChanged() }
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                failure = error
+            }
+        }
+        if let error = coordinationError ?? failure { throw error }
+    }
+
     func size(of name: String) throws -> Int64 {
         guard let size = try file(name).resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw Failed() }
         return Int64(size)
@@ -223,18 +246,32 @@ enum PhoneBackupFiles {
         }
     }
 
+    /// A saved backup, and what was cleared out after it.
+    struct Saved: Sendable {
+        let backup: PhoneBackupSaved
+        let cleared: PhoneBackupClearing.Cleared
+    }
+
     /// Puts the locked snapshot into the folder (RingStore's `PhoneBackupSave.save`, which checks the folder again
     /// first), then removes the snapshot's own temporary folder in any case. `plain` is the snapshot before it was
     /// locked: today's earlier copy is replaced only when it holds all of that one, opened with the keys on this phone.
+    /// `clearsOut`: with "Back up once a day" on, this install's own old copies go afterwards (`PhoneBackupClearing`).
     static func save(_ copy: PhoneBackupCopy, plain: PhoneBackupCopy, day: RingDay, bookmark: Data, owner: String,
-                     written: [WrittenCopy], damage: String) -> Outcome<PhoneBackupSaved> {
+                     written: [WrittenCopy], damage: String, clearsOut: Bool) -> Outcome<Saved> {
         defer { removeSnapshot(copy) }
-        let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(),
-                                               sealer: AESGCMBackupSealer(),
-                                               filesHeld: { BackupEntries.holdsAll(of: $0, in: $1) })
+        let keys = BackupKeychain.all()
+        func comparison(changedSince: Bool) -> PhoneBackupComparison {
+            PhoneBackupComparison(snapshotPath: plain.path, keys: keys, sealer: AESGCMBackupSealer(),
+                                  filesHeld: { BackupEntries.holdsAll(of: $0, in: $1, changedSince: changedSince) })
+        }
         return withFolder(bookmark) { folder in
             PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
-                                 newFolder: UUID().uuidString, damage: damage, comparison: comparison)
+                                 newFolder: UUID().uuidString, damage: damage, comparison: comparison(changedSince: false))
+                .map { saved in
+                    Saved(backup: saved, cleared: clearsOut ? PhoneBackupClearing.run(
+                        in: folder, after: saved, written: written, today: day, damage: damage,
+                        comparison: comparison(changedSince: true)) : .init())
+                }
         }
     }
 

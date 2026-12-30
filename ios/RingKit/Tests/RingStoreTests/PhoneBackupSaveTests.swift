@@ -7,12 +7,13 @@ import RingTime
 @testable import RingStore
 
 /// The chosen folder as a plain directory. Like the app's folder access, every call does what it says or
-/// throws and changes nothing, and there is no call that removes a file.
+/// throws and changes nothing.
 final class DirectoryFolder: PhoneBackupFolderAccess {
     struct Refused: Error {}
 
     let url: URL
-    /// Every change, in order: "create NAME", "copy NAME", "rename FROM TO", "replace NAME FROM".
+    /// Every change, in order: "create NAME", "copy NAME", "rename FROM TO", "replace NAME FROM",
+    /// "remove NAME".
     private(set) var changes: [String] = []
     /// When set, a copy writes only this many bytes under its name, then fails (a cut-off write).
     var cutOffCopyAfter: Int?
@@ -103,6 +104,21 @@ final class DirectoryFolder: PhoneBackupFolderAccess {
         guard !refusesCopyOut else { throw Refused() }
         copiesOut += 1
         try FileManager.default.copyItem(at: file(name), to: URL(fileURLWithPath: path))
+    }
+
+    /// Files whose bytes aren't on the phone.
+    var onlyInTheCloud: Set<String> = []
+    /// Runs between the clearing's look into a file and its removal.
+    var beforeRemove: (() throws -> Void)?
+
+    func isOnThisPhone(_ name: String) -> Bool { exists(name) && !onlyInTheCloud.contains(name) }
+
+    func remove(_ name: String, expecting digest: String) throws {
+        try beforeRemove?()
+        guard exists(name) else { throw Refused() }
+        guard try PhoneBackupSave.fileDigest(at: file(name)) == digest else { throw PhoneBackupFileChanged() }
+        try FileManager.default.removeItem(at: file(name))
+        changes.append("remove \(name)")
     }
 
     func size(of name: String) throws -> Int64 {

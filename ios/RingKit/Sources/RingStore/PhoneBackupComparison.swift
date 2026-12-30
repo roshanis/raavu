@@ -36,18 +36,39 @@ public struct PhoneBackupComparison {
     /// Whether the new snapshot holds everything that the folder's file `name` holds, while that file still
     /// has the SHA-256 `digest`. False whenever that can't be shown.
     func newCopyHoldsAll(of name: String, digest: String, in access: PhoneBackupFolderAccess) -> Bool {
-        (try? withEarlierCopy(name, digest: digest, in: access) { file, work in
-            guard let plain = try opened(file, in: work) else { return false }
-            let earlierPath = work.appendingPathComponent("earlier.db").path
-            let newPath = work.appendingPathComponent("new.db").path
-            try Self.unpack(plain, to: earlierPath)
-            try Self.unpack(snapshotPath, to: newPath)
-            _ = try HistoryImport.checkSource(SQLiteConnection.openReadOnly(path: earlierPath))
-            let new = try RingDatabase(path: newPath), earlier = try RingDatabase(path: earlierPath)
-            return try filesHeld(BackupFiles.read(earlier.connection), BackupFiles.read(new.connection))
-                && new.holdsAll(of: earlier, itself: newPath)
-        }) ?? false
+        look(into: name, digest: digest, in: access) == .held
     }
+
+    enum Look {
+        /// Everything in the earlier copy is in the new snapshot.
+        case held
+        /// Something isn't, or it can't be shown: another file than the one with that digest, no key for it, damaged.
+        case hasMore
+        /// The folder didn't hand the file out.
+        case notReadNow
+    }
+
+    func look(into name: String, digest: String, in access: PhoneBackupFolderAccess) -> Look {
+        do {
+            return try withEarlierCopy(name, digest: digest, in: access) { file, work in
+                guard let plain = try opened(file, in: work) else { return false }
+                let earlierPath = work.appendingPathComponent("earlier.db").path
+                let newPath = work.appendingPathComponent("new.db").path
+                try Self.unpack(plain, to: earlierPath)
+                try Self.unpack(snapshotPath, to: newPath)
+                _ = try HistoryImport.checkSource(SQLiteConnection.openReadOnly(path: earlierPath))
+                let new = try RingDatabase(path: newPath), earlier = try RingDatabase(path: earlierPath)
+                return try filesHeld(BackupFiles.read(earlier.connection), BackupFiles.read(new.connection))
+                    && new.holdsAll(of: earlier, itself: newPath)
+            } ? .held : .hasMore
+        } catch is NotReadNow {
+            return .notReadNow
+        } catch {
+            return .hasMore
+        }
+    }
+
+    private struct NotReadNow: Error {}
 
     /// Whether the folder's file `name`, while it still has the SHA-256 `digest`, opens with the key that
     /// `copy` is locked with. A copy from before locking doesn't count as locked with it.
@@ -92,7 +113,7 @@ public struct PhoneBackupComparison {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: work) }
         let earlier = work.appendingPathComponent("earlier.db.gz")
-        try access.copyOut(name, toNewFileAt: earlier.path)
+        do { try access.copyOut(name, toNewFileAt: earlier.path) } catch { throw NotReadNow() }
         guard try PhoneBackupSave.fileDigest(at: earlier) == digest else { return false }
         return try body(earlier, work)
     }

@@ -144,19 +144,62 @@ public struct WrittenCopy: Codable, Hashable, Sendable {
     /// The mark of what damage the app's own files had seen by then (`SavedEntries.damage`), "" without any. Absent on
     /// records from before 0.7.1, whose copies hold none of these files.
     public var damage: String?
+    /// True for a copy that `PhoneBackupClearing` never removes and never looks into again: it holds something that a later
+    /// copy lacked, or there was a restore since. Absent otherwise.
+    public var stays: Bool?
 
     public init(folder: String, day: String, bytes: Int64, contentSHA256: String? = nil, fileSHA256: String? = nil,
-                damage: String? = nil) {
+                damage: String? = nil, stays: Bool? = nil) {
         self.folder = folder
         self.day = day
         self.bytes = bytes
         self.contentSHA256 = contentSHA256
         self.fileSHA256 = fileSHA256
         self.damage = damage
+        self.stays = stays
     }
 }
 
+/// How many of its own copies this install keeps in the folder once it saves them by itself (`PhoneBackupClearing`).
+public struct PhoneBackupKeep: Hashable, Sendable {
+    /// The newest ones.
+    public var newest: Int
+    /// From before those, one a week for this many weeks that have a copy.
+    public var weeks: Int
+
+    public init(newest: Int, weeks: Int) {
+        self.newest = newest
+        self.weeks = weeks
+    }
+
+    public static let standard = PhoneBackupKeep(newest: 7, weeks: 8)
+}
+
 public enum PhoneBackupRetention {
+    /// The copies in this folder that `keep` has no place for, oldest first. Only copies this install wrote and that are
+    /// there now count (`isOwnCopy`), so another phone's files are never in the answer and never take up a place. Weeks run
+    /// from Monday to Sunday and each keeps its newest copy, so the copy a week keeps doesn't change as days go by. What
+    /// counts is copies, not time: after months without a backup, the old ones are all still in their places. A copy with
+    /// a day after `today` (the clock was wrong) is left out of all this.
+    public static func pastTheirPlace(listing: [ListedBackup], written: [WrittenCopy], folder: String, today: RingDay,
+                                      keep: PhoneBackupKeep) -> [WrittenCopy] {
+        var days = Set<RingDay>()
+        let own = written.compactMap { copy -> (day: RingDay, copy: WrittenCopy)? in
+            guard copy.folder == folder, let day = RingDay(iso: copy.day), day <= today, copy.contentSHA256 != nil,
+                  isOwnCopy(name: PhoneBackupName(day: day), listing: listing, written: [copy], folder: folder),
+                  days.insert(day).inserted else { return nil }
+            return (day, copy)
+        }.sorted { $0.day > $1.day }
+        func week(_ day: RingDay) -> Int { day.daysSince1970 - day.weekday }
+        var kept = Set(own.prefix(max(keep.newest, 1)).map { week($0.day) }), weeks = 0
+        var past: [WrittenCopy] = []
+        for (day, copy) in own.dropFirst(max(keep.newest, 1)) {
+            // The week's newest copy comes first here, or is among the newest of all.
+            if weeks < keep.weeks, kept.insert(week(day)).inserted { weeks += 1 } else { past.append(copy) }
+        }
+        return past.reversed()
+    }
+
     /// Whether the specific backup `name` in this folder is a copy this install wrote:
     /// listed as a downloaded file (not only its stand-in), and `written` has an entry with this
     /// folder's number, that day and exactly the listed size. Anything else is someone else's.

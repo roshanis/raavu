@@ -444,10 +444,11 @@ def test_health_export_runs_only_in_the_foreground():
     users = sorted(p.name for p in APP_DIR.glob("*.swift") if "beginBackgroundTask" in _swift(p))
     # The sync and Ring nearby, and the home screen widget's short "Ring summary" after a sync.
     assert users == ["BackgroundGrace.swift", "RingSyncModel.swift"]
-    # BackgroundGrace hands background time to whoever calls it: only the sync's end asks for it.
+    # BackgroundGrace hands background time to whoever calls it: only the sync's end, and a backup that was started
+    # with the app open, ask for it. Neither lets Health be written: every write checks `inForeground` (above).
     graces = sorted(p.name for p in (ROOT / "ios" / "RingDiary").rglob("*.swift")
                     if "BackgroundGrace.begin(" in _swift(p))
-    assert graces == ["RingSyncModel.swift"]
+    assert graces == ["PhoneBackupModel.swift", "RingSyncModel.swift"]
     # The triggers: a sync ended, the app became active, an import from the Mac ended. The policy decides.
     sync = _swift(SYNC_MODEL)
     for trigger in (".syncEnded", ".appActive", ".importEnded"):

@@ -5,8 +5,9 @@ import Foundation
 /// install wrote. Kept as JSON in the app's settings storage. Every field may be missing, so `{}` (or
 /// anything that does not decode) is the state before the first backup.
 ///
-/// This step saves a backup only when the person chooses a folder or taps Back up now: there is no
-/// automatic backup and nothing is ever removed from the folder.
+/// A backup is saved when the person chooses a folder or taps Back up now, and with "Back up once a day" on, by itself after
+/// a sync (`PhoneBackupPolicy.byItself`). Only then are this install's own old copies cleared out (RingKit's
+/// `PhoneBackupClearing`).
 public struct PhoneBackupState: Codable, Equatable, Sendable {
     /// One copy this install wrote: the marker's folder number, the day in its name ("YYYY-MM-DD"), its
     /// size right after the write, and optionally the SHA-256 of the verified SQLite snapshot. The same
@@ -23,9 +24,11 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         public var damage: String?
         /// The id of the key that locked it, in hex. Absent on records from before 0.7.6.
         public var keyID: String?
+        /// True for a copy that is never cleared out (`WrittenCopy.stays`). Absent otherwise.
+        public var stays: Bool?
 
         public init(folder: String, day: String, bytes: Int64, contentSHA256: String? = nil, fileSHA256: String? = nil,
-                    damage: String? = nil, keyID: String? = nil) {
+                    damage: String? = nil, keyID: String? = nil, stays: Bool? = nil) {
             self.folder = folder
             self.day = day
             self.bytes = bytes
@@ -33,6 +36,7 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
             self.fileSHA256 = fileSHA256
             self.damage = damage
             self.keyID = keyID
+            self.stays = stays
         }
     }
 
@@ -136,6 +140,26 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
             next.written.removeAll { $0.folder == copy.folder && $0.day == copy.day }
             next.written.append(copy)
         }
+        // This phone didn't make it, and the history on it comes from a restore.
+        return next.recordingRestore()
+    }
+
+    /// Old copies were cleared out of `folder`: those of the days `removed` are gone, those of the days `staying` are left
+    /// alone from now on.
+    public func recordingCleared(folder: String, removed: [String], staying: [String]) -> PhoneBackupState {
+        var next = self
+        next.written.removeAll { $0.folder == folder && removed.contains($0.day) }
+        for i in next.written.indices where next.written[i].folder == folder && staying.contains(next.written[i].day) {
+            next.written[i].stays = true
+        }
+        return next
+    }
+
+    /// A backup was restored on this phone, whatever became of it. From here on its answers can be older than those in the
+    /// copies written so far, so none of these is ever cleared out.
+    public func recordingRestore() -> PhoneBackupState {
+        var next = self
+        for i in next.written.indices { next.written[i].stays = true }
         return next
     }
 
@@ -146,9 +170,9 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
     public func hasCopies(notOpenedWith keyID: String) -> Bool { written.contains { $0.keyID != keyID } }
 }
 
-/// When a backup may run. This step has no automatic backup: only "Back up now" (and the first
-/// backup right after a folder is chosen), which need the app in front, nothing else running on the
-/// ring's data, a folder, and some ring data on the phone.
+/// When a backup may run: "Back up now" and the first backup right after a folder is chosen (`backUpNow`), and one by
+/// itself after a sync (`byItself`). All need the app in front, nothing else running on the ring's data, a folder, and some
+/// ring data on the phone.
 public enum PhoneBackupPolicy {
     /// What a tap on Back up now, or the first backup right after a folder is chosen, does with the
     /// values as they are at that moment.
@@ -170,6 +194,34 @@ public enum PhoneBackupPolicy {
         if busy { return .explain(.busy) }
         if !hasData { return .explain(.noData) }
         return .backUp
+    }
+
+    /// After a failed try a backup by itself waits this long.
+    public static let pauseAfterFailure: TimeInterval = 3600
+
+    /// Whether a backup may run by itself now, at the end of a sync: with the switch on, and only when none was made today
+    /// (by itself or by a tap, also one that found nothing new). It says nothing when it doesn't run. `codeKeyMissing`: the
+    /// key of the saved recovery code is gone, so nothing could be saved.
+    public static func byItself(on: Bool, foreground: Bool, busy: Bool, hasFolder: Bool, hasData: Bool, codeKeyMissing: Bool,
+                                state: PhoneBackupState, now: Date, calendar: Calendar = .current) -> Bool {
+        guard on, foreground, !busy, hasFolder, hasData, !codeKeyMissing else { return false }
+        let today = String(WallClock.isoMinute(now, timeZone: calendar.timeZone).prefix(10))
+        if state.lastBackupDay == today { return false }
+        if let last = state.lastBackupAt, calendar.isDate(last, inSameDayAs: now) { return false }
+        // A failure "later" than now is from before the clock was set back.
+        if let failed = state.lastFailureAt, failed <= now, now.timeIntervalSince(failed) < pauseAfterFailure { return false }
+        return true
+    }
+
+    /// Today says so when the last backup is older than this many days.
+    public static let overdueDays = 14
+
+    /// How many whole days ago the last backup was, or the folder in use was chosen when nothing has been saved in it, once
+    /// that is more than `overdueDays`. Nil before, and without a folder.
+    public static func overdue(hasFolder: Bool, state: PhoneBackupState, now: Date) -> Int? {
+        guard hasFolder, let since = state.lastBackupAt ?? state.chosenAt else { return nil }
+        let days = Int(now.timeIntervalSince(since) / 86_400)
+        return days > overdueDays ? days : nil
     }
 
     /// Whether this install's last copy has left the phone.
@@ -216,7 +268,7 @@ public enum PhoneBackupWording {
 
     /// The alert's message, with the size of the phone's database now.
     public static func alertMessage(databaseBytes: Int64) -> String {
-        "Raavu will save a locked copy of your ring history, tags, morning check-ins, experiments and corrected sleep times in the folder you choose: once when you choose it, and again each time you tap Back up now. Each copy is about \(megabytes(databaseBytes)) MB. With iCloud Keychain on, the key also reaches your next iPhone. Raavu then shows you a recovery code, which opens the copies without it. If the folder belongs to a cloud service, that service uploads the copies, and may use mobile data. Make a new folder that only you use: anyone you share it with can see the files."
+        "Raavu will save a locked copy of your ring history, tags, morning check-ins, experiments and corrected sleep times in the folder you choose: once when you choose it, then once a day after a sync, and each time you tap Back up now. You can turn the daily one off. Each copy is about \(megabytes(databaseBytes)) MB. With iCloud Keychain on, the key also reaches your next iPhone. Raavu then shows you a recovery code, which opens the copies without it. If the folder belongs to a cloud service, that service uploads the copies, and may use mobile data. Make a new folder that only you use: anyone you share it with can see the files."
     }
 
     // MARK: on
@@ -232,8 +284,25 @@ public enum PhoneBackupWording {
     public static let stopMessage = "Copies already in the folder stay there. You can delete them in the Files app."
     public static let stopConfirm = "Stop backups"
     public static let stopCancel = "Cancel"
+    private static let whatIsSaved =
+        "saves a copy of this phone's ring history, with your tags, morning check-ins, experiments and corrected sleep times, in this folder, unless nothing has changed since the last one. Dreams and settings aren't in it. A second copy on the same day takes the place of the first only if this phone made or restored that one and the new one has everything in it, your answers unchanged. Otherwise the first one stays."
+    private static let locked = "The copies are locked: Raavu opens them with the key in your keychain or with your recovery code."
+    /// With "Back up once a day" off.
     public static let footerOn =
-        "Each time you tap Back up now, Raavu saves a copy of this phone's ring history, with your tags, morning check-ins, experiments and corrected sleep times, in this folder, unless nothing has changed since the last one. Dreams and settings aren't in it. A second copy on the same day takes the place of the first only if this phone made or restored that one and the new one has everything in it, your answers unchanged. Otherwise the first one stays. Raavu never deletes anything in this folder. The copies are locked: Raavu opens them with the key in your keychain or with your recovery code."
+        "Each time you tap Back up now, Raavu \(whatIsSaved) Raavu never deletes anything in this folder. \(locked)"
+    /// With "Back up once a day" on.
+    public static let footerOnDaily =
+        "Once a day after a sync, and each time you tap Back up now, Raavu \(whatIsSaved) Raavu deletes an old copy only if this phone made it, nobody has changed the file, and nothing in it is missing from the newest copy, apart from answers you have changed since. It deletes nothing else in this folder. \(locked)"
+
+    public static let daily = "Back up once a day"
+    public static let dailyNote =
+        "After a sync, while Raavu is open. Raavu then clears out its old copies: the newest 7 stay, and one a week for the 8 weeks before them."
+
+    /// The quiet line on Today (`PhoneBackupPolicy.overdue`). `saved`: there is a backup in the folder in use.
+    public static func overdue(days: Int, saved: Bool) -> String {
+        saved ? "Your last backup was \(days) days ago. You can make a new one in Ring tab > Settings > Your backups."
+            : "Nothing has been saved yet in the backups folder you chose \(days) days ago. Open Ring tab > Settings > Your backups."
+    }
 
     /// "Not yet"; "Today 07:45"; "Yesterday 07:45"; otherwise "17 Nov 07:45" (the day in the order of
     /// `locale`, the time as `ClockText` shows it). Days are those of `calendar`.

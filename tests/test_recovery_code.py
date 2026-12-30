@@ -69,7 +69,7 @@ def test_a_keychain_that_cant_be_read_never_gets_a_new_key():
     # An empty answer and no answer are not the same: a second key would lock copies that no saved code opens.
     current = _body(KEYCHAIN, "static func current(codeKeyID:")
     assert current.index("try? read()") < current.index("return .unavailable") < current.index("BackupKeyChoice.forNewCopy(")
-    backup = _body(BACKUPS, "func backUpNow(")
+    backup = _body(BACKUPS, "private func save(")
     assert "BackupKeychain.current(codeKeyID: codeKeyID)" in backup
     assert "if case .codeKeyMissing = key { codeKeyMissing = true } else { problem = PhoneBackupWording.problem(.noKey) }" in backup
 

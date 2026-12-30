@@ -24,7 +24,7 @@
 //   one of `PhoneBackupName.tempNames`), its size and digest are checked, and only then is it renamed into place
 //   (or swapped with this install's own file of that day). A cut-off write leaves only the temporary
 //   name, never a half file under the real name.
-// - Nothing is ever removed from the folder: `PhoneBackupFolderAccess` has no way to remove a file.
+// - Saving removes nothing from the folder. Only `PhoneBackupClearing` does, afterwards and by its own rules.
 //   A temporary name that is already there (an earlier write that was cut off) is left alone, and this
 //   try takes the next free temporary name of the sequence, so a leftover never blocks a later try.
 //   Only when every name of the sequence is taken does the try end with "not saved", writing nothing.
@@ -32,7 +32,7 @@ import Foundation
 import RingTime
 
 /// The folder the person chose, as the backup sees it. Every call either does exactly what it says
-/// or throws and changes nothing. There is deliberately no call that removes a file.
+/// or throws and changes nothing.
 public protocol PhoneBackupFolderAccess {
     /// Every name in the folder (hidden names and iCloud stand-ins included), each with its size in
     /// bytes (nil for an iCloud stand-in, a folder, or a size that could not be read). Throws when the
@@ -58,17 +58,26 @@ public protocol PhoneBackupFolderAccess {
     /// Copies the folder's file `name` to the new local file `path`, to look into it. Changes nothing in the
     /// folder.
     func copyOut(_ name: String, toNewFileAt path: String) throws
+    /// Whether the file `name` is on this phone, not only in the cloud that the folder belongs to.
+    func isOnThisPhone(_ name: String) -> Bool
+    /// Removes the folder's file `name`, but only while it still has the SHA-256 `digest`: read and removed inside one
+    /// exclusive access. With any other bytes it throws `PhoneBackupFileChanged` and changes nothing. Only
+    /// `PhoneBackupClearing` calls it.
+    func remove(_ name: String, expecting digest: String) throws
 }
 
-/// The folder can't hand out its files.
-struct PhoneBackupCannotCopyOut: Error {}
+/// The folder can't do this.
+struct PhoneBackupCannot: Error {}
 
 extension PhoneBackupFolderAccess {
     /// For a folder whose caller compares the copies itself and gives `save` no `PhoneBackupComparison`.
-    public func copyOut(_ name: String, toNewFileAt path: String) throws { throw PhoneBackupCannotCopyOut() }
+    public func copyOut(_ name: String, toNewFileAt path: String) throws { throw PhoneBackupCannot() }
+    /// For a folder that is never cleared out.
+    public func isOnThisPhone(_ name: String) -> Bool { false }
+    public func remove(_ name: String, expecting digest: String) throws { throw PhoneBackupCannot() }
 }
 
-/// Thrown by `PhoneBackupFolderAccess.replace` when the file to be replaced no longer has the expected
+/// Thrown by `PhoneBackupFolderAccess.replace` and `remove` when the file no longer has the expected
 /// bytes. Nothing was changed.
 public struct PhoneBackupFileChanged: Error, Hashable, Sendable {
     public init() {}

@@ -136,7 +136,8 @@ public enum RestoreWording {
     // MARK: going on with the folder
 
     public static let keepFolder = "Go on saving backups in this folder"
-    public static let keepFolderNote = "If another phone saves its backups there, it stops."
+    public static let keepFolderNote = 
+        "Raavu then saves a copy there once a day, after a sync. If another phone saves its backups there, that one stops."
     /// After the restore, when the folder couldn't be taken over. `why` is the folder's own line.
     public static func folderNotKept(_ why: String) -> String { "Raavu doesn't save new backups in that folder. \(why)" }
 

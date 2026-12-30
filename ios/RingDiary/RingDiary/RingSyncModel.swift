@@ -200,8 +200,8 @@ final class RingSyncModel: ObservableObject {
     private var tryoutTimeID: UIBackgroundTaskIdentifier = .invalid
     /// The notification delegate. The notification center does not keep its delegate alive, so the model does.
     private let router = NotificationRouter()
-    /// Ring tab > Settings > Your backups (`PhoneBackupModel`): a copy of the phone's data in a folder its owner chose,
-    /// only when they choose the folder or tap Back up now.
+    /// Ring tab > Settings > Your backups (`PhoneBackupModel`): a copy of the phone's data in a folder its owner chose:
+    /// when they choose the folder, when they tap Back up now, and once a day after a sync if they leave that on.
     let backups: PhoneBackupModel
     private var store: PhoneRingStore? {
         didSet { store?.ownNeed.withLock { [ownSleepNeed] in $0 = ownSleepNeed } }
@@ -1215,6 +1215,7 @@ final class RingSyncModel: ObservableObject {
             HealthExportModel.shared.trigger(.syncEnded)
             refreshPairing()
             planAutomaticSync()
+            if !stepsOnly { backUpByItself() }
             grace.end()
         }
         // The link tells whether iOS holds the ring only once `systemHoldDelay` has passed since this app
@@ -1825,6 +1826,7 @@ final class RingSyncModel: ObservableObject {
         let result: RestoreResult
         do {
             let keys = BackupKeychain.all()
+            backups.noteRestore()
             let report = try await store.importPhoneBackup(atPath: path, keys: keys, sealer: AESGCMBackupSealer(), now: Date())
             let summary = Self.summary(of: report, from: .phoneBackup, entries: await restoreEntries(report.files, in: store))
             restoreSummary = summary
@@ -1921,6 +1923,13 @@ final class RingSyncModel: ObservableObject {
         }
         start()
         backups.backUpNow(store: store, hasData: phoneHasData, busy: busyForBackup, unavailable: backupUnavailableLine)
+    }
+
+    /// At the end of a sync that read more than the steps: once a day, only with the app on the screen
+    /// (`PhoneBackupPolicy.byItself`).
+    private func backUpByItself() {
+        guard !isDemo, !DeleteAllRun.shared.blocksWork, !Self.pretendsRings else { return }
+        backups.backUpByItself(store: store, hasData: phoneHasData, busy: busyForBackup)
     }
 
     /// Why a backup can't run now, when the history isn't open; nil when it is.

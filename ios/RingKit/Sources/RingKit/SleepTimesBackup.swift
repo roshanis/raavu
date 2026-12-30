@@ -35,11 +35,11 @@ extension SleepTimes {
         return counts
     }
 
-    /// Whether the file `new` of a backup has every corrected night that the file `earlier` has, with the same times. False
-    /// when one of them can't be read.
-    public static func holdsAll(of earlier: Data, in new: Data) -> Bool {
+    /// Whether the file `new` of a backup has every corrected night that the file `earlier` has, with the same times, or, with
+    /// `changedSince`, with any (as in `SavedEntries.holdsAll`). False when one of them can't be read.
+    public static func holdsAll(of earlier: Data, in new: Data, changedSince: Bool = false) -> Bool {
         guard let was = inBackup(earlier), let now = inBackup(new) else { return false }
-        return was.nights.allSatisfy { now[$0.key] == $0.value }
+        return was.nights.allSatisfy { day, times in now[day].map { changedSince || $0 == times } ?? false }
     }
 
     /// The bytes of a file at `url` that this version can't read, which the next correction keeps beside the new file; nil
