@@ -2015,6 +2015,7 @@ struct DailyTagsCard: View {
     var body: some View {
         DashCard(title: "Daily tags") {
             if let contents, let log = contents.shownLog {
+                let rows = TagComparison.rows(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
                 VStack(alignment: .leading, spacing: Space.m) {
                     if let notice = contents.notice {
                         ChartCaption(notice)
@@ -2024,9 +2025,9 @@ struct DailyTagsCard: View {
                         ChartCaption(note)
                     }
                     let asks = ExperimentAsk.all(experiments, on: day)
+                    let short = TagShortList.tags(log, on: day, always: tapped.union(asks.map(\.tag)))
                     TagFlow(spacing: Space.s) {
-                        ForEach(more ? TagKind.allCases : TagShortList.tags(log, on: day, always: tapped.union(asks.map(\.tag))),
-                                id: \.self) { tag in
+                        ForEach(more ? TagKind.allCases : short, id: \.self) { tag in
                             TagButton(label: tag.label, symbol: tag.symbol, isOn: log.tags(on: day).contains(tag)) {
                                 change { $0.toggle(tag, on: day) }
                             }
@@ -2034,7 +2035,11 @@ struct DailyTagsCard: View {
                         TagButton(label: DayTagLog.nothingLabel, symbol: "minus.circle", isOn: log.isNothing(on: day)) {
                             change { $0.toggleNothing(on: day) }
                         }
-                        MoreTagsButton(isOpen: $more)
+                        // With every tag on the card and a comparison under them, it would have nothing to show.
+                        let hidesTags = short.count < TagKind.allCases.count
+                        if hidesTags || rows.isEmpty {
+                            MoreTagsButton(isOpen: $more, hidesTags: hidesTags)
+                        }
                     }
                     ForEach(asks) { ask in
                         ExperimentAskRow(ask: ask, answer: log.answer(for: ask.tag, on: day),
@@ -2061,7 +2066,7 @@ struct DailyTagsCard: View {
                         }
                     }
                 }
-                comparisons(log)
+                comparisons(rows, log)
             } else if contents == .unreadable {
                 VStack(spacing: Space.s) {
                     EmptyState(TagComparison.unreadable, symbol: "tag", context: "Daily tags")
@@ -2103,13 +2108,13 @@ struct DailyTagsCard: View {
         experiments = ExperimentStore.read().shownLog ?? ExperimentLog()
     }
 
+    private var nights: [TagComparison.Night] {
+        trends.map { TagComparison.Night(day: $0.iso, inBedMinutes: $0.nightMinutes, restingHR: $0.restingHR) }
+    }
+
     /// Each tag with enough nights, one sentence for each measure, then the footer; before that, the line
     /// that says how far along the tags are.
-    @ViewBuilder private func comparisons(_ log: DayTagLog) -> some View {
-        let nights = trends.map {
-            TagComparison.Night(day: $0.iso, inBedMinutes: $0.nightMinutes, restingHR: $0.restingHR)
-        }
-        let rows = TagComparison.rows(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
+    @ViewBuilder private func comparisons(_ rows: [TagComparison.Row], _ log: DayTagLog) -> some View {
         if rows.isEmpty {
             let progress = TagComparison.progress(log: log, nights: nights, today: today, lastNightIn: lastNightIn)
             ChartCaption(more ? TagComparison.progressLine(days: progress.days, tags: progress.tags, later: progress.later)
@@ -2231,9 +2236,11 @@ struct TagButton: View {
     }
 }
 
-/// "More" at the end of the tags, and "Less" once the rest is there. It has no outline, so it doesn't look like one more tag.
+/// "More" at the end of the tags, and "Less" once everything is there. It has no outline, so it doesn't look like one more tag.
 private struct MoreTagsButton: View {
     @Binding var isOpen: Bool
+    /// Whether there are tags behind it, or only the rule of the comparisons.
+    let hidesTags: Bool
 
     var body: some View {
         Button { isOpen.toggle() } label: {
@@ -2249,7 +2256,7 @@ private struct MoreTagsButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(isOpen ? "Less, Daily tags" : "More, Daily tags")
-        .accessibilityHint(isOpen ? "" : "Shows the rest of the tags, before this button")
+        .accessibilityHint(isOpen ? "" : hidesTags ? "Shows the rest of the tags, before this button" : "Shows how the comparisons work")
     }
 }
 

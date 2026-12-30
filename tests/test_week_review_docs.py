@@ -204,7 +204,7 @@ def test_a_row_without_a_value_is_one_line():
     assert card.count("rows(main)") == card.count("missing(main)") == 1
     assert card.count("rows(others) missing(others)") == 1
     assert "–" not in card
-    line = "Readiness (still learning your usual on 7 of 7 days)"
+    line = "Readiness (still learning your usual on 7 of 7 days with a score)"
     for doc in ("SCORES.md", "IPHONE.md"):
         assert f"No value for last week: {line}" in (ROOT / "docs" / doc).read_text(), doc
 

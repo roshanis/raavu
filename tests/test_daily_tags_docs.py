@@ -88,9 +88,9 @@ def test_the_daily_tags_rules_in_scores_md_match_the_code():
         "from midnight to the wake-up time, the card is for yesterday",
         "`day-tags.json`",
         "`day-tags.json.damaged`",
-        # The one sentence before "More": a tag's days and the others together.
-        f"comparisons start after at least {c['minTagged'] + c['minOther']} days with a tap and a night after them",
-        f"from {c['minTagged'] + c['minOther']} on, that no tag has enough yet",
+        # The short message before "More": a tag's days and the others together, then each on its own.
+        f"comparisons need at least {c['minTagged'] + c['minOther']} of the last {c['windowDays']} days with a tap and a night after them",
+        f"From {c['minTagged'] + c['minOther']} on it says that a comparison needs {c['minTagged']} days with a tag and {c['minOther']} without it",
     ]:
         assert phrase in section, f"{phrase!r} is not in docs/SCORES.md \"Daily tags\""
     # The allowance is the weekly summary's, with a larger factor.
@@ -145,6 +145,7 @@ def test_the_tags_before_more():
     the card gets them from TagShortList with a running experiment's tags."""
     code = SHORT.read_text()
     count = int(re.search(r"public static let count = (\d+)$", code, re.M).group(1))
+    window = int(re.search(r"static let windowDays = (\d+)$", code, re.M).group(1))
     cases = re.search(r"static let start: \[TagKind\] = \[(.+)\]$", code, re.M).group(1)
     names = re.findall(r"\.(\w+)", cases)
     labels = dict(re.findall(r"case \.(\w+): return \"([^\"]+)\"", TAGS.read_text()[:TAGS.read_text().index("public var symbol")]))
@@ -152,17 +153,21 @@ def test_the_tags_before_more():
     assert len(first) == count
     listed = ", ".join(first[:-1]) + " and " + first[-1]
     scores = _section("SCORES.md", "Daily tags")
-    assert f"First the {count} tags tapped on the most other days" in scores
-    assert f"Until {count} different tags have been tapped, {listed} fill the places that are left" in scores
+    assert f"First the {count} tags tapped on the most other days, counted from {window} days before the day shown" in scores
+    assert f"While fewer than {count} different tags were tapped in that time, {listed} fill the places that are left" in scores
     assert f'"More" shows all {len(_labels())} tags' in scores
     iphone = _flat((ROOT / "docs" / "IPHONE.md").read_text())
-    assert f"The card shows the {count} you tap most" in iphone and f"it starts with {listed}." in iphone
-    # The feature tour promises these with one tap, so a new phone has them before "More".
-    tour = re.search(r'Feature\(id: "tags".+?line: "([^"]+)"', (CORE / "FeatureTour.swift").read_text(), re.S).group(1)
-    for label in ("Late meal", "Travel", "Workout"):
-        assert label.lower() in tour.lower() and label in first, label
+    assert f"The card shows the {count} you tapped most in the last {window} days" in iphone and f"it starts with {listed}." in iphone
+    # The feature tour names no tag: which ones stand before "More" is each person's own.
+    tour = re.search(r'Feature\(id: "your-tags".+?line: "([^"]+)"', (CORE / "FeatureTour.swift").read_text(), re.S).group(1)
+    assert "under More" in tour and not [label for label in _labels() if label.lower() in tour.lower()]
     card = _flat(_card())
-    assert "TagShortList.tags(log, on: day, always: tapped.union(asks.map(\\.tag)))" in card
+    assert "let short = TagShortList.tags(log, on: day, always: tapped.union(asks.map(\\.tag)))" in card
+    # A tag that isn't tapped counts as not happened, so the card says that the ones behind "More" do too.
+    assert "Once you tap, the tags you leave out count as no, also those under More. " in TAGS.read_text()
+    assert 'the tags you leave out count as no, also those behind "More", and the card says so' in iphone
+    # "More" stays away when it has neither tags nor the rule to show.
+    assert "if hidesTags || rows.isEmpty { MoreTagsButton(isOpen: $more, hidesTags: hidesTags) }" in card
     # What was tapped here stays on the card until its day changes.
     assert "tapped.formUnion(previous.tags(on: day).union(log.tags(on: day)))" in card
     assert ".onChange(of: day) { _, _ in saveFailed = false undo = nil tapped = [] }" in card
@@ -196,7 +201,7 @@ def test_the_card_saves_only_through_the_file_and_never_in_sample_mode():
     for word in (".write(", "createDirectory(", "FileHandle", "createFile", "removeItem", "moveItem", "copyItem"):
         assert word not in card, word
     # The card draws the tags in the order of TagKind, never sorted: all of them, or TagShortList's.
-    assert "ForEach(more ? TagKind.allCases : TagShortList.tags(" in card
+    assert "ForEach(more ? TagKind.allCases : short, id:" in card
     assert "return TagKind.allCases.filter(shown.contains)" in SHORT.read_text()
     assert ".sorted" not in card and "sorted(" not in card
     change = card[card.index("private func change("):]

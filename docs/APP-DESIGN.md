@@ -543,12 +543,12 @@ below the text. A tag that is on shows `checkmark` in place of its symbol (both 
 width or moves a tag to another row) and a 1.5pt `Ink.primary` edge, and VoiceOver says "Selected", so on and off never differ by colour
 alone. No fills: nothing in a card has a fill of its own. The card starts with the tags this person taps most (`TagShortList`), then "Nothing to
 tag", then "More" with a chevron, in `Ink.secondary` and without an edge, so that it doesn't look like one more tag. "More" puts every tag on the
-card, in the same order, and turns into "Less"; VoiceOver says "More, Daily tags". A running experiment on a tag has a row under
+card, in the same order, and turns into "Less"; VoiceOver says "More, Daily tags" and "Less, Daily tags". When it has neither tags nor the rule to show, it isn't there. A running experiment on a tag has a row under
 them (`ExperimentAskRow`): "Alcohol experiment · day 6 of 14" in `caption` and, once it asks, its question and four of the same buttons. Under the buttons, in `caption`, a line when
 the day has tags from another version of the app, and a line when a tap could not be saved (VoiceOver also reads it out). Above the prompt, in
 `caption`, a notice while the file is damaged or from a newer version. Then each tag with enough nights: its name in `moduleTitle`, then one
 sentence for each measure in `DashFont.body`, one VoiceOver element, then the footer in `caption`/`Ink.secondary`. Before any tag has enough
-nights, one sentence in `caption` instead (`progressShort`), or, with "More" open, the whole progress line. When the file could not be read, the card shows the empty state and a Try again button.
+nights, a short message in `caption` instead (`progressShort`), or, with "More" open, the whole progress line. When the file could not be read, the card shows the empty state and a Try again button.
 Rules in `docs/SCORES.md` "Daily tags".
 
 ### P5. Last night (04)

@@ -481,6 +481,34 @@ final class WeekReviewRuleTests: XCTestCase {
         XCTAssertNil(r.lowestReadiness)
     }
 
+    /// Every mix of days that count, days with a score while Readiness was calibrating or learning, and days without one:
+    /// learning is named only when it is why there is no value, so when those days would have made up the 4.
+    func testLearningIsTheReasonOnlyWhenThoseDaysWouldHaveBeenEnough() {
+        for counted in 0...7 {
+            for learning in 0...(7 - counted) {
+                let r = review((0..<7).map { b in
+                    day(b) {
+                        if b < counted + learning { $0.readiness = 80 }
+                        if b >= counted && b < counted + learning {
+                            if b % 2 == 0 { $0.readinessLearning = true } else { $0.readinessCalibrating = true }
+                        }
+                    }
+                })
+                let row = WeekReviewWording.mainRows(r)[0], mix = "\(counted) counted, \(learning) learning"
+                let scored = counted + learning
+                if counted >= 4 {
+                    XCTAssertNil(row.missing, mix)
+                } else if scored >= 4 {
+                    XCTAssertEqual(row.missing, "still learning your usual on \(learning) of \(scored) days with a score", mix)
+                    XCTAssertTrue(row.caption.hasPrefix("Readiness was still calibrating or learning"), mix)
+                } else {
+                    XCTAssertEqual(row.missing, "\(scored) of the 4 needed days with a score", mix)
+                    XCTAssertEqual(row.caption, "Only \(scored) of 7 days with a score last week. An average needs 4.", mix)
+                }
+            }
+        }
+    }
+
     func testOnlyLeftOutDaysWithAScoreAreCounted() {
         // 4 counting days, a calibrating day with a score, a calibrating day and a learning day without one.
         let r = review((0..<4).map { counting(.readiness, $0, 70) }
@@ -1134,8 +1162,8 @@ final class WeekReviewWordingTests: XCTestCase {
         var r = blank([.sleep: fact(94, 99, .lower, 5), .activity: fact(nil, weekCount: 3), .steps: fact(8400)])
         r.readinessLeftOut = 7
         XCTAssertEqual(WeekReviewWording.missingLine(WeekReviewWording.mainRows(r)),
-                       "No value for last week: Readiness (still learning your usual on 7 of 7 days) and Activity (3 of the "
-                       + "4 needed days with steps and a score).")
+                       "No value for last week: Readiness (still learning your usual on 7 of 7 days with a score) and "
+                       + "Activity (3 of the 4 needed days with steps and a score).")
         r.facts[.asleep] = fact(nil, weekCount: 2)
         r.regularityNights = 2
         r.facts[.restingHR] = fact(nil, weekCount: 1)

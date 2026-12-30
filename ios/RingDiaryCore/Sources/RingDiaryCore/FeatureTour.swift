@@ -55,9 +55,9 @@ public enum FeatureTour {
                     place: "Today, in the evening", symbol: "bed.double"),
         ]),
         Page(title: "Get to know your days", features: [
-            Feature(id: "tags", title: "Daily tags",
-                    line: "Note a late meal, travel or a workout with one tap.",
-                    place: "Today", symbol: "tag"),
+            Feature(id: "your-tags", title: "Daily tags, yours first",
+                    line: "Tap what happened in your day. The tags you use most come first, the rest is under More.",
+                    place: "Today", symbol: "tag", since: "0.7.6"),
             Feature(id: "experiments", title: "Experiments and habits",
                     line: "Compare days with late coffee, more steps or an earlier bedtime with your other days.",
                     place: "Today and Trends", symbol: "testtube.2", since: "0.7.1"),

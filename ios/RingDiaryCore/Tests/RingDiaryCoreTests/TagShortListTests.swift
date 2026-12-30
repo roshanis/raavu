@@ -52,6 +52,23 @@ final class TagShortListTests: XCTestCase {
                        [.morningWalk, .morningSunlight, .magnesium, .coldShower, .restDay, .lateScreen])
     }
 
+    /// A tag someone starts to use comes up in weeks, although six others were tapped for a year before it.
+    func testOnlyTheLast90DaysCount() {
+        XCTAssertEqual(TagShortList.windowDays, 90)
+        let old: [TagKind] = [.lateMeal, .alcohol, .workout, .travel, .restDay, .lateScreen]
+        var l = DayTagLog()
+        for k in 15...365 { for tag in old where k % 7 == 0 { l.toggle(tag, on: day(k)) } }
+        XCTAssertEqual(TagShortList.tags(l, on: today), old)
+        for k in 1...14 { l.toggle(.magnesium, on: day(k)) }
+        XCTAssertTrue(TagShortList.tags(l, on: today).contains(.magnesium))
+        // The 90th day before still counts, the 91st no more.
+        for (back, counts) in [(90, true), (91, false)] {
+            var one = DayTagLog()
+            one.toggle(.magnesium, on: day(back))
+            XCTAssertEqual(TagShortList.tags(one, on: today).contains(.magnesium), counts, "\(back)")
+        }
+    }
+
     func testARunningExperimentAndTheDaysOwnTagsAreAlwaysThere() {
         var l = log([.lateMeal: 9])
         XCTAssertEqual(TagShortList.tags(l, on: today, always: [.coldShower]),

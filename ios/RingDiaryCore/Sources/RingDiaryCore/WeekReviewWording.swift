@@ -119,8 +119,8 @@ public enum WeekReviewWording {
     }
 
     /// The rows without a week value in one line, for the end of a list that draws only the others (the iPhone's card):
-    /// "No value for last week: Readiness (still learning your usual on 7 of 7 days) and Activity (3 of the 4 needed days
-    /// with steps and a score)." Nil when every row has a value.
+    /// "No value for last week: Readiness (still learning your usual on 7 of 7 days with a score) and Activity (3 of the
+    /// 4 needed days with steps and a score)." Nil when every row has a value.
     public static func missingLine(_ rows: [Row]) -> String? {
         let without = rows.compactMap { row in row.missing.map { "\(row.title) (\($0))" } }
         return without.isEmpty ? nil : "No value for last week: \(list(without))."
@@ -188,17 +188,20 @@ public enum WeekReviewWording {
         let f = fact(r, kind)
         let id = kind.rawValue, title = name(kind)
         guard let w = f.week else {
-            if kind == .readiness && r.readinessLeftOut > 0 {
+            // Days left out while Readiness was learning are the reason only when they would have made enough days. With
+            // fewer it is short of days with a score, like any other, whether it was learning or not.
+            let learning = kind == .readiness ? r.readinessLeftOut : 0, scored = f.weekCount + learning
+            if learning > 0 && scored >= WeekReview.minWeekDays {
                 return Row(id: id, title: title, value: "–",
                            caption: "Readiness was still calibrating or learning your usual range on "
-                               + "\(r.readinessLeftOut) of \(WeekReview.weekDays) days, so it has no weekly "
+                               + "\(learning) of \(WeekReview.weekDays) days, so it has no weekly "
                                + "average yet.",
-                           missing: "still learning your usual on \(r.readinessLeftOut) of \(WeekReview.weekDays) days")
+                           missing: "still learning your usual on \(learning) of \(scored) days with a score")
             }
             return Row(id: id, title: title, value: "–",
-                       caption: "Only \(f.weekCount) of \(WeekReview.weekDays) \(nouns(kind)) last week. "
+                       caption: "Only \(scored) of \(WeekReview.weekDays) \(nouns(kind)) last week. "
                            + "An average needs \(WeekReview.minWeekDays).",
-                       missing: "\(f.weekCount) of the \(WeekReview.minWeekDays) needed \(nouns(kind))")
+                       missing: "\(scored) of the \(WeekReview.minWeekDays) needed \(nouns(kind))")
         }
         var caption: String
         if let b = f.before, let dir = f.direction {
