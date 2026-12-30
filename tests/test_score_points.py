@@ -84,7 +84,7 @@ def test_the_overnight_sentence_reads_only_what_the_page_already_has():
     assert "(1...windowNights).contains(daysBack)" in _code(CORE / "OvernightChange.swift")
     assert "guard let dayISO, usualWindowLoaded, let day = trends.first" in cards
     # What held the score up comes from the parts of the score on the page (OvernightUnderReadinessTests, issue 241).
-    assert "readiness: scores.first?.score, parts: leadBlock?.parts.map { (name: $0.name, value: $0.value) } ?? []," in cards
+    assert "readiness: day.readiness == scores.first?.score ? day.readiness : nil,\n            parts: leadBlock?.parts.map { (name: $0.name, value: $0.value) } ?? []," in cards
     assert "flagged: leadBlock?.flagged ?? [], basis: leadBlock?.basis," in cards
     # Under "Learning your usual range: 7 of 28 nights" it says "your range so far".
     assert "learning: learning != nil, day: dayISO," in cards

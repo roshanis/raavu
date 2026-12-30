@@ -39,7 +39,7 @@ public enum FeatureTour {
     public static let pages: [Page] = [
         Page(title: "Every morning", features: [
             Feature(id: "scores", title: "Three daily scores",
-                    line: "Readiness, Sleep and Activity beside your own usual, which takes about 4 weeks to learn.",
+                    line: "Readiness, Sleep and Activity beside your own usual, learned in your first weeks.",
                     place: "Today", symbol: "sun.max"),
             Feature(id: "explainers", title: "What a number means",
                     line: "Tap a score or a reading to see what it is and how to read yours.",
