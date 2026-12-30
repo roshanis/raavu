@@ -28,10 +28,10 @@ def test_each_card_gets_its_own_at_its_own_time_of_day():
     assert ("dash.pageData.waits(for: ring.phoneDataVersion, whole: ring.phoneDataIsWhole, syncing: ring.isSyncing, failed: dash.failed)"
             in _body(TODAY, "private var nightMayCome"))
     # The day comes from the clock the moment comes from: after midnight an evening and a night belong to the day before, and
-    # a night page that stays open past the wake-up time keeps its day (`Arrival.day`).
+    # a night page that stays open past 05:00 keeps its day (`Arrival.day`).
     given = _body(TODAY, "private func arrival(")
     assert "let held = DashboardDates.fixedNow ?? momentClock" in given and "now: DashboardDates.fixedNow ?? momentClock)" in cards
-    assert "Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held)," in given
+    assert "Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held))" in given
 
 
 def test_P2_nothing_flies_without_a_moment_so_none_in_privacy_mode_or_before_the_check_in():

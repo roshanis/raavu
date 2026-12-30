@@ -573,8 +573,8 @@ struct TodayView: View {
         guard let moment, moment == part, !ring.isDemo || ArrivalSample.isOn else { return nil }
         let held = DashboardDates.fixedNow ?? momentClock
         guard let clockDay = DashboardDates.wallDay(held),
-              let day = Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held),
-                                    wakeMinute: ring.wakeMinute) else { return nil }
+              let day = Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held))
+        else { return nil }
         var now = Arrival.Moment(day: day, part: moment, known: known, reading: reading,
                                  moves: !reduceMotion && !PowerMode.shared.isLow, movesWhenAsked: !reduceMotion,
                                  inSight: nothingInFront && scenePhase == .active && !appCovered)

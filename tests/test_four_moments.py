@@ -197,16 +197,22 @@ def test_the_strong_moment_colour_belongs_to_the_header_and_its_text_stays_reada
     assert "momentGlow: contrast == .increased ? nil : shown.tinted)" in TODAY
 
 
-def test_the_afternoon_starts_at_eleven_in_the_rule_and_in_the_docs():
-    """The owner saw "Good morning" at 11:15 and asked for 11:00: one constant, and the docs say the same."""
+def test_the_morning_runs_from_five_to_eleven_in_the_docs_as_in_the_rule():
+    """The owner: "Morning can be any time after five am when the app is opened". And at 11:15 "Good morning" was too late.
+    What the rule does at each minute: TodayMomentTests."""
     rule = (CORE / "TodayMoment.swift").read_text()
+    assert "public static let morningMinute = 5 * 60" in rule
     assert "public static let dayMinute = 11 * 60" in rule
-    assert "now < dayMinute { return .morning }" in rule
     scores = (HERE / "docs/SCORES.md").read_text()
-    assert "- **Morning**: from the wake-up time to 11:00" in scores
+    assert "- **Morning**: from 05:00 to 11:00" in scores
     assert "- **Day**: from 11:00 to 18:00." in scores
-    assert "wake-up time to 11:00" in (HERE / "docs/IPHONE.md").read_text()
-    assert "Morning ends at 11:00 on Today" in (HERE / "CHANGELOG.md").read_text().split("## 0.4.1")[0]
+    assert "- **Night**: from 30 minutes after bedtime to 05:00." in scores
+    assert "belong to the day before until 05:00." in scores
+    assert 'in the morning (05:00 to 11:00, "Good morning")' in (HERE / "docs/IPHONE.md").read_text()
+    assert '"Good morning" from 05:00 with last night and Readiness' in (HERE / "README.md").read_text()
+    changes = (HERE / "CHANGELOG.md").read_text()
+    assert "Morning ends at 11:00 on Today" in changes.split("## 0.4.1")[0]
+    assert "Good morning from 05:00" in changes.split("## 0.7.4")[0]
 
 
 def test_the_afternoon_steps_card_draws_the_day_ribbon():

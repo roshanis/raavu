@@ -16,10 +16,12 @@ public enum TodayMoment {
     public static let switchTitle = "Same order all day"
     public static let switchNote = "Keeps Today in one order all day. Off, what comes first follows the time of day: last night in the morning, your steps in the day, tonight's bedtime in the evening and a dim page at night."
 
-    /// The day starts at 11:00 (the owner asked for it: at 11:15 the page still said "Good morning"; the
-    /// wake-up time is never later than 10:00, so the morning is at least an hour long), and the evening at 18:00, the same minute the
+    /// The morning starts at 05:00 for everybody (the owner: "Morning can be any time after five am when the app is
+    /// opened"), whatever the wake-up time in Settings, which is never earlier. The day starts at 11:00 (the owner asked for
+    /// it: at 11:15 the page still said "Good morning"), and the evening at 18:00, the same minute the
     /// Ambient look turns to dusk. The night starts `nightDelay` minutes after bedtime, so tagging the day
     /// at bedtime is never cut off.
+    public static let morningMinute = 5 * 60
     public static let dayMinute = 11 * 60
     public static let nightDelay = 30
     public static let eveningMinute = AmbientLook.eveningMinute
@@ -33,24 +35,19 @@ public enum TodayMoment {
 
     /// The moment for today's page, or nil when the page keeps its one fixed order: a past day
     /// (`minuteOfDay` nil) or the switch turned on.
-    /// - Night: from 30 minutes after bedtime to the wake-up time.
-    /// - Morning: from the wake-up time to 11:00.
+    /// - Night: from 30 minutes after bedtime to 05:00.
+    /// - Morning: from 05:00 to 11:00.
     /// - Day: from 11:00 to 18:00.
     /// - Evening: from 18:00 to 30 minutes after bedtime, also after midnight when bedtime is later.
     public static func moment(minuteOfDay: Int?, wakeMinute: Int, needMinutes: Int?,
                               sameOrderAllDay: Bool = false) -> Moment? {
         guard !sameOrderAllDay, let minuteOfDay else { return nil }
         let now = (minuteOfDay % 1440 + 1440) % 1440
-        let wake = (wakeMinute % 1440 + 1440) % 1440
-        let bed = bedtimeMinute(wakeMinute: wake, needMinutes: needMinutes)
-        // Counted from noon, so 23:30 comes before 00:30 and the night runs from bed to wake without a break.
-        let n = TonightBedtime.fromNoon(now)
-        let b = max(TonightBedtime.fromNoon(bed) + nightDelay, TonightBedtime.fromNoon(eveningMinute))
-        let w = TonightBedtime.fromNoon(wake)
-        if b < w, n >= b, n < w { return .night }
-        if n >= TonightBedtime.fromNoon(eveningMinute), n < b { return .evening }
-        if now >= wake, now < dayMinute { return .morning }
-        return .day
+        if (morningMinute..<dayMinute).contains(now) { return .morning }
+        if (dayMinute..<eveningMinute).contains(now) { return .day }
+        // What is left is 18:00 to 05:00. Counted from noon, so 23:30 comes before 00:30.
+        let bed = bedtimeMinute(wakeMinute: wakeMinute, needMinutes: needMinutes)
+        return TonightBedtime.fromNoon(now) < TonightBedtime.fromNoon(bed) + nightDelay ? .evening : .night
     }
 
     /// The places on today's page, by the key Today scrolls to. `hero` is the score card at the top,

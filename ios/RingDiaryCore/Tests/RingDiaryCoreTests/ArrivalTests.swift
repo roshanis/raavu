@@ -542,27 +542,44 @@ final class ArrivalTests: XCTestCase {
         }
     }
 
-    /// Wake-up time 10:00 and nine hours of sleep: at 01:00 the page still says "This evening".
-    func testAnEveningAfterMidnightBelongsToTheDayBefore() {
-        func day(_ clockDay: String, _ minute: Int, page: String? = nil) -> String? {
-            Arrival.day(page: page ?? clockDay, clockDay: clockDay, minuteOfDay: minute, wakeMinute: 600)
-        }
-        XCTAssertEqual(TodayMoment.moment(minuteOfDay: 60, wakeMinute: 600, needMinutes: 540), .evening)
-        let parts: [(String, Int)] = [("2026-12-28", 19 * 60), ("2026-12-29", 60), ("2026-12-29", 120), ("2026-12-29", 610),
-                                      ("2026-12-29", 700), ("2026-12-29", 19 * 60)]
+    /// Which of these looks at Today, each a day and a minute of it, something flies at.
+    private func flights(at looks: [(day: String, minute: Int)], wake: Int, need: Int) -> [Int] {
         var page = Page(), flew: [Int] = []
-        for (i, (clockDay, minute)) in parts.enumerated() {
-            guard let part = TodayMoment.moment(minuteOfDay: minute, wakeMinute: 600, needMinutes: 540),
-                  let day = day(clockDay, minute) else { return XCTFail("\(clockDay) \(minute)") }
+        for (i, look) in looks.enumerated() {
+            guard let part = TodayMoment.moment(minuteOfDay: look.minute, wakeMinute: wake, needMinutes: need),
+                  let day = Arrival.day(page: look.day, clockDay: look.day, minuteOfDay: look.minute) else {
+                XCTFail("\(look)")
+                continue
+            }
             let before = page.into.count
             page.landing.end()
             page.shows(Arrival.Moment(day: day, part: part, known: true, moves: true, movesWhenAsked: true, inSight: true), "1,240")
             if page.into.count > before { flew.append(i) }
         }
-        XCTAssertEqual(flew, [0, 2, 3, 4, 5], "all but the second look at the same evening")
+        return flew
+    }
+
+    /// Wake-up time 10:00 and nine hours of sleep: at 01:00 the page still says "This evening".
+    func testAnEveningAfterMidnightBelongsToTheDayBefore() {
+        XCTAssertEqual(TodayMoment.moment(minuteOfDay: 60, wakeMinute: 600, needMinutes: 540), .evening)
+        let looks = [("2026-12-28", 19 * 60), ("2026-12-29", 60), ("2026-12-29", 120), ("2026-12-29", 610),
+                     ("2026-12-29", 700), ("2026-12-29", 19 * 60)]
+        XCTAssertEqual(flights(at: looks, wake: 600, need: 540), [0, 2, 3, 4, 5], "all but the second look at the same evening")
         // A night page left open keeps the clock it was opened with, and so its day.
-        XCTAssertEqual(day("2026-12-29", 599), "2026-12-28")
-        XCTAssertNil(day("2026-12-28", 1_439, page: "2026-12-29"), "the page has turned, and its clock has not been read yet")
+        XCTAssertEqual(Arrival.day(page: "2026-12-29", clockDay: "2026-12-29", minuteOfDay: 299), "2026-12-28")
+        XCTAssertNil(Arrival.day(page: "2026-12-29", clockDay: "2026-12-28", minuteOfDay: 1_439),
+                     "the page has turned, and its clock has not been read yet")
+    }
+
+    /// Up at 05:10 with the wake-up time at 07:30: the starlings come with the first "Good morning", though yesterday had its
+    /// own, and not again after 07:30.
+    func testAMorningBeforeTheWakeUpTimeHasItsOwnStarlings() {
+        let looks = [("2026-12-28", 8 * 60), ("2026-12-28", 23 * 60 + 40), ("2026-12-29", 4 * 60 + 50), ("2026-12-29", 5 * 60 + 10),
+                     ("2026-12-29", 6 * 60), ("2026-12-29", 7 * 60 + 45), ("2026-12-29", 12 * 60)]
+        XCTAssertEqual(looks.map { TodayMoment.moment(minuteOfDay: $0.1, wakeMinute: 450, needMinutes: 480) },
+                       [.morning, .evening, .night, .morning, .morning, .morning, .day])
+        XCTAssertEqual(flights(at: looks, wake: 450, need: 480), [0, 1, 2, 3, 6])
+        XCTAssertEqual(Arrival.day(page: "2026-12-29", clockDay: "2026-12-29", minuteOfDay: 300), "2026-12-29")
     }
 
     /// The number shows by the clock, so whatever lands has to be there after a picture that came late, too.

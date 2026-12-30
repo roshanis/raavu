@@ -9,7 +9,8 @@ final class TodayMomentTests: XCTestCase {
     func testTheFourMomentsThroughOneDay() {
         // Wake-up 06:30, an 8 h need: bed at 22:30, night from 23:00.
         XCTAssertEqual(at(0, 0), .night)
-        XCTAssertEqual(at(6, 29), .night)
+        XCTAssertEqual(at(4, 59), .night)
+        XCTAssertEqual(at(5, 0), .morning)
         XCTAssertEqual(at(6, 30), .morning)
         XCTAssertEqual(at(10, 59), .morning)
         XCTAssertEqual(at(11, 0), .day)
@@ -30,10 +31,10 @@ final class TodayMomentTests: XCTestCase {
                     let m = TodayMoment.moment(minuteOfDay: minute, wakeMinute: wake, needMinutes: need)
                     XCTAssertNotNil(m)
                     seen.insert(m!)
-                    // Never night in the middle of the day, never morning before the wake-up time.
-                    if (wake..<TodayMoment.dayMinute).contains(minute) { XCTAssertEqual(m, .morning) }
-                    if (TodayMoment.dayMinute..<TodayMoment.eveningMinute).contains(minute) { XCTAssertEqual(m, .day) }
-                    if minute < wake, minute >= 4 * 60 { XCTAssertEqual(m, .night, "\(wake) \(minute)") }
+                    // Morning from 05:00 to 11:00 whatever the wake-up time, and never at another hour.
+                    XCTAssertEqual(m == .morning, (5 * 60..<11 * 60).contains(minute), "\(wake) \(minute)")
+                    XCTAssertEqual(m == .day, (TodayMoment.dayMinute..<TodayMoment.eveningMinute).contains(minute))
+                    if (4 * 60..<5 * 60).contains(minute) { XCTAssertEqual(m, .night, "\(wake) \(minute)") }
                 }
                 XCTAssertEqual(seen, Set(TodayMoment.Moment.allCases), "wake \(wake) need \(String(describing: need))")
             }
@@ -44,8 +45,32 @@ final class TodayMomentTests: XCTestCase {
         // Wake-up 10:00 and a 9 h need: bed at 01:00, so 01:29 is still evening.
         XCTAssertEqual(at(1, 29, wake: 600, need: 540), .evening)
         XCTAssertEqual(at(1, 30, wake: 600, need: 540), .night)
-        XCTAssertEqual(at(9, 59, wake: 600, need: 540), .night)
-        XCTAssertEqual(at(10, 0, wake: 600, need: 540), .morning)
+        XCTAssertEqual(at(4, 59, wake: 600, need: 540), .night)
+        XCTAssertEqual(at(5, 0, wake: 600, need: 540), .morning)
+    }
+
+    /// The owner: "Morning can be any time after five am when the app is opened". The page said "Good night" until the wake-up
+    /// time in Settings, 07:30 unless changed. No wake-up time is earlier than 05:00, so nobody's morning starts later than it did.
+    func testMorningStartsAtFiveBeforeAnyWakeUpTime() {
+        XCTAssertEqual(TodayMoment.morningMinute, 5 * 60)
+        XCTAssertEqual(AutoSyncPolicy.wakeChoices.min(), TodayMoment.morningMinute)
+        XCTAssertEqual(TodayMoment.title(at(5, 10, wake: AutoSyncPolicy.defaultWakeMinute)), "Good morning")
+    }
+
+    /// Opening the app on that page before the wake-up time reads last night from the ring, so its scores don't wait for it.
+    func testOpeningTheAppAtFiveReadsLastNight() throws {
+        var chicago = Calendar(identifier: .gregorian)
+        chicago.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+        func time(_ text: String) throws -> Date { try XCTUnwrap(WallClock.date(text, timeZone: chicago.timeZone)) }
+        let evening = try time("2026-11-19T21:51"), five = try time("2026-11-20T05:00")
+        let log = PhoneSyncLog(lastGoodSync: evening, lastFullSync: try time("2026-11-19T10:10"), lastAttempt: evening,
+                               stepsReadAt: evening)
+        for wake in AutoSyncPolicy.wakeChoices {
+            let policy = AutoSyncPolicy.forWake(wake, calendar: chicago)
+            XCTAssertEqual(SmartWakeSync.openSync(policy: policy, log: log, now: five, night: .missing), .sync, "\(wake)")
+            XCTAssertTrue(policy.scope(log, now: five) == .full || SmartWakeSync.shouldReadNight(
+                policy: policy, log: log, now: five, night: .missing, userActive: true), "\(wake)")
+        }
     }
 
     func testAnEarlyBedtimeNeverCutsIntoTheDay() {

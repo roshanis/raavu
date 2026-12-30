@@ -4,6 +4,10 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Changed
+
+- **Good morning from 05:00.** Today says "Good morning" when you open Raavu any time from 05:00 to 11:00. Before, it said "Good night" until the wake-up time in Settings, 07:30 unless you changed it. The starlings come with that first look. The automatic syncs, the reminders, the widget and the Daily tags still go by your wake-up time.
+
 ## 0.7.4 - 2026-12-29
 
 The fifteenth tagged release, a small one: what flies on Today can be seen again. Hold your finger on the number and choose "Fly again". No score changes, and no new request is sent to the ring.
