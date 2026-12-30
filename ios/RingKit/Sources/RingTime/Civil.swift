@@ -8,7 +8,7 @@
 // time zone, locale or calendar settings.
 import Foundation
 
-/// Calendar constants and the one Calendar RingKit may use.
+/// Gregorian calendar arithmetic with plain integers. Never `Calendar.current` for ring times.
 public enum RingCalendar {
     /// The earliest and latest days RingTime represents. The same range as Python's `datetime`.
     public static let minYear = 1
@@ -16,16 +16,6 @@ public enum RingCalendar {
 
     static let minDayNumber = daysFromCivil(year: 1, month: 1, day: 1)          // -719162
     static let maxDayNumber = daysFromCivil(year: 9999, month: 12, day: 31)     // 2932896
-
-    /// A Gregorian calendar at `secondsFromGMT: 0`, for code that must go through `Date`
-    /// (for example to show a naive wall time with a `DateFormatter`). Read a naive wall time as if it
-    /// were UTC with this calendar. Never use `Calendar.current` for ring times.
-    public static var gregorianUTC: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        calendar.locale = Locale(identifier: "en_US_POSIX")
-        return calendar
-    }
 
     /// Whether `year` is a Gregorian leap year.
     public static func isLeapYear(_ year: Int) -> Bool {

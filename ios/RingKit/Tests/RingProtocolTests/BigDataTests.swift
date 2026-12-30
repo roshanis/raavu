@@ -84,9 +84,7 @@ final class BigDataTests: XCTestCase {
         var r = BigDataReassembler()
         XCTAssertEqual(r.append(Array(whole[0..<3])), [])           // header not complete
         XCTAssertTrue(r.isMidFrame)
-        XCTAssertNil(r.pendingDeclaredLength)
         XCTAssertEqual(r.append(Array(whole[3..<20])), [])
-        XCTAssertEqual(r.pendingDeclaredLength, 50)
         XCTAssertEqual(r.pendingByteCount, 20)
         let rest = Data(whole[20...])
         let events = r.append(rest)
@@ -134,7 +132,7 @@ final class BigDataTests: XCTestCase {
         var r = BigDataReassembler()
         // A header that declares more bytes than will ever come.
         XCTAssertEqual(r.append(bytes("BC 27 FF FF 00 00 01 02")), [])
-        XCTAssertEqual(r.pendingDeclaredLength, 0xFFFF)
+        XCTAssertTrue(r.isMidFrame)
         r.reset()
         XCTAssertFalse(r.isMidFrame)
         let good = frameBytes(0x27, [0x00])

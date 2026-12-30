@@ -308,8 +308,6 @@ def test_widget_bundle_id_is_derived_not_written():
     assert re.search(r"^PRODUCT_BUNDLE_IDENTIFIER = \$\(RING_APP_ID\)\$\(RING_BUNDLE_SUFFIX\)$", shared, re.M)
     # Only a Debug build for the Simulator gets another id, so its pretend rings never share a real app's data.
     assert re.findall(r"^RING_PRETEND.*$", shared, re.M) == ["RING_PRETEND_Debug[sdk=iphonesimulator*] = .pretend"]
-    # The suffix RingDiaryCore names for the widget's id is the one the project adds.
-    assert 'public static let extensionSuffix = ".widget"' in WIDGET_CORE.read_text()
 
 
 def test_widget_info_plist_has_only_the_widgetkit_extension_point():

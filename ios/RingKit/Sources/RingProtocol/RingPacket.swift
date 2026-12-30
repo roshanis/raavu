@@ -90,17 +90,6 @@ public struct RingPacket: Hashable, Sendable, CustomStringConvertible {
         offset >= 0 && offset < bytes.count ? bytes[offset] : 0
     }
 
-    /// The u16 LE at `offset` and `offset + 1`.
-    public func u16LE(_ offset: Int) -> UInt16 {
-        UInt16(byte(offset)) | UInt16(byte(offset + 1)) << 8
-    }
-
-    /// The u32 LE at `offset` ... `offset + 3`.
-    public func u32LE(_ offset: Int) -> UInt32 {
-        UInt32(byte(offset)) | UInt32(byte(offset + 1)) << 8 | UInt32(byte(offset + 2)) << 16
-            | UInt32(byte(offset + 3)) << 24
-    }
-
     /// Whether this is one of the unsolicited packets of §8 (device event 0x73, packet size 0x2F,
     /// button 0x02), which answer no request.
     public var isUnsolicited: Bool {

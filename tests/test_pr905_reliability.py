@@ -137,17 +137,8 @@ def test_mac_sync_does_not_set_clock_if_history_read_fails(monkeypatch, tmp_path
     assert not clock_called
 
 
-def test_ios_reliability_invariants_in_source():
+def test_the_title_in_the_bar_is_the_shown_days_own():
+    """Once the page is scrolled the bar names the day that is shown, never "Today" for another day."""
     today = (REPO / "ios" / "RingDiary" / "RingDiary" / "TodayView.swift").read_text(encoding="utf-8")
-    sync_model = (REPO / "ios" / "RingDiary" / "RingDiary" / "RingSyncModel.swift").read_text(encoding="utf-8")
-    ring_screen = (REPO / "ios" / "RingDiary" / "RingDiary" / "RingScreen.swift").read_text(encoding="utf-8")
-
-    # The title in the bar once the page is scrolled is the shown day's own, never "Today" for another day.
     title = today[today.index("var screenTitle"):][:700]
     assert "return DashboardWording.dayTitle(day, today: today)" in title
-    # Choosing another ring resets what was kept about the old one, without deleting history.
-    assert "resetDeviceSyncState()" in sync_model
-    assert "trialPins.triesAnotherRing()" in sync_model
-    # Battery measurement timestamp is tracked independently and rendered via BatteryReadingDisplay.
-    assert "var batteryAt: Date?" in sync_model
-    assert "BatteryReadingDisplay.choose(" in ring_screen

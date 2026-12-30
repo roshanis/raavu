@@ -1,11 +1,12 @@
-// AskTrialScore: how the Mac trial (tools/ask-trial) counts Apple Intelligence's suggestions. Here, not in the
-// trial, so it is tested. Since 0.5.2 a typed question is answered only when it is on Ask's fixed list
-// (`AskQuestions`); for one that is not, the model may only suggest the closest question on the list, which the
-// person taps to ask. So the trial checks two things: every trial question on the list gets its right answer
-// without any model, and the model's suggestions for the rest are right. A reply that fails, can't be read or
-// comes later than the phone waits (`phoneSeconds`) is never counted right (Codex's review: the trial once passed
-// with every model call failing).
-import Foundation
+// AskTrialScore: how the Mac trial (tools/ask-trial) counts Apple Intelligence's suggestions. In a module of its
+// own beside RingDiaryCore, so its tests run with that package's and the app holds none of it.
+//
+// Since 0.5.2 a typed question is answered only when it is on Ask's fixed list (`AskQuestions`); for one that is
+// not, the model may only suggest the closest question on the list, which the person taps to ask. So the trial
+// checks two things: every trial question on the list gets its right answer without any model, and the model's
+// suggestions for the rest are right. A reply that fails, can't be read or comes later than the phone waits
+// (`phoneSeconds`) is never counted right (Codex's review: the trial once passed with every model call failing).
+import RingDiaryCore
 
 public struct AskTrialScore: Equatable, Sendable {
     /// How long the phone waits for the model (`AskWriter.sortSeconds`): a slower reply is a failed one.

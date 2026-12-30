@@ -13,8 +13,9 @@
 // (or nil) goes to `onReading` with the time since the run started; the app judges the readings
 // (`SignalTrend` in RingDiaryCore). Nothing is stored.
 //
-// The numbers here are RingDiaryCore's `NearbyPolicy` and `SignalTrend.validRange`. RingSync cannot see
-// RingDiaryCore, so `tests/test_ringkit_rules.py` checks that both say the same.
+// `sessionLength` and `validRange` are also in RingDiaryCore (`NearbyPolicy.sessionSeconds`, for the time left on
+// the page, and `SignalTrend.validRange`). RingSync cannot see RingDiaryCore, so `tests/test_ringkit_rules.py`
+// checks that both say the same.
 import Foundation
 
 /// How a Ring nearby run ended (the design's 5.5). The app turns it into RingDiaryCore's `NearbyEnd`.

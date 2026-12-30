@@ -55,3 +55,11 @@ def test_the_ring_tab_leaves_the_same_room_as_trends_under_its_last_card():
     assert f".contentMargins(.bottom, {room}, for: .scrollContent)" in (APP / "SettingsPage.swift").read_text(encoding="utf-8")
     for name in ("RingScreen.swift", "SettingsPage.swift"):
         assert ".groupedPage()" in (APP / name).read_text(encoding="utf-8"), name
+
+
+def test_the_resting_heart_rate_page_names_no_interval():
+    """A ring can be on another interval than the app's own choices, so the page names none."""
+    page = (APP / "MetricExplainers.swift").read_text(encoding="utf-8")
+    resting = page[page.index("static var restingHeartRate"):page.index("static let hrv")]
+    assert "reads your heart rate at intervals" in resting
+    assert "minutes" not in resting and "the lowest of" not in resting

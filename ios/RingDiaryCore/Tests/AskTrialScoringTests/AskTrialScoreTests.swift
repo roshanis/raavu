@@ -1,4 +1,5 @@
-// RingDiaryCoreTests: the Mac trial's counting. All questions here are made up.
+// AskTrialScoringTests: the Mac trial's counting. All questions here are made up.
+import AskTrialScoring
 import RingDiaryCore
 import XCTest
 

@@ -185,7 +185,7 @@ final class EndToEndTests: XCTestCase {
         XCTAssertFalse(projections.isEmpty)
         for e in projections {
             let now = minute(e["now"])
-            let p = try history.batteryProjection(now: now)
+            let p = BatteryStats.projection(readings, now: now)
             checkDouble(e["rate_pct_per_h"], p.ratePercentPerHour, "projection \(now.iso)")
             checkDouble(e["hours_left"], p.hoursLeft, "projection \(now.iso)")
             checkDouble(e["days_left"], p.daysLeft, "projection \(now.iso)")

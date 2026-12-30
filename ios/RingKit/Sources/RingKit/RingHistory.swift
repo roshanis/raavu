@@ -107,7 +107,7 @@ public final class RingHistory {
     /// all inside `withNoDeletes`, so the sync can only add or update rows. A V2 frame whose CRC fails
     /// is kept raw but not decoded (it counts under "skipped_frames"), so one corrupt notification can
     /// never replace a stored night. `at` is when the reply arrived. Returns the batch number and the
-    /// rows written per kind. A sync engine uses `syncSession(at:_:)`, which also logs the run.
+    /// rows written per kind. A sync engine uses `syncSessionAsync(at:_:)`, which also logs the run.
     @discardableResult
     public func record(_ label: RingLabel, packets: [[UInt8]], at: WallMinute) throws -> (batch: Int64, rows: [String: Int]) {
         try record(label: label.text, packets: packets, at: at)
@@ -274,11 +274,6 @@ public final class RingHistory {
         try database.batteryHistory(since: since).compactMap { r in
             r.second.map { RingScores.BatteryReading(second: $0, percent: r.percent, charging: r.charging) }
         }
-    }
-
-    /// Battery used per hour over the last 48 hours and the time left (`battery_stats.projection`).
-    public func batteryProjection(now: WallMinute) throws -> BatteryProjection {
-        BatteryStats.projection(try batteryReadings(), now: now)
     }
 
     // MARK: - The dashboard (build_dashboard.build_data)

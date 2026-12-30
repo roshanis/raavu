@@ -511,8 +511,9 @@ public final class RingDatabase {
     /// Runs `body` while any DELETE on samples or raw_packets, and any UPDATE of raw_packets, aborts.
     /// The triggers are TEMP (this connection only) and are removed when the outermost call ends,
     /// even on error; a nested call keeps the outer protection. Upserts on the same (kind, ts) still
-    /// work: REPLACE does not fire delete triggers while recursive_triggers is off. The sync runs inside
-    /// this (`RingHistory.record` and `RingHistory.syncSession`), so it can only ever add or update data.
+    /// work: REPLACE does not fire delete triggers while recursive_triggers is off. `RingHistory.record`
+    /// runs inside this and a sync (`RingHistory.syncSessionAsync`) inside `withNoDeletesAsync`, which uses the
+    /// same triggers, so both can only ever add or update data.
     public func withNoDeletes<T>(_ body: () throws -> T) throws -> T {
         try enterNoDeletes()
         defer { leaveNoDeletes() }

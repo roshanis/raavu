@@ -267,19 +267,8 @@ extension NearbyWording {
 
 /// When a session may start, and its limits (design 5.2, 5.3 and 5.6).
 public enum NearbyPolicy {
-    /// How long the held-link connect may take.
-    public static let connectSeconds = 20
     /// A session stops by itself this long after the tap.
     public static let sessionSeconds = 180
-    /// The next read is asked for this long after the previous answer.
-    public static let readIntervalSeconds = 1
-    /// After a read that timed out, the next read is asked for this long after the timeout instead, so a
-    /// late answer finds no read waiting and is dropped.
-    public static let quietAfterTimeoutSeconds = 3
-    /// How long one read waits for its answer.
-    public static let readTimeoutSeconds = 2
-    /// This many misses in a row end the session.
-    public static let maxMisses = 5
     /// How often the page asks for the "connected now" line while no session runs.
     public static let rangePollSeconds = 3
     /// Sessions a day, counted from the tap on the phone's local calendar day.

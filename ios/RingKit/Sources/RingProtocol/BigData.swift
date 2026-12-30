@@ -124,12 +124,6 @@ public struct BigDataReassembler: Sendable {
     /// Whether part of a frame has arrived and the rest has not.
     public var isMidFrame: Bool { !buffer.isEmpty }
 
-    /// The payload length the frame in progress declares, once its header has arrived.
-    public var pendingDeclaredLength: Int? {
-        guard buffer.count >= BigDataFrame.headerLength, buffer[0] == BigDataFrame.marker else { return nil }
-        return Int(buffer[2]) | Int(buffer[3]) << 8
-    }
-
     /// Drops any partial frame.
     public mutating func reset() { buffer.removeAll() }
 

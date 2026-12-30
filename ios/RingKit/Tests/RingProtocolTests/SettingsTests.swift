@@ -54,13 +54,9 @@ final class SettingsTests: XCTestCase {
         ])
         XCTAssertEqual(profile.setting(for: .spo2), .spo2(enabled: false))
         XCTAssertNil(profile.setting(for: .stress))
-        XCTAssertEqual(profile.writeCommands, [
-            .settingsWrite(.heartRate(enabled: true, intervalMinutes: 10)), .settingsWrite(.spo2(enabled: false)),
-            .settingsWrite(.temperature(enabled: true)),
-        ])
-        XCTAssertEqual(profile.readCommands, [.settingsRead(.heartRate), .settingsRead(.spo2), .settingsRead(.temperature)])
-        for command in profile.writeCommands + profile.readCommands {
-            XCTAssertNoThrow(try command.encoded())
+        for setting in profile.settings {
+            XCTAssertNoThrow(try RingCommand.settingsWrite(setting).encoded())
+            XCTAssertNoThrow(try RingCommand.settingsRead(setting.kind).encoded())
         }
         XCTAssertEqual(try SettingsProfile([]).settings, [])
     }

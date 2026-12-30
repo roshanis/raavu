@@ -1,11 +1,11 @@
-// RingReport: a synthetic report for tests, the screenshots and the sample pictures. Made-up numbers
-// from a fixed seed; never a real person's readings.
+// RingReportTests: a synthetic report. Made-up numbers from a fixed seed; never a real person's readings.
+import RingReport
 import RingTime
 
-public enum ReportSample {
+enum ReportSample {
     /// Synthetic days for `window`: most days have every reading, some have none, a few miss one kind,
     /// and the last 10 days have no SpO2 (so a gap and a part-empty chart show up).
-    public static func days(_ window: ReportWindow, seed: UInt64 = 7) -> [ReportDay] {
+    static func days(_ window: ReportWindow, seed: UInt64 = 7) -> [ReportDay] {
         var rng = seed &* 6364136223846793005 &+ 1442695040888963407
         func next() -> Double {   // 0 ..< 1, a plain linear congruential generator
             rng = rng &* 6364136223846793005 &+ 1442695040888963407
@@ -34,7 +34,7 @@ public enum ReportSample {
     }
 
     /// A whole synthetic report made at 08:15 on `lastDay`.
-    public static func report(lastDay: RingDay, length: ReportLength, name: String? = "Sample Person",
+    static func report(lastDay: RingDay, length: ReportLength, name: String? = "Sample Person",
                               seed: UInt64 = 7) -> DoctorReport {
         let window = ReportWindow(lastDay: lastDay, length: length)
         let made = lastDay.midnight.adding(minutes: 8 * 60 + 15) ?? lastDay.midnight

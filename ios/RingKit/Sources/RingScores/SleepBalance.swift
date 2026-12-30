@@ -87,19 +87,6 @@ public struct SleepBalance: Equatable, Sendable {
     public static let steadySpread = 15.0
     public static let loosestSpread = 90.0
 
-    /// Debt bands: under 2 h low, 2 to 5 h moderate, over 5 h high (docs/SCORES.md "Sleep debt and regularity").
-    public enum DebtBand: String, Equatable, Sendable {
-        case none, low, moderate, high
-    }
-
-    public var debtBand: DebtBand? {
-        guard let d = debtMinutes else { return nil }
-        if d == 0 { return DebtBand.none }
-        if d < 120 { return .low }
-        if d <= 300 { return .moderate }
-        return .high
-    }
-
     /// The balance for the night that ended on `day`. `nightFor` gives the night that ended on a day
     /// (`store.sleep_for_day`), or nil. `ownNeed` is the need the person set (see `ownNeed(_:)`), or nil.
     public static func compute(day: RingDay, ownNeed: Int? = nil,

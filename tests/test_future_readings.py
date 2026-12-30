@@ -169,7 +169,7 @@ def test_a_held_reply_is_kept_raw_and_never_decoded_live_or_on_reparse(db):
     assert ingest.ingest(db, "big:temp", [frame], AT) == {"temp": 48}
 
 
-def test_in_clock_window_uses_thirty_day_past_limit():
+def test_the_clock_window_uses_the_thirty_day_past_limit():
     assert ingest.PAST_LIMIT == timedelta(days=30)
     rows = [
         (AT - ingest.PAST_LIMIT - timedelta(minutes=1), 1),
@@ -178,7 +178,7 @@ def test_in_clock_window_uses_thirty_day_past_limit():
         (AT + ingest.FUTURE_LIMIT, 4),
         (AT + ingest.FUTURE_LIMIT + timedelta(minutes=1), 5),
     ]
-    assert ingest.in_clock_window(rows, AT) == rows[1:4]
+    assert ingest.partition_clock_window(rows, AT) == (rows[1:4], rows[:1])
 
 
 def test_delayed_sync_after_ten_days_keeps_steps_and_overnight_sleep(db):
@@ -338,5 +338,5 @@ def test_a_stale_slot_with_no_steps_is_set_aside_too(db, header, kinds):
 def test_the_window_helpers_count_in_minutes_too():
     at = datetime(2025, 6, 20, 1, 0, 59)
     edge = [(at.replace(second=0) - ingest.PAST_LIMIT, 1), (at.replace(second=0) + ingest.FUTURE_LIMIT, 2)]
-    assert ingest.in_clock_window(edge, at) == edge
+    assert ingest.partition_clock_window(edge, at) == (edge, [])
     assert ingest.not_future([(edge[1][0] + timedelta(seconds=30), 3)], at) == []

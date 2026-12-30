@@ -174,13 +174,15 @@ final class RealDecoderTests: XCTestCase {
                        expectedPastSleep)
         XCTAssertEqual(try store.connection.query("SELECT id FROM raw_packets").count, expectedRawCount)
 
-        // Exact boundary checks for inClockWindow: -30d and +1d stay; -30d-1m and +1d+1m drop.
+        // Exact boundary checks for partitionClockWindow: -30d and +1d stay; -30d-1m and +1d+1m drop.
         let exactPast = at.adding(minutes: -RingIngestor.pastLimitMinutes)!
         let tooOld = exactPast.adding(minutes: -1)!
         let exactFuture = at.adding(minutes: RingIngestor.futureLimitMinutes)!
         let tooNew = exactFuture.adding(minutes: 1)!
-        XCTAssertEqual(RingIngestor.inClockWindow([tooOld, exactPast, at, exactFuture, tooNew], at: at) { $0 },
-                       [exactPast, at, exactFuture])
+        let split = RingIngestor.partitionClockWindow([tooOld, exactPast, at, exactFuture, tooNew], at: at,
+                                                      pastEnd: { $0 }, futureStart: { $0 })
+        XCTAssertEqual(split.kept, [exactPast, at, exactFuture])
+        XCTAssertEqual(split.stale, [tooOld])
     }
 
     func testDefaultIngestorUsesTheRealDecoders() throws {

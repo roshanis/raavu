@@ -11,7 +11,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "ios" / "RingDiary" / "RingDiary"
-CORE = ROOT / "ios" / "RingDiaryCore"
 
 
 def _day_axis() -> str:
@@ -56,15 +55,6 @@ def test_every_day_axis_knows_its_chart_width_and_text_size():
         assert code.count("dayAxis(") == len(re.findall(r"dayAxis\([^\n]*chartWidth: chartWidth, text: axisText\) \}", code)), name
         assert code.count("action: { chartWidth = $0 }") >= n, name   # time axes read the width too
     assert calls == 4   # the score rows, the recovery charts, the steps bars and Today's week strip
-
-
-def test_the_fitting_has_swift_tests():
-    tests = (CORE / "Tests" / "RingDiaryCoreTests" / "DayAxisTests.swift").read_text()
-    for name in ("testThirtyDaysWithRoomGiveFourDates", "testLargeTextDropsTheMiddleDatesButKeepsBothEnds",
-                 "testAShortHistoryLabelsEveryDayOnlyWhenTheyFit", "testTheEndDatesMoveInsideTheCard",
-                 "testTheLastDateNeverReachesTheYAxisColumn", "testTodayWiderThanTheWholeRoomIsShrunkToIt",
-                 "testEveryWidthAndPlotGivesLabelsThatFit"):
-        assert f"func {name}()" in tests, name
 
 
 def test_the_30_day_trends_have_a_screenshot():

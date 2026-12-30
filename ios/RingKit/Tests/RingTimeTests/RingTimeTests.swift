@@ -68,9 +68,10 @@ final class RingDayTests: XCTestCase {
         XCTAssertTrue(day < day.adding(days: 1)!)
     }
 
+    /// RingTime's own arithmetic against Foundation's calendar.
     func testMatchesTheGregorianUTCCalendar() {
-        let calendar = RingCalendar.gregorianUTC
-        XCTAssertEqual(calendar.timeZone.secondsFromGMT(), 0)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         var days = -25_567  // 1900-01-01
         while days <= 47_481 {  // 2099-12-31
             let date = Date(timeIntervalSince1970: TimeInterval(days) * 86_400)
