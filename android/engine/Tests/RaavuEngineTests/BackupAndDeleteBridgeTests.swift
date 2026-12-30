@@ -160,9 +160,11 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 try fh.close()
             } else if let foreign = replaceRenamedTargetWithForeignFile, foreign.target == to {
                 replaceRenamedTargetWithForeignFile = nil
-                // Replace dst with a brand-new foreign file (new inode!) right after rename succeeded.
+                // Create the foreign file BEFORE removing dst so Linux tmpfs/ext4 cannot reuse dst's inode.
+                let foreignTmp = url(".foreign-origin-\(UUID().uuidString)")
+                try foreign.bytes.write(to: foreignTmp, options: .withoutOverwriting)
                 try FileManager.default.removeItem(at: dst)
-                try foreign.bytes.write(to: dst, options: .withoutOverwriting)
+                try FileManager.default.moveItem(at: foreignTmp, to: dst)
             }
         }
 
