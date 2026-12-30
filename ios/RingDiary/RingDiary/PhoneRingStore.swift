@@ -39,6 +39,8 @@ actor PhoneRingStore {
         var todayReadinessNights: Int? = nil
         /// Today's early-warning nudge (`RingHistory.bodyDrift`), for the optional notice; nil when none.
         var drift: BodyDrift? = nil
+        /// The ring's battery, for the drain the charge reminder goes by (`ChargeNotice`); nil when it could not be read.
+        var battery: BatteryPage? = nil
     }
 
     private let history: RingHistory
@@ -386,9 +388,11 @@ actor PhoneRingStore {
     func snapshot(now: Date, lastSync: Date?, battery: Int?) throws -> Snapshot {
         let store = try readHistory()
         let hasData = try store.hasReadings()
-        guard let today = WallMinute(instant: now, timeZone: .current)?.ringDay else {
+        guard let minute = WallMinute(instant: now, timeZone: .current) else {
             return Snapshot(summary: nil, hasToday: false, night: .unknown, hasData: hasData)
         }
+        let today = minute.ringDay
+        let ringBattery = (try? store.batteryOverview(through: today, now: minute, ringSince: Self.batterySince)).map(BatteryPage.init)
         // Looked up first, so every return below says whether a night that ended today is stored.
         let night = try storedNight(for: today, in: store)
         let batch = try store.reports(through: today, count: 7)
@@ -407,11 +411,11 @@ actor PhoneRingStore {
         let (summary, hasToday) = TodaySummary.phone(day: today.iso, midnight: today.midnight.iso, lastSync: synced,
                                                      battery: battery, days: days, noteText: todayReport?.noteText)
         guard let summary else {
-            return Snapshot(summary: nil, hasToday: false, night: night, hasData: hasData)
+            return Snapshot(summary: nil, hasToday: false, night: night, hasData: hasData, battery: ringBattery)
         }
         return Snapshot(summary: summary, hasToday: hasToday, night: night, hasData: hasData,
                         todayReadinessNights: todayReport?.scores.readiness.nights,
-                        drift: hasToday ? (try? store.bodyDrift(for: today)) : nil)
+                        drift: hasToday ? (try? store.bodyDrift(for: today)) : nil, battery: ringBattery)
     }
 
     /// One day in today.json's shape, the way build_dashboard.today_payload writes it.

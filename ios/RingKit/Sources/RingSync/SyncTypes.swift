@@ -285,6 +285,8 @@ public struct SyncResult: Sendable, Equatable {
     public var rows: [String: Int]
     /// The last battery reading of the sync.
     public var battery: BatteryStatus?
+    /// How long after the sync's start that reading came, on the monotonic clock.
+    public var batteryAfter: Duration?
     /// From the start of the connect to the end of the disconnect, on the monotonic clock.
     public var duration: Duration
     /// Every request in the order sent (or refused).

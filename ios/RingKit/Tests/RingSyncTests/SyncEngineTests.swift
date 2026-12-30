@@ -1084,6 +1084,7 @@ final class SyncEngineTests: XCTestCase {
         }
         XCTAssertEqual(result.rows, ["steps": 3])
         XCTAssertNil(result.battery)
+        XCTAssertNil(result.batteryAfter)
         XCTAssertEqual(result.outcome, .complete)
         XCTAssertTrue(result.todaysStepsRead)
         XCTAssertFalse(result.yesterdaysStepsRead)
@@ -1335,6 +1336,25 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(h.statuses(result, .stress), [.complete])
         XCTAssertEqual(result.rows["stress"], 48)
         XCTAssertEqual(result.outcome, .complete)
+    }
+
+    /// The battery is read at the start and at the end: the reading that counts goes with its own time.
+    func testTheBatteryReadingComesWithItsTime() async throws {
+        let history = RingCommand.hrLog(day: today)
+        let whole = try SyncHarness(), cut = try SyncHarness()
+        for fake in [whole.fake, cut.fake] {
+            fake.onWrite = { if $0 == history { fake.clock.advance(by: .seconds(90)) } }
+        }
+        let result = await whole.run()
+        XCTAssertGreaterThan(try XCTUnwrap(result.batteryAfter), .seconds(90))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(result.batteryAfter), result.duration)
+
+        cut.fake.script(.activity(daysAgo: 0), [])
+        cut.fake.script(history, [])
+        let short = await cut.run()
+        XCTAssertEqual(short.outcome, .failed)
+        XCTAssertNotNil(short.battery)
+        XCTAssertLessThan(try XCTUnwrap(short.batteryAfter), .seconds(90))
     }
 
     func testTheRingStoppingAnsweringEndsTheSync() async throws {

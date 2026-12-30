@@ -237,10 +237,14 @@ final class HealthWordingTests: XCTestCase {
 
     func test_W1_wellnessWordingAcrossGeneratedLinesAndFallbacks() throws {
         var lines = allTexts + DoctorReportWording.all + AllDaysWording.all + MorningFeeling.allCases.map(\.label)
-        lines += [DriftNotice.title, DriftNotice.body, DriftNotice.footer, CheckInFirst.prompt,
+        lines += [DriftNotice.title, DriftNotice.body, DriftNotice.footer, ChargeNotice.footer, CheckInFirst.prompt,
                   CheckInFirst.waitingLine, CheckInFirst.spokenCovered, CheckInFirst.skip,
                   WeekReviewWording.waiting, WeekReviewWording.caption, WeekReminder.body]
         for n in 0..<WeekReview.minWeekDays { lines.append(WeekReviewWording.notEnough(daysWithData: n)) }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let read = Date(timeIntervalSince1970: 1_798_639_800)   // 2026-12-30T14:10Z
+        lines.append(try XCTUnwrap(ChargeNotice.plan(now: read, reading: .init(at: read, percent: 18, charging: false), calendar: utc)).body)
         let readings = [nil, 1.0, 2.0, 3.0, 4.0, 5.0].map {
             OvernightChange.Reading(value: $0, usual: 2.0...4.0)
         }

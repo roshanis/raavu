@@ -484,7 +484,7 @@ public actor SyncEngine {
         guard step.status == .complete, let bytes = step.packets.last,
               let packet = try? RingPacket(validating: bytes), let status = BatteryStatus(reply: packet) else { return }
         if state.clockWrite != nil { state.closingBatteryReceived = true }
-        state.battery = status
+        (state.battery, state.batteryAt) = (status, clock.elapsed)
         do {
             try session.recordBattery(percent: status.percent, charging: status.charging, at: phoneNow().wall.minute)
         } catch {
@@ -1134,7 +1134,7 @@ public actor SyncEngine {
         case .some: outcome = .failed
         }
         return SyncResult(outcome: outcome, failure: failure, startedAt: startedAt, mode: state.mode,
-                          rows: state.session?.rows ?? [:], battery: state.battery,
+                          rows: state.session?.rows ?? [:], battery: state.battery, batteryAfter: state.batteryAt.map { $0 - started },
                           duration: clock.elapsed - started, steps: state.steps, settings: state.settings,
                           settingsDrift: state.settingsDrift, settingsUnconfirmed: state.settingsUnconfirmed,
                           clockSetTo: state.clockSetTo, clockWrite: state.clockWrite,
@@ -1154,6 +1154,7 @@ final class RunState: @unchecked Sendable {
     /// Packets that came as replies, for the sync log.
     var packetsReceived = 0
     var battery: BatteryStatus?
+    var batteryAt: Duration?
     var settings: [RingSetting] = []
     var settingsDrift: [RingSetting] = []
     var settingsUnconfirmed: [SettingKind] = []

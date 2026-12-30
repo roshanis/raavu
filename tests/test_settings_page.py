@@ -43,7 +43,7 @@ def test_the_ring_tab_keeps_the_ring():
         assert part in RING, part
         assert part not in PAGE, part
     ring_section = _code(APP / "RingSettingsSection.swift")
-    for moved in ("Wake-up time", "Morning reminder", "Weekly summary", "DriftNotice", "ownNeed"):
+    for moved in ("Wake-up time", "Morning reminder", "Weekly summary", "DriftNotice", "ChargeNotice", "ownNeed"):
         assert moved not in ring_section, moved
 
 
@@ -99,8 +99,8 @@ def test_help_opens_only_on_a_tap_and_sends_nothing_itself():
 def test_refused_notifications_are_said_beside_the_switches():
     """The line used to sit in the Ring section, which is not on the Settings page."""
     model = _code(APP / "RingSyncModel.swift")
-    assert model.count("notificationProblem = SettingsLayout.notificationsOff") == 3
-    assert model.count("notificationProblem = nil\n") >= 3
+    assert model.count("notificationProblem = SettingsLayout.notificationsOff") == 4
+    assert model.count("notificationProblem = nil\n") >= 4
     assert not re.search(r"\bmessage = \w+\.notificationsOff", model)
     section = PAGE[PAGE.index("struct NotificationsSection"):]
     assert "if let problem = ring.notificationProblem {" in section
@@ -114,7 +114,7 @@ def test_coming_back_to_raavu_looks_at_notifications_again_without_asking():
     again = model[model.index("private func recheckNotifications()"):]
     again = again[:again.index("\n    }\n")]
     assert "SettingsLayout.notificationProblem(" in again
-    for other in ("requestAuthorization", "remindersOn", "weekReminderOn", "driftNoticeOn"):
+    for other in ("requestAuthorization", "remindersOn", "weekReminderOn", "driftNoticeOn", "chargeNoticeOn"):
         assert other not in again, other
 
 

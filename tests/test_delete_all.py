@@ -75,11 +75,11 @@ def test_running_plans_are_stopped_and_waited_for_and_none_adds_anything_after()
     ring = _code(APP / "RingSyncModel.swift")
     close = _function(ring, "func closeForDeletion() async")
     running = re.search(r"let running = \[([^\]]*)\]", close)[1]
-    assert running == "startTask, reminderPlan, weekPlan, dreamPlan, expiryPlan, driftTask"
+    assert running == "startTask, reminderPlan, weekPlan, dreamPlan, chargePlan, expiryPlan, driftTask"
     assert close.index("task?.cancel()") < close.index("await task?.value")
     # Every notification is added in one of those tasks, right after a look at its cancellation.
     adds = [m.start() for m in re.finditer(r"await center\.add\(", ring)]
-    assert len(adds) == 5 == len(re.findall(r"\bcenter\.add\(|\.add\(request\)", ring))
+    assert len(adds) == 6 == len(re.findall(r"\bcenter\.add\(|\.add\(request\)", ring))
     for at in adds:
         opened = max(ring.rfind(f"{name} = Task {{", 0, at) for name in running.split(", "))
         assert opened > 0 and "Task.isCancelled" in ring[opened:at]

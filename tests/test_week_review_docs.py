@@ -253,24 +253,25 @@ def test_a_tap_on_the_monday_notification_opens_trends_and_nothing_else():
     assert _statements(body)[0] == "defer { completionHandler() }"
     assert len(re.findall(r"\bcompletionHandler\b", body)) == 1
     # Only a tap (the default action) asks for a tab, on the main actor: the weekly summary's category for Trends,
-    # the early-warning notice's for Today and the dream question's for the diary on Trends. The other notifications of the app have no category, so a tap on
+    # the early-warning notice's and the charge reminder's for Today and the dream question's for the diary on Trends. The other notifications of the app have no category, so a tap on
     # them changes nothing. The whole body, in this order: the guard comes before any request.
     assert " ".join(body.split()) == (
         "{ defer { completionHandler() } "
         "guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return } "
         "switch response.notification.request.content.categoryIdentifier { "
         "case WeekReminder.category: Task { @MainActor in RingSyncModel.shared.requestedTab = .trends } "
-        "case DriftNotice.category: "
+        "case DriftNotice.category, ChargeNotice.category: "
         "Task { @MainActor in RingSyncModel.shared.requestedTab = .today } "
         "case DreamNotice.category: "
         "Task { @MainActor in RingSyncModel.shared.requestedDreams = true "
         "RingSyncModel.shared.requestedTab = .trends } "
         "default: return } }")
     model = _code(APP / "RingSyncModel.swift")
-    assert model.count("categoryIdentifier") == 3
+    assert model.count("categoryIdentifier") == 4
     assert "content.categoryIdentifier = WeekReminder.category\n" in model
     assert "content.categoryIdentifier = DriftNotice.category\n" in model
     assert "content.categoryIdentifier = DreamNotice.category\n" in model
+    assert "content.categoryIdentifier = ChargeNotice.category\n" in model
     # The router is a stored property of RingSyncModel (the center's delegate is weak), the app's only router.
     cls = model[model.index("final class RingSyncModel: ObservableObject {"):]
     held = re.search(r"^    private let router = NotificationRouter\(\)$", cls, re.M)
