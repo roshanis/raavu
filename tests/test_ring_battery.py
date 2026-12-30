@@ -29,6 +29,8 @@ def test_the_header_keeps_the_level_the_drain_and_the_time_left():
 def test_the_level_keeps_the_time_it_was_measured():
     """A sync that got no battery reading leaves the old level with its own time, never the new sync's."""
     model = (APP / "RingSyncModel.swift").read_text(encoding="utf-8")
+    kept = model[model.index("struct LastSync: Codable, Equatable {"):model.index("struct ImportSummary")]
+    assert "        var batteryAt: Date?\n" in kept and "self.batteryAt = batteryAt\n" in kept
     assert "let batteryAt: Date? = result.battery != nil ? startedAt : (lastSync?.batteryAt ?? lastSync?.at)" in model
     assert "batteryAt: batteryPercent == nil ? nil : batteryAt, rows: rows)" in model
     # BatteryReadingDisplay picks the reading and its time (BatteryFreshnessTests).

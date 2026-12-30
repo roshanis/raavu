@@ -1,5 +1,5 @@
-"""Each switch a person sees is there, changes its own choice, and that choice is the one used. The app has no
-unit tests of its own; what the choices then do is tested in Swift (RingHealth, SettingsProfile, UnitFormatting)."""
+"""The switches for Apple Health, the ring's sensors and Display are there, and each is joined to its own setting.
+These read the source: the app has no unit tests of its own. What a setting then does is tested in Swift."""
 import re
 
 from test_folded_cards import APP, CORE, _body, _code
@@ -20,6 +20,8 @@ def _control(code, title):
 def test_sleep_and_steps_are_sent_to_apple_health_each_by_its_own_switch():
     section, export = _code(APP / "HealthSection.swift"), _code(APP / "HealthExport.swift")
     used = _body(export, "nonisolated static func isKindEnabled(")
+    keys = re.findall(r'static let export(?:Sleep|Steps) = "(.+)"', export)
+    assert len(set(keys)) == 2, keys
     for kind in ("Sleep", "Steps"):
         control = _control(section, f"Export {kind.lower()}")
         assert f"health.export{kind} }}" in control and f"health.setExport{kind}($0)" in control, kind
@@ -45,7 +47,7 @@ def test_the_sensor_settings_reach_the_profile_the_ring_gets():
     assert "static let hrIntervalChoices: [Int] = [5, 10, 15, 30]" in choices, "docs/IPHONE.md names these four"
     model = _code(APP / "RingSyncModel.swift")
     kept = _body(model, "func setLoggingPreferences(")
-    # Kept, and sent again: the ring no longer has what the person chose.
+    # Kept, and compared with the ring's own settings at the next whole sync.
     assert "loggingPrefs = next" in kept and "forKey: Key.loggingPrefs)" in kept and "loggingIsOn = false" in kept
     assert "PhoneRingStore.loggingProfile(for: loggingPrefs)" in _body(model, "var desiredLoggingProfile")
     assert "(profile ?? loggingKnown.toPass(desiredLoggingProfile))" in model
@@ -67,6 +69,7 @@ def test_every_display_control_changes_a_screen():
     assert "@AppStorage(UnitSystem.storageKey) private var pickedUnits" in page
     readers = {key: {path.name for path in APP.glob("*.swift") if f"DisplayPreferences.{key}" in _code(path)} for key in keys}
     assert "TodayView.swift" in readers["compactDashboardKey"]
+    assert readers["privacyModeKey"] >= {"TodayView.swift", "TrendsScreen.swift"}
     assert readers["hideStressKey"] >= {"DashboardCards.swift", "TrendsScreen.swift"}
     activity = _code(APP / "DashboardCards.swift")
     assert "@AppStorage(DisplayPreferences.hideCaloriesKey) private var hideCalories" in activity

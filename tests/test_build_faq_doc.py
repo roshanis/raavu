@@ -60,11 +60,11 @@ def test_the_faq_does_not_say_everything_is_in_one_file():
         assert stored in privacy, stored
 
 
-def test_privacy_names_every_file_the_app_keeps_beside_the_ring_history():
+def test_privacy_names_every_json_file_the_code_names():
     names = set()
     for folder in ("ios/RingDiaryCore/Sources", "ios/RingKit/Sources", "ios/RingDiary"):
         for path in (ROOT / folder).rglob("*.swift"):
-            names |= set(re.findall(r'\b(?:static|private) let \w*[nN]ame = "([\w-]+\.json)"', path.read_text(encoding="utf-8")))
+            names |= set(re.findall(r'"([\w-]+\.json)"', path.read_text(encoding="utf-8")))
     assert {"score-revisions.json", "morning-checkins.json", "day-tags.json", "sleep-times.json"} <= names
     privacy = (ROOT / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
     assert [name for name in sorted(names) if name not in privacy] == []

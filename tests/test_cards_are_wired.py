@@ -211,15 +211,15 @@ def test_a_tag_that_was_tapped_can_be_undone():
 
 
 def test_a_score_that_changed_is_kept_and_said_on_its_day():
-    """The note must still be there after Raavu was closed: read once, saved when a score changed."""
+    """The file is read before a score is noted and saved after it changed. What it holds is tested in Swift."""
     model = _code(APP / "DashboardModel.swift")
+    assert "if let p { recordRevision(for: p) }" in model
     record = _body(model, "func recordRevision(")
     assert record.index("ScoreRevisionFile.read(url)") < record.index("log.record(snap)") \
         < record.index("ScoreRevisionFile.save(log, to: url, was: was)")
     # Shown both as read from the file and as just changed.
     assert record.count("revisions = Dictionary(uniqueKeysWithValues: log.revisions.map { ($0.day, $0) })") == 2
-    notice = TODAY[TODAY.index("let rev = dash.revisions[page.iso]"):]
-    assert notice.index("ScoreRevisionNoticeCard(revision: rev)") < 60
+    assert re.search(r"let rev = dash\.revisions\[page\.iso\] \{\s+ScoreRevisionNoticeCard\(revision: rev\)", TODAY)
 
 
 def test_the_reminders_that_are_due_are_drawn_on_today():
@@ -229,7 +229,7 @@ def test_the_reminders_that_are_due_are_drawn_on_today():
     assert re.search(r"ForEach\(nudges\) \{ nudge in\s+SmartNudgeRow\(nudge: nudge\)", slot)
 
 
-def test_every_tab_says_what_a_running_sync_is_doing():
+def test_today_trends_and_ring_say_what_a_running_sync_is_doing():
     model = _code(APP / "RingSyncModel.swift")
     assert "syncStageLabel = SyncStageKind.progressLabel(Self.stageKind(for: progress.stage)," in _body(model, "func show(_ progress: SyncProgress)")
     for screen in (TODAY, TRENDS):
