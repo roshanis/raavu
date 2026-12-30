@@ -58,15 +58,6 @@ def test_every_day_axis_knows_its_chart_width_and_text_size():
     assert calls == 4   # the score rows, the recovery charts, the steps bars and Today's week strip
 
 
-def test_the_fitting_has_swift_tests():
-    tests = (CORE / "Tests" / "RingDiaryCoreTests" / "DayAxisTests.swift").read_text()
-    for name in ("testThirtyDaysWithRoomGiveFourDates", "testLargeTextDropsTheMiddleDatesButKeepsBothEnds",
-                 "testAShortHistoryLabelsEveryDayOnlyWhenTheyFit", "testTheEndDatesMoveInsideTheCard",
-                 "testTheLastDateNeverReachesTheYAxisColumn", "testTodayWiderThanTheWholeRoomIsShrunkToIt",
-                 "testEveryWidthAndPlotGivesLabelsThatFit"):
-        assert f"func {name}()" in tests, name
-
-
 def test_the_30_day_trends_have_a_screenshot():
     shots = (ROOT / "tools" / "ios_screenshots.sh").read_text()
     assert 'shot "08d-trends-30-$look" trends-30 ' in shots

@@ -13,7 +13,8 @@ let package = Package(
     dependencies: [.package(path: "../../ios/RingDiaryCore"), .package(path: "../../ios/RingKit")],
     targets: [
         .executableTarget(name: "AskTrial",
-                          dependencies: [.product(name: "RingDiaryCore", package: "RingDiaryCore"),
+                          dependencies: [.product(name: "AskTrialScoring", package: "RingDiaryCore"),
+                                         .product(name: "RingDiaryCore", package: "RingDiaryCore"),
                                          .product(name: "RingKit", package: "RingKit")]),
     ],
     swiftLanguageModes: [.v5]

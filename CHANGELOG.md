@@ -4,6 +4,10 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Changed
+
+- **Code cleanup.** Nothing changes in how Raavu looks or works, in the ring's commands or in what is stored. The counting for the Mac trial of Ask Raavu (`tools/ask-trial`) is now a product of its own, `AskTrialScoring`, so the app and the widget no longer contain it, and the made-up doctor report the tests use is in the tests. Functions that only tests called are gone: the synchronous sync session (`syncSession`; the app uses `syncSessionAsync`), `batteryProjection`, `inClockWindow`, `debtBand`, `servicesToDiscover`, `gregorianUTC`, the settings profile's lists of commands, two number readers, and copies of Ring nearby's times. Their tests now check what the app runs. Five Python tests that only looked for a line of Swift are gone or check the rule behind it ([#288](https://github.com/roshanis/raavu/issues/288)).
+
 ## 0.7.4 - 2026-12-29
 
 The fifteenth tagged release, a small one: what flies on Today can be seen again. Hold your finger on the number and choose "Fly again". No score changes, and no new request is sent to the ring.

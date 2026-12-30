@@ -60,6 +60,16 @@ def test_the_faq_does_not_say_everything_is_in_one_file():
         assert stored in privacy, stored
 
 
+def test_privacy_names_every_file_the_app_keeps_beside_the_ring_history():
+    names = set()
+    for folder in ("ios/RingDiaryCore/Sources", "ios/RingKit/Sources", "ios/RingDiary"):
+        for path in (ROOT / folder).rglob("*.swift"):
+            names |= set(re.findall(r'\b(?:static|private) let \w*[nN]ame = "([\w-]+\.json)"', path.read_text(encoding="utf-8")))
+    assert {"score-revisions.json", "morning-checkins.json", "day-tags.json", "sleep-times.json"} <= names
+    privacy = (ROOT / "docs" / "PRIVACY.md").read_text(encoding="utf-8")
+    assert [name for name in sorted(names) if name not in privacy] == []
+
+
 def test_the_faq_tells_the_phones_own_backup_from_the_apps_backups_folder():
     text = FAQ.read_text(encoding="utf-8")
     where = next(line for line in text.splitlines() if line.startswith("**Where does my data go?**"))

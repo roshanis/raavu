@@ -710,8 +710,9 @@ def test_only_ring_nearbys_run_connects_through_the_held_link():
 
 
 def test_ring_nearbys_numbers_are_the_same_in_both_packages():
-    # RingSync cannot see RingDiaryCore, so NearbyCheckRun repeats NearbyPolicy's numbers and SignalTrend's
-    # valid range. Each pair must be equal.
+    # RingSync cannot see RingDiaryCore, so NearbyCheckRun repeats the session's length, which the page counts
+    # down, and SignalTrend's valid range. Each pair must be equal. Its other times are its own
+    # (NearbyCheckRunTests).
     run = _swift(NEARBY_RUN)
     rules = _swift(NEARBY_RULES)
 
@@ -720,13 +721,8 @@ def test_ring_nearbys_numbers_are_the_same_in_both_packages():
         assert len(found) == 1, pattern
         return found[0]
 
-    pairs = (("connectTimeout", "connectSeconds"), ("sessionLength", "sessionSeconds"),
-             ("readInterval", "readIntervalSeconds"), ("quietAfterTimeout", "quietAfterTimeoutSeconds"),
-             ("readTimeout", "readTimeoutSeconds"))
-    for default, policy in pairs:
-        seconds = one(rf"\b{default}: Duration = \.seconds\((\d+)\)", run)
-        assert seconds == one(rf"\bstatic let {policy} = (\d+)\n", rules), default
-    assert one(r"\bmaxMisses: Int = (\d+)", run) == one(r"\bstatic let maxMisses = (\d+)\n", rules)
+    length = one(r"\bsessionLength: Duration = \.seconds\((\d+)\)", run)
+    assert length == one(r"\bstatic let sessionSeconds = (\d+)\n", rules)
     run_range = one(r"\bstatic let validRange: ClosedRange<Int> = (-?\d+) \.\.\. (-?\d+)\n", run)
     rules_range = one(r"\bstatic let validRange = (-?\d+) \.\.\. (-?\d+)\n", rules)
     assert run_range == rules_range == ("-110", "-1")

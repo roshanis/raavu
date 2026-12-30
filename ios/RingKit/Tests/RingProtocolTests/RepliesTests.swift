@@ -47,14 +47,12 @@ final class RepliesTests: XCTestCase {
         XCTAssertTrue(RingBLE.uartNotify.hasPrefix("6E400003-"))
         XCTAssertTrue(RingBLE.v2Write.hasPrefix("DE5BF72A-"))
         XCTAssertTrue(RingBLE.v2Notify.hasPrefix("DE5BF729-"))
-        XCTAssertEqual(RingBLE.servicesToDiscover.count, 3)
         XCTAssertEqual(RingBLE.manufacturerCompanyID, 0x1234)
         for c in RingCharacteristic.allCases {
             // Each characteristic shares the rest of its service's UUID (or is a 16-bit UUID).
             XCTAssertEqual(c.uuid.count, c.service.count)
             XCTAssertEqual(c.uuid.dropFirst(8), c.service.dropFirst(8))
             XCTAssertTrue(c.matches(uuidString: c.uuid.lowercased()))
-            XCTAssertTrue(RingBLE.servicesToDiscover.contains(c.service))
         }
         XCTAssertEqual(RingCharacteristic.uartWrite.writeKind, .withoutResponse)
         XCTAssertEqual(RingCharacteristic.v2Write.writeKind, .withResponse)

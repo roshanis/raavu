@@ -28,10 +28,6 @@ public enum RingBLE {
     public static let hardwareRevision = "2A27"
     public static let firmwareRevision = "2A26"
 
-    /// The services the app discovers, and no others. Discovering every service can make macOS bond
-    /// the ring as a mouse (§1, §9), so the app always passes this list.
-    public static let servicesToDiscover = [uartService, v2Service, deviceInformationService]
-
     /// Advertisement (§9): the 16-bit service UUID, the manufacturer company id and the first bytes of
     /// the manufacturer data (the device address follows them).
     public static let advertisedService = "FEE7"

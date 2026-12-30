@@ -37,7 +37,8 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     /// The identifier CoreBluetooth uses to restore this app's central after a relaunch.
     public static let defaultRestoreIdentifier = "ringsync.central"
 
-    /// The two services this link discovers (docs/PROTOCOL.md §1). Never all services.
+    /// The two services this link discovers (docs/PROTOCOL.md §1). Never all services: that can make macOS bond
+    /// the ring as a mouse (§1, §9).
     nonisolated(unsafe) static let serviceUUIDs = [CBUUID(string: RingBLE.uartService), CBUUID(string: RingBLE.v2Service)]
     nonisolated(unsafe) static let uartWriteUUID = CBUUID(string: RingBLE.uartWrite)
     nonisolated(unsafe) static let uartNotifyUUID = CBUUID(string: RingBLE.uartNotify)

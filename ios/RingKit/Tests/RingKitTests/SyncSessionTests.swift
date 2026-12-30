@@ -107,13 +107,13 @@ final class SyncSessionTests: XCTestCase {
 
     // MARK: sync sessions
 
-    func testSyncSessionStoresRepliesUnderTheirLabelsAndLogsTheRun() throws {
+    func testSyncSessionStoresRepliesUnderTheirLabelsAndLogsTheRun() async throws {
         let probe = GuardProbeDecoder()
         let history = RingHistory(database: try RingDatabase.inMemory(), decoder: probe)
         probe.database = history.database
         let start = WallMinute(iso: "2026-11-10T23:58")!
         let late = WallMinute(iso: "2026-11-11T00:01")!
-        let batches = try history.syncSession(at: start) { session -> Int in
+        let batches = try await history.syncSessionAsync(at: start) { session -> Int in
             XCTAssertTrue(history.database.deletesBlocked)
             try session.recordBattery(percent: 81, charging: false, at: start)
             XCTAssertNil(try session.record(.battery, packets: [[0x03, 0x51]], requestedAt: start, receivedAt: start))
@@ -136,15 +136,20 @@ final class SyncSessionTests: XCTestCase {
         XCTAssertEqual(try history.database.batteryHistory().map(\.source), ["sync"])
     }
 
-    func testAFailedSyncIsLoggedAndItsSessionCloses() throws {
+    func testAFailedSyncIsLoggedAndItsSessionCloses() async throws {
         let history = try RingHistory.inMemory()
         struct Lost: Error {}
         var kept: RingSyncSession?
-        XCTAssertThrowsError(try history.syncSession(at: at) { session -> Void in
-            kept = session
-            session.battery = 64
-            throw Lost()
-        })
+        do {
+            try await history.syncSessionAsync(at: at) { session -> Void in
+                kept = session
+                session.battery = 64
+                throw Lost()
+            }
+            XCTFail("the session did not rethrow")
+        } catch {
+            XCTAssertTrue(error is Lost)
+        }
         XCTAssertEqual(try history.database.connection.query("SELECT battery, notes, status FROM sync_runs"),
                        [[.integer(64), .text("{\"error\": \"Lost()\"}"), .text("failed")]])
         let session = try XCTUnwrap(kept)

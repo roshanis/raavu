@@ -20,12 +20,7 @@ final class NearbyPolicyTests: XCTestCase {
     }
 
     func testLimits() {
-        XCTAssertEqual(NearbyPolicy.connectSeconds, 20)
         XCTAssertEqual(NearbyPolicy.sessionSeconds, 180)
-        XCTAssertEqual(NearbyPolicy.readIntervalSeconds, 1)
-        XCTAssertEqual(NearbyPolicy.quietAfterTimeoutSeconds, 3)
-        XCTAssertEqual(NearbyPolicy.readTimeoutSeconds, 2)
-        XCTAssertEqual(NearbyPolicy.maxMisses, 5)
         XCTAssertEqual(NearbyPolicy.rangePollSeconds, 3)
         XCTAssertEqual(NearbyPolicy.maxSessionsPerDay, 10)
     }

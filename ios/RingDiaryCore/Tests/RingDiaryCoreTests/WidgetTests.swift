@@ -987,7 +987,6 @@ final class WidgetShareTests: XCTestCase {
         // constant, not a literal. Both stay.
         XCTAssertEqual(WidgetShare.widgetKind, "ringdiary.scores")
         XCTAssertEqual(WidgetShare.fileName, "widget.json")
-        XCTAssertEqual(WidgetShare.extensionSuffix, ".widget")
     }
 
     func testAWidgetLinkFromBeforeTheRenameStillOpensItsDay() {

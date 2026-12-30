@@ -129,12 +129,6 @@ public struct RingIngestor {
         return (kept, stale)
     }
 
-    /// `rows` inside the ring's plausible clock window relative to `at`: at most `pastLimitMinutes`
-    /// before `at` and at most `futureLimitMinutes` after `at`.
-    public static func inClockWindow<Row>(_ rows: [Row], at: WallMinute, when: (Row) -> WallMinute) -> [Row] {
-        partitionClockWindow(rows, at: at, pastEnd: when, futureStart: when).kept
-    }
-
     /// The live path: stores the reply batch verbatim first (its own transaction, so the raw reply is
     /// kept even if decoding fails), then decodes and upserts it. Returns the batch number and the rows
     /// written per kind. `keepFrame` is passed on to `ingest`. The app records through `RingHistory`,

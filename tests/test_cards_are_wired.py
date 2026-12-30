@@ -200,6 +200,16 @@ def test_a_sideways_swipe_on_today_changes_the_day():
     assert "dash.move(dx < 0 ? 1 : -1, store: ring.dashboardStore)" in swipe
 
 
+def test_no_hidden_double_tap_sits_on_the_day_title():
+    # It sat on the day menu and could keep it from opening.
+    assert ".onTapGesture(count: 2)" not in CARDS
+
+
+def test_a_tag_that_was_tapped_can_be_undone():
+    card = CARDS[CARDS.index("struct DailyTagsCard"):CARDS.index("private struct ExperimentAskRow")]
+    assert "DayTagUndo(day: day, before: previous, after: log)" in card and 'Button("Undo")' in card
+
+
 def test_no_em_dash_is_shown():
     # The one in AskQuestions.swift is a character a typed question may hold.
     for folder in (APP, CORE):

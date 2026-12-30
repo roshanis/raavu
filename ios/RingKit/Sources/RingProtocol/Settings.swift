@@ -144,12 +144,6 @@ public struct SettingsProfile: Hashable, Sendable {
         settings.first { $0.kind == kind }
     }
 
-    /// One write per setting, in profile order.
-    public var writeCommands: [RingCommand] { settings.map { .settingsWrite($0) } }
-
-    /// One read per setting, in profile order, to confirm the writes.
-    public var readCommands: [RingCommand] { settings.map { .settingsRead($0.kind) } }
-
     /// The profile's settings that `readings` (decoded read replies) do not show exactly:
     /// missing from the read-back or different. Empty means the ring matches the profile.
     public func unconfirmed(by readings: [RingSetting]) -> [RingSetting] {

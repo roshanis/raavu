@@ -54,7 +54,7 @@ extension RingLabel {
 
 /// Why a sync session refused a call.
 public enum SyncSessionError: Error, Equatable, CustomStringConvertible {
-    /// The session's `syncSession` call has returned; start a new session.
+    /// The session's `syncSessionAsync` call has returned; start a new session.
     case closed
     /// A ring clock difference that is not a whole number of quarter hours within 26 hours (`RingLabel`).
     case badRingMinutes(Int)
@@ -116,7 +116,7 @@ public struct SyncRunTelemetry: Sendable, Equatable {
     }
 }
 
-/// One sync with the ring. Only `RingHistory.syncSession(at:_:)` makes these, and only inside its
+/// One sync with the ring. Only `RingHistory.syncSessionAsync(at:_:)` makes these, and only inside its
 /// body may they be used. Like `RingHistory`, a session belongs to one thread or actor.
 public final class RingSyncSession {
     /// When the sync started: the sync_runs key.
@@ -230,38 +230,13 @@ public final class RingSyncSession {
 extension RingSyncSession: Sendable {}
 
 extension RingHistory {
-    /// Runs one sync. `body` gets a session to record replies with; everything it writes goes in under
-    /// `withNoDeletes`, so the sync can only add or update rows. When `body` returns, the run is logged
-    /// as "ok" with the session's battery and row counts; when it throws, as "failed" with the error
-    /// (`store.record_run`: a failed run never overwrites a successful run of the same minute), and the
-    /// error is rethrown. Replies already recorded stay stored either way.
-    @discardableResult
-    public func syncSession<T>(at startedAt: WallMinute, _ body: (RingSyncSession) throws -> T) throws -> T {
-        let session = RingSyncSession(history: self, startedAt: startedAt)
-        defer { session.isOpen = false }
-        let result: T
-        do {
-            result = try database.withNoDeletes { try body(session) }
-        } catch {
-            session.isOpen = false
-            try? database.recordRun(ts: startedAt, status: "failed", battery: session.battery,
-                                    notesJSON: session.notesJSON(error: "\(error)"))
-            throw error
-        }
-        session.isOpen = false
-        try database.recordRun(ts: startedAt, status: "ok", battery: session.battery,
-                               notesJSON: session.notesJSON(error: nil))
-        return result
-    }
-}
-
-extension RingHistory {
-    /// The same as `syncSession(at:_:)` for an asynchronous body: the phone's sync engine waits for the
+    /// Runs one sync. `body` gets a session to record replies with: the phone's sync engine waits for the
     /// ring between requests, and each reply is recorded (raw first) as soon as it is complete. It runs
     /// on the caller's actor (`isolation`), the one that owns this history. Everything the body writes
-    /// goes in under `database.withNoDeletesAsync`, and the run is logged exactly as `syncSession` logs
-    /// it: "ok" when the body returns, "failed" with the error when it throws (the error is rethrown).
-    /// Replies already recorded stay stored either way.
+    /// goes in under `database.withNoDeletesAsync`, so the sync can only add or update rows. When `body`
+    /// returns, the run is logged as "ok" with the session's battery and row counts; when it throws, as
+    /// "failed" with the error (`store.record_run`: a failed run never overwrites a successful run of the
+    /// same minute), and the error is rethrown. Replies already recorded stay stored either way.
     @discardableResult
     public func syncSessionAsync<T>(at startedAt: WallMinute, isolation: isolated (any Actor)? = #isolation,
                                     _ body: (RingSyncSession) async throws -> T) async throws -> T {

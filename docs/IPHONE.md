@@ -127,7 +127,7 @@ The widget comes with the app.
 
 | Path | What |
 |---|---|
-| `ios/RingDiaryCore/` | Swift package with no screens: the short summary, the refresh date from the app's `embedded.mobileprovision`, wording, and the phone sync's rules (when to sync, how much, the reminder). `swift test --package-path ios/RingDiaryCore` runs on Linux and macOS. |
+| `ios/RingDiaryCore/` | Swift package with no screens: the short summary, the refresh date from the app's `embedded.mobileprovision`, wording, and the phone sync's rules (when to sync, how much, the reminder). `swift test --package-path ios/RingDiaryCore` runs on Linux and macOS. Its second product, `AskTrialScoring`, is only for the Mac trial of Ask Raavu (`tools/ask-trial`): the app and the widget don't contain it. |
 | `ios/RingKit/` | Swift package: the ring toolkit (packets, guard, decoders, database, scores) and `RingSync`, the Bluetooth sync engine. See `ios/RingKit/README.md`. |
 | `ios/RingDiary/` | The SwiftUI app (iOS 18 or later). `Config/Shared.xcconfig` holds the settings; the Apple team and bundle id go in `Config/Local.xcconfig`, which git ignores (copy `Local.xcconfig.example`). `Config/Info.plist` holds the Bluetooth and Health wording, the background modes (`bluetooth-central`, and `fetch` for the morning refresh) and the name of the launch screen's colour (`LaunchBackground`, in the asset catalogue). `RingDiary/RingDiary.entitlements` holds only the HealthKit entitlement, which a free Apple ID may use. |
 | `ios/RingDiary/RingWidget/` | The widget extension: reads `widget.json` from the app's keychain group and draws it. Its entitlements (`Config/RingWidget.entitlements`) join that group and set its Data Protection to Complete, so it gets no time to run while the phone is locked. |

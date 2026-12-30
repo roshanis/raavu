@@ -62,9 +62,8 @@ final class PacketTests: XCTestCase {
         XCTAssertEqual(p.byte(-1), 0)
         XCTAssertEqual(p.byte(16), 0)
         XCTAssertEqual(p.byte(Int.max), 0)
-        XCTAssertEqual(p.u16LE(2), 0x5678)
-        XCTAssertEqual(p.u32LE(2), 0x1234_5678)
-        XCTAssertEqual(p.u16LE(15), UInt16(p.byte(15)))   // the byte past the end reads as 0
+        XCTAssertEqual(p.byte(2), 0x78)
+        XCTAssertEqual(p.byte(15), p.bytes[15])
     }
 
     func testUnsolicitedIds() {

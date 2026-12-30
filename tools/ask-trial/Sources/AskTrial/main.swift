@@ -10,6 +10,7 @@
 // 41 of every 47 questions are right, no question on the list is answered wrong and no wrong
 // suggestion is made (a missing one is a safe miss); 1 when not; 2 when the model is unavailable. The phone shows the list either way,
 // so a failure here means "keep the switch off", not a broken screen.
+import AskTrialScoring
 import Foundation
 import FoundationModels
 import RingDiaryCore

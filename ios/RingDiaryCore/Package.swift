@@ -8,10 +8,14 @@ let package = Package(
     platforms: [.iOS(.v18), .macOS(.v14)],
     products: [
         .library(name: "RingDiaryCore", targets: ["RingDiaryCore"]),
+        // For tools/ask-trial, never in the app: how the trial counts what Apple Intelligence suggests.
+        .library(name: "AskTrialScoring", targets: ["AskTrialScoring"]),
     ],
     targets: [
         .target(name: "RingDiaryCore"),
+        .target(name: "AskTrialScoring", dependencies: ["RingDiaryCore"]),
         .testTarget(name: "RingDiaryCoreTests", dependencies: ["RingDiaryCore"], exclude: ["Fixtures"]),
+        .testTarget(name: "AskTrialScoringTests", dependencies: ["AskTrialScoring", "RingDiaryCore"]),
     ],
     swiftLanguageModes: [.v5]
 )

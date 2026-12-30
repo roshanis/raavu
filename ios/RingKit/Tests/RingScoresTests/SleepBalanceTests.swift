@@ -27,7 +27,6 @@ final class SleepBalanceTests: XCTestCase {
         XCTAssertEqual(b.needMinutes, 480)
         XCTAssertFalse(b.needIsPersonal)
         XCTAssertEqual(b.debtMinutes, 420)          // 7 nights x 1 h short of 8 h
-        XCTAssertEqual(b.debtBand, .high)       // 7 h is over 5 h
         XCTAssertEqual(b.regularity, 100)
         XCTAssertEqual(b.spreadMinutes, 0)
     }
@@ -38,7 +37,6 @@ final class SleepBalanceTests: XCTestCase {
         XCTAssertNil(b.debtMinutes)
         XCTAssertNil(b.regularity)
         XCTAssertNil(b.spreadMinutes)
-        XCTAssertNil(b.debtBand)
     }
 
     func testPersonalNeedAndMidnightBedtimes() {
@@ -51,7 +49,6 @@ final class SleepBalanceTests: XCTestCase {
         XCTAssertTrue(b.needIsPersonal)
         XCTAssertEqual(b.needMinutes, 450)
         XCTAssertEqual(b.debtMinutes, 110)          // 50 + 60; the long night does not pay it back
-        XCTAssertEqual(b.debtBand, .low)
         // Bedtimes from noon 660, 690, 750, 630, 660 (sd 40.69); wakes from 18:00 750, 730, 890, 660, 750
         // (sd 74.73); spread 57.71; regularity (90 - 57.71) / 75 * 100 = 43.05.
         XCTAssertEqual(b.spreadMinutes, 58)
@@ -63,7 +60,6 @@ final class SleepBalanceTests: XCTestCase {
         short += (0..<4).map { night($0, bed: 23, 0, minutes: 480) }
         XCTAssertEqual(balance(short).needMinutes, 420)
         XCTAssertEqual(balance(short).debtMinutes, 0)
-        XCTAssertEqual(balance(short).debtBand, SleepBalance.DebtBand.none)
 
         var long = (7..<15).map { night($0, bed: 21, 0, minutes: 600) }
         long += (0..<4).map { night($0, bed: 23, 0, minutes: 480) }
@@ -100,7 +96,6 @@ final class SleepBalanceTests: XCTestCase {
                       night(2, bed: 21, 0, minutes: 300), night(3, bed: 2, 0, minutes: 300)]
         let b = balance(nights)
         XCTAssertEqual(b.debtMinutes, 720)
-        XCTAssertEqual(b.debtBand, .high)
         XCTAssertEqual(b.spreadMinutes, 150)        // bedtimes and wakes 5 h apart: sd 150 each
         XCTAssertEqual(b.regularity, 0)
     }

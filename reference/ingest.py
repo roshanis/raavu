@@ -65,11 +65,6 @@ def partition_clock_window(
     return kept, stale
 
 
-def in_clock_window(rows, at: datetime, when=lambda row: row[0]) -> list:
-    """`rows` within [at - PAST_LIMIT, at + FUTURE_LIMIT]."""
-    return partition_clock_window(rows, at, past_end=when, future_start=when)[0]
-
-
 # The lowest and highest value a body can give, per kind (inclusive). Far wider than any real
 # reading, so only firmware nonsense is left out. Steps and distance are per 15-minute slot.
 PLAUSIBLE = {

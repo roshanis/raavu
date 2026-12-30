@@ -505,8 +505,6 @@ public enum WidgetShare {
     public static let widgetKind = "ringdiary.scores"
     /// The snapshot's name: the keychain entry's account, and the name the docs use.
     public static let fileName = "widget.json"
-    /// The widget's bundle id is the app's plus this (`RING_BUNDLE_SUFFIX` of the widget's target).
-    public static let extensionSuffix = ".widget"
     /// The keychain entry that holds the snapshot: a generic password with this service and account. Never
     /// change them: the widget finds the app's entry by them.
     public static let keychainService = "ringdiary.widget"
