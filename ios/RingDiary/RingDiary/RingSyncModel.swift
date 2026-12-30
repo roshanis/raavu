@@ -42,6 +42,7 @@ enum RingBackground {
 /// - The 08:30 "Tap to load last night" reminder (an hour after the wake time), only when the person turns it on.
 /// - The Monday "Tap to see your week" notification (the wake time plus 90 minutes, `WeekReminder`), only when
 ///   the person turns it on.
+/// - The 20:00 reminder to charge a low ring (`ChargeNotice`), only when the person turns it on.
 /// - Last night again: the morning's full pull may come before the night is over (a lie-in, or the person
 ///   had only just got up), so a later whole sync reads the night once more, and again while a read still
 ///   changes it; opening the app runs one for it (`AutoSyncPolicy.rereadsNight` and `opensForNight`: at
@@ -160,6 +161,8 @@ final class RingSyncModel: ObservableObject {
     @Published private(set) var dreamNoticeRefused = false
     /// The early-warning notice's switch (`DriftNotice`), off unless turned on.
     @Published private(set) var driftNoticeOn: Bool
+    /// The charge reminder's switch (`ChargeNotice`), off unless turned on.
+    @Published private(set) var chargeNoticeOn: Bool
     /// The early-warning notice being handed to iOS, if any.
     private var driftSending = DriftNotice.Sending()
     /// The tab a tap on a notification asked for (`NotificationRouter`). The tabs or the first screen,
@@ -231,6 +234,7 @@ final class RingSyncModel: ObservableObject {
     private var reminderPlan: Task<Void, Never>?
     private var weekPlan: Task<Void, Never>?
     private var dreamPlan: Task<Void, Never>?
+    private var chargePlan: Task<Void, Never>?
     private var expiryPlan: Task<Void, Never>?
     private var driftTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -262,6 +266,8 @@ final class RingSyncModel: ObservableObject {
         /// The early-warning notice's switch (Bool) and the wake day of the last notice sent ("2026-12-13").
         static let driftNotice = "ringsync.drift-notice"
         static let driftNotified = "ringsync.drift-notified"
+        /// The charge reminder's switch (Bool).
+        static let chargeNotice = "ringsync.charge-notice"
     }
 
     private var policy: AutoSyncPolicy { AutoSyncPolicy.forWake(wakeMinute, calendar: .current) }
@@ -319,6 +325,7 @@ final class RingSyncModel: ObservableObject {
         weekReminderOn = defaults.bool(forKey: Key.weekReminder)
         dreamNoticeOn = defaults.bool(forKey: DreamDiary.noticeKey)
         driftNoticeOn = defaults.bool(forKey: Key.driftNotice)
+        chargeNoticeOn = defaults.bool(forKey: Key.chargeNotice)
         wakeMinute = AutoSyncPolicy.forWake(defaults.object(forKey: Key.wakeMinute) as? Int).wakeMinute
         ownSleepNeed = PhoneRingStore.ownSleepNeed(defaults)
         startedWithRing = defaults.bool(forKey: Key.startedWithRing)
@@ -832,6 +839,7 @@ final class RingSyncModel: ObservableObject {
         log = PhoneSyncLog()
         saveLog()
         lastSync = nil
+        lastPhoneSnapshot?.battery = nil
         stepsReadAt = nil
         loggingSummary = nil
         loggingIsOn = nil
@@ -887,7 +895,7 @@ final class RingSyncModel: ObservableObject {
 #if canImport(BackgroundTasks)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: RingBackground.refreshTaskID)
 #endif
-        let running = [startTask, reminderPlan, weekPlan, dreamPlan, expiryPlan, driftTask]
+        let running = [startTask, reminderPlan, weekPlan, dreamPlan, chargePlan, expiryPlan, driftTask]
         for task in running { task?.cancel() }
         for task in running { await task?.value }
     }
@@ -1259,7 +1267,7 @@ final class RingSyncModel: ObservableObject {
 
     // MARK: automatic sync
 
-    /// Keeps the automatic parts in step with the log: the morning reminders, the Monday notifications,
+    /// Keeps the automatic parts in step with the log: the morning reminders, the other notifications,
     /// the next background refresh, and the pending connect (armed only while a sync is due, so a ring in
     /// range is never connected again and again).
     func planAutomaticSync() {
@@ -1268,6 +1276,7 @@ final class RingSyncModel: ObservableObject {
         planReminders()
         planWeekReminders()
         planDreamNotices()
+        planChargeNotice()
         planExpiryWarnings()
         scheduleBackgroundRefresh()
         armIfDue()
@@ -1569,6 +1578,65 @@ final class RingSyncModel: ObservableObject {
                                                     trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
                 try? await center.add(request)
             }
+        }
+    }
+
+    // MARK: the evening charge reminder
+
+    /// Turning it on asks for notification permission (only then), as the Monday notification does.
+    func setChargeNotice(_ on: Bool) {
+        notificationProblem = nil
+        guard !isDemo else {
+            chargeNoticeOn = on
+            return
+        }
+        guard on else {
+            chargeNoticeOn = false
+            defaults.set(false, forKey: Key.chargeNotice)
+            planChargeNotice()
+            return
+        }
+        Task {
+            let granted = (try? await UNUserNotificationCenter.current()
+                .requestAuthorization(options: [.alert, .sound])) ?? false
+            guard !DeleteAllRun.shared.blocksWork else { return }
+            chargeNoticeOn = granted
+            defaults.set(granted, forKey: Key.chargeNotice)
+            if !granted {
+                notificationProblem = SettingsLayout.notificationsOff
+            }
+            planChargeNotice()
+        }
+    }
+
+    /// This evening's reminder (`ChargeNotice.plan`), from the battery level the last look at the phone's data found: no
+    /// request is sent to the ring for it. Renewed as the other notifications are, so after each sync: a ring that was
+    /// charged since loses it, and one that has run down gets it.
+    private func planChargeNotice() {
+        let center = UNUserNotificationCenter.current()
+        let calendar = policy.calendar
+        var plan: ChargeNotice.Plan?
+        if chargeNoticeOn, pinStore.load() != nil, let battery = lastPhoneSnapshot?.battery,
+           let read = battery.latest?.time, let percent = battery.lastPercent {
+            plan = ChargeNotice.plan(now: Date(), percent: percent, readDay: read.ringDay.iso, readMinute: read.minuteOfDay,
+                                     charging: battery.lastCharging, ratePerHour: battery.rate, calendar: calendar)
+        }
+        let previous = chargePlan
+        chargePlan = Task { [plan] in
+            await previous?.value
+            let ours = await center.pendingNotificationRequests().map(\.identifier)
+                .filter { $0.hasPrefix(ChargeNotice.idPrefix) }
+            center.removePendingNotificationRequests(withIdentifiers: ours)
+            guard let plan, !Task.isCancelled else { return }
+            let content = UNMutableNotificationContent()
+            content.title = ChargeNotice.title
+            content.body = plan.body
+            content.sound = .default
+            content.categoryIdentifier = ChargeNotice.category
+            let when = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: plan.date)
+            let request = UNNotificationRequest(identifier: plan.id, content: content,
+                                                trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false))
+            try? await center.add(request)
         }
     }
 

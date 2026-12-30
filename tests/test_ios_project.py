@@ -1688,6 +1688,33 @@ def test_the_early_warning_notice_is_off_by_default_and_shows_no_numbers():
     assert refresh.index("postDriftNoticeIfDue(snap)") < refresh.index("lastPhoneSnapshot = snap")
     settings = _code(APP / "SettingsPage.swift")
     assert "Toggle(DriftNotice.switchLabel" in settings and "DriftNotice.footer" in settings
+
+
+def test_the_charge_reminder_goes_by_the_last_level_read_and_asks_the_ring_nothing():
+    """When it comes and what it says is ChargeNotice's (ChargeNoticeTests). Off unless turned on: P4's test."""
+    model = _code(APP / "RingSyncModel.swift")
+    plan = _body(model, "private func planChargeNotice()")
+    assert "if chargeNoticeOn, pinStore.load() != nil, let battery = lastPhoneSnapshot?.battery," in plan
+    assert "charging: battery.lastCharging, ratePerHour: battery.rate" in plan
+    assert "content.title = ChargeNotice.title" in plan and "content.body = plan.body" in plan
+    # The one planned before goes first, whether there is a new one or not, and no other notification with it.
+    assert ".filter { $0.hasPrefix(ChargeNotice.idPrefix) }" in plan
+    assert plan.index("removePendingNotificationRequests(") < plan.index("guard let plan") < plan.index("center.add(request)")
+    for sync in ("runSync", "syncNow", "link", "arm"):
+        assert not re.search(rf"\b{sync}\b", plan), sync
+    # Planned again after every sync (`finish` plans the automatic parts once the data is read) and at the switch.
+    assert "planChargeNotice()" in _body(model, "func planAutomaticSync()")
+    assert _body(model, "func setChargeNotice(_ on: Bool)").count("planChargeNotice()") == 2
+    end = _body(model, "private func finish(_ result: SyncResult?")
+    assert end.index("await refreshPhoneSummary()") < end.index("planAutomaticSync()")
+    # Another ring: nothing is said about the battery of the one before.
+    assert "lastPhoneSnapshot?.battery = nil" in _body(model, "private func resetDeviceSyncState()")
+    store = _body(_code(APP / "PhoneRingStore.swift"), "func snapshot(now: Date, lastSync: Date?, battery: Int?) throws -> Snapshot")
+    assert "store.batteryOverview(through: today, now: minute, ringSince: Self.batterySince)" in store
+    settings = _code(APP / "SettingsPage.swift")
+    assert "Toggle(ChargeNotice.switchLabel" in settings and ".settingNote(ChargeNotice.footer)" in settings
+
+
 # ---------------------------------------------------------------- privacy manifests, temporary copies, capped reads
 
 APP_PRIVACY = APP / "PrivacyInfo.xcprivacy"

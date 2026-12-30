@@ -216,7 +216,7 @@ struct MorningsSection: View {
     }
 }
 
-/// The three optional notifications, each off until turned on, and what to do when iOS doesn't allow them.
+/// The four optional notifications, each off until turned on, and what to do when iOS doesn't allow them.
 struct NotificationsSection: View {
     @EnvironmentObject var ring: RingSyncModel
 
@@ -234,6 +234,10 @@ struct NotificationsSection: View {
                 .tint(Status.good)
                 .disabled(!ring.hasRing)
                 .settingNote(DriftNotice.footer)
+            Toggle(ChargeNotice.switchLabel, isOn: Binding(get: { ring.chargeNoticeOn }, set: { ring.setChargeNotice($0) }))
+                .tint(Status.good)
+                .disabled(!ring.hasRing)
+                .settingNote(ChargeNotice.footer)
             if let problem = ring.notificationProblem {
                 Label {
                     Text(problem).foregroundStyle(Status.fairInk)

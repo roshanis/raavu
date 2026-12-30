@@ -237,7 +237,7 @@ final class HealthWordingTests: XCTestCase {
 
     func test_W1_wellnessWordingAcrossGeneratedLinesAndFallbacks() throws {
         var lines = allTexts + DoctorReportWording.all + AllDaysWording.all + MorningFeeling.allCases.map(\.label)
-        lines += [DriftNotice.title, DriftNotice.body, DriftNotice.footer, CheckInFirst.prompt,
+        lines += [DriftNotice.title, DriftNotice.body, DriftNotice.footer, ChargeNotice.footer, CheckInFirst.prompt,
                   CheckInFirst.waitingLine, CheckInFirst.spokenCovered, CheckInFirst.skip,
                   WeekReviewWording.waiting, WeekReviewWording.caption, WeekReminder.body]
         for n in 0..<WeekReview.minWeekDays { lines.append(WeekReviewWording.notEnough(daysWithData: n)) }
