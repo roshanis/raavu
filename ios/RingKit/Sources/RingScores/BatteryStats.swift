@@ -66,6 +66,8 @@ public enum BatteryStats {
     public static let warnPercent = 25
     /// ...or with fewer than this many hours left.
     public static let warnHours = 12.0
+    /// A reading older than this says nothing about the level now (`isLow`). A choice, not something measured.
+    public static let lowMaxAgeSeconds = 12 * 3600
     /// The link logger's interval.
     public static let sampleMinutes = 5
 
@@ -168,6 +170,16 @@ public enum BatteryStats {
     public static func shouldWarn(_ last: BatteryReading?, hoursLeft: Double?) -> Bool {
         guard let percent = last?.percent else { return false }
         return percent <= warnPercent || (hoursLeft.map { $0 < warnHours } ?? false)
+    }
+
+    /// Whether the ring should be charged before the next try, for the line after a sync that stopped early: `newest`, the newest
+    /// reading of the ring in use, is at `warnPercent` or below, wasn't taken on the charger and is at most `lowMaxAgeSeconds` old.
+    /// False without a level, and for a reading later than `now` (the phone's clock was set back since). The phone's own rule, not in
+    /// `battery_stats.py`.
+    public static func isLow(_ newest: BatteryReading?, now: WallSecond) -> Bool {
+        guard let newest, let percent = newest.percent, newest.charging != true else { return false }
+        let age = now.secondsSince1970 - newest.second.secondsSince1970
+        return percent <= warnPercent && (0...Int64(lowMaxAgeSeconds)).contains(age)
     }
 
     /// `battery_stats.level_label`: "unknown", "very low" (5% or less) or "55%".

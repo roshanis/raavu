@@ -1713,9 +1713,24 @@ final class TodaySourceTests: XCTestCase {
             XCTAssertNotNil(RingWording.text(for: problem))
             XCTAssertNil(RingWording.settingsNotRead(after: problem), "\(problem)")
         }
-        for problem: SyncProblem? in [nil, .partial, .interrupted] {
+        for problem: SyncProblem? in [nil, .partial] {
             XCTAssertTrue(RingWording.settingsNotRead(after: problem)?.contains("try again") == true)
         }
+        // The line above it says to keep the ring close and sync again, or to charge it first.
+        XCTAssertEqual(RingWording.settingsNotRead(after: .interrupted), "Raavu couldn't read the ring's settings.")
+    }
+
+    /// It shows on Today and Trends as well, and the button is on the Ring tab.
+    func testASyncThatStoppedEarlySaysWhatToDoNext() {
+        let usual = "The sync stopped early. What arrived is saved. Keep the ring close to the phone and tap Sync now on the Ring tab."
+        XCTAssertEqual(RingWording.text(for: .interrupted), usual)
+        XCTAssertEqual(RingWording.interrupted, usual)
+        XCTAssertEqual(RingWording.text(for: .interrupted, batteryIsLow: true),
+                       "The sync stopped early. What arrived is saved. The ring's battery is low, so charge it. Then keep it close to the phone and tap Sync now on the Ring tab.")
+        for problem in SyncProblem.allCases where problem != .interrupted {
+            XCTAssertEqual(RingWording.text(for: problem, batteryIsLow: true), RingWording.text(for: problem), "\(problem)")
+        }
+        XCTAssertNil(RingWording.text(for: nil, batteryIsLow: true))
     }
 
     func testDataFromANewerVersionSaysUpdateAndNothingChanged() {

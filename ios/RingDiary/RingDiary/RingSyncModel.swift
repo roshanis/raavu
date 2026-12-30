@@ -220,6 +220,8 @@ final class RingSyncModel: ObservableObject {
     /// The last read of the phone's summary that worked (`refreshPhoneSummary`), for the home screen widget's
     /// file; nil until one has worked since launch.
     private var lastPhoneSnapshot: PhoneRingStore.Snapshot?
+    /// The ring's newest battery reading once a sync had failed, for that sync's line (`batteryIsLow`).
+    private var batteryAfterFailure: RingBatteryReading?
     private var started = false
     /// The first start's work (the summary read, the pairing check and the sync plan), which a background
     /// refresh waits for after a launch.
@@ -823,6 +825,7 @@ final class RingSyncModel: ObservableObject {
         log = PhoneSyncLog()
         saveLog()
         lastSync = nil
+        batteryAfterFailure = nil
         stepsReadAt = nil
         loggingSummary = nil
         loggingIsOn = nil
@@ -1044,6 +1047,8 @@ final class RingSyncModel: ObservableObject {
                                           profile: stepsOnly ? nil : writeProfile, trigger: trigger) { progress in
                 Task { @MainActor in RingSyncModel.shared.show(progress) }
             }
+            // Looked up once the sync has stored what it read, and before its line shows: a level it read itself counts.
+            if result?.failure != nil { self.batteryAfterFailure = (try? await store.newestBattery()) ?? nil }
             self.finish(result, scope: scope, stepsOnly: stepsOnly, openedEarly: openedEarly, startedAt: startedAt,
                         nightBefore: nightBefore, rereadNight: rereadNight, logging: logging,
                         loggingAsked: profile != nil && !stepsOnly)
@@ -1690,7 +1695,10 @@ final class RingSyncModel: ObservableObject {
 
     /// Why the last sync did not finish: a card under the header of Today and of Trends, and a line in the
     /// Ring tab's settings. So a pull down that could not reach the ring says why on each of the three tabs.
-    var syncProblemText: String? { RingWording.text(for: syncProblem) }
+    var syncProblemText: String? { RingWording.text(for: syncProblem, batteryIsLow: batteryIsLow) }
+
+    /// Whether the line of a sync that stopped early says to charge the ring first. Worked out each time it shows: the reading ages.
+    var batteryIsLow: Bool { BatteryStats.isLow(batteryAfterFailure, now: PhoneRingStore.wallNow()) }
 
     /// A sync runs, or a Sync now waits for a page to let the ring go.
     var isSyncing: Bool { syncFraction != nil || syncNowAsked }

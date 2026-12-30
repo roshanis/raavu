@@ -195,6 +195,11 @@ public enum FirstSetup {
 
         /// The one line while something is missing and no sync runs; what exactly is in `result`, behind `details`.
         public static let unfinished = "Keep the ring close to the phone and tap \(FirstSetup.syncAgain)."
+        /// `unfinished` where it belongs on the screen. Not above the line of a sync that stopped early, which ends with the same
+        /// step (`problemText`); `message` is a line shown in that one's place.
+        public func unfinishedLine(problem: SyncProblem?, message: String?) -> String? {
+            offersSync && (problem != .interrupted || message != nil) ? Self.unfinished : nil
+        }
         public static let details = "Details"
 
         /// The first paragraph under it: tonight. It says the same about the settings as `result`.
@@ -217,9 +222,9 @@ public enum FirstSetup {
     /// history, isn't known here.
     public static let partial = "Raavu couldn't complete every request to the ring. What arrived is saved."
 
-    /// A sync problem as setup says it. Two of them send the person to Choose my ring, which is on the Ring tab: here
-    /// the screen has a button of its own for it.
-    public static func problemText(_ problem: SyncProblem?) -> String? {
+    /// A sync problem as setup says it. Three of them send the person to a button on the Ring tab: here the screen has
+    /// its own. `batteryIsLow` as in `RingWording.text(for:batteryIsLow:)`.
+    public static func problemText(_ problem: SyncProblem?, batteryIsLow: Bool = false) -> String? {
         switch problem {
         case .anotherRingPaired?:
             return RingWording.anotherRingPaired(then: "tap \(chooseAnother) and choose it again.")
@@ -227,6 +232,8 @@ public enum FirstSetup {
             return RingWording.ringNotRecognised(then: "tap \(chooseAnother) and pick yours.")
         case .partial?:
             return partial
+        case .interrupted?:
+            return RingWording.interrupted(batteryIsLow: batteryIsLow, then: "tap \(syncAgain).")
         default:
             return RingWording.text(for: problem)
         }

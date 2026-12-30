@@ -794,11 +794,14 @@ extension RingWording {
 
     /// After "Apply logging settings to ring", when the ring's settings did not come back. Nil when the ring
     /// was not reached: the sync problem's own line is on the same card and says what to do, and a second
-    /// line would give other advice.
+    /// line would give other advice. After a sync that stopped early that line says what to do as well, so this
+    /// one says only what is missing.
     public static func settingsNotRead(after problem: SyncProblem?) -> String? {
         switch problem {
-        case nil, .partial?, .interrupted?:
+        case nil, .partial?:
             return "Raavu couldn't read the ring's settings. Keep the ring close to the phone and try again."
+        case .interrupted?:
+            return "Raavu couldn't read the ring's settings."
         case .notFound?, .ringNotRecognised?, .anotherRingPaired?, .bluetoothOff?, .bluetoothNotAllowed?,
              .noRingChosen?, .cannotOpenData?, .dataFromNewerVersion?:
             return nil
@@ -813,13 +816,25 @@ extension RingWording {
         "Raavu isn't allowed to use Bluetooth. Turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth."
     public static let noRingChosen = "Choose your ring first: tap Choose my ring."
     public static let partial = "Some readings are missing. The rest are saved. The next sync may recover more."
-    public static let interrupted = "The sync stopped early. What arrived is saved."
+    /// After a sync that reached the ring and then stopped: what to do next. It shows on Today and Trends too, so it names the tab
+    /// that has the button; the first setup has its own (`FirstSetup.problemText`).
+    public static let interrupted = interrupted(batteryIsLow: false, then: syncNowOnRingTab)
+    static let syncNowOnRingTab = "tap Sync now on the Ring tab."
+
+    /// `batteryIsLow`: charging comes first (RingKit's `BatteryStats.isLow`). The line doesn't say that this stopped the sync: the
+    /// app can't know that.
+    static func interrupted(batteryIsLow: Bool, then next: String) -> String {
+        "The sync stopped early. What arrived is saved. "
+            + (batteryIsLow ? "The ring's battery is low, so charge it. Then keep it close to the phone and \(next)"
+                            : "Keep the ring close to the phone and \(next)")
+    }
     public static let cannotOpenData = "Raavu couldn't open its ring data on this phone."
     public static let dataFromNewerVersion =
         "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
 
-    /// The line for a sync that did not finish, or nil when there is nothing to say.
-    public static func text(for problem: SyncProblem?) -> String? {
+    /// The line for a sync that did not finish, or nil when there is nothing to say. `batteryIsLow` changes only the line of a sync
+    /// that stopped early.
+    public static func text(for problem: SyncProblem?, batteryIsLow: Bool = false) -> String? {
         switch problem {
         case nil: return nil
         case .notFound?: return notFound
@@ -829,7 +844,7 @@ extension RingWording {
         case .bluetoothNotAllowed?: return bluetoothNotAllowed
         case .noRingChosen?: return noRingChosen
         case .partial?: return partial
-        case .interrupted?: return interrupted
+        case .interrupted?: return interrupted(batteryIsLow: batteryIsLow, then: syncNowOnRingTab)
         case .cannotOpenData?: return cannotOpenData
         case .dataFromNewerVersion?: return dataFromNewerVersion
         }

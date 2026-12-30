@@ -1020,6 +1020,25 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(stalled.fake.commands.last, .battery)
     }
 
+    /// The level is read first, so the line of a sync that stops after that can go by it (`BatteryStats.isLow`). A steps-only sync
+    /// reads none: the last one stands.
+    func testASyncThatStopsEarlyLeavesTheLevelItReadFirst() async throws {
+        let h = try SyncHarness()
+        let hourBefore = try XCTUnwrap(SyncFixture.start.minute.adding(minutes: -60))
+        try h.history.recordBattery(percent: 80, charging: false, at: hourBefore, source: "sync")
+        h.fake.script(.battery, [.uart(SyntheticRing.battery(BatteryStatus(percent: 21, charging: false)))])
+        h.fake.script(.hrLog(day: today), [.disconnect("link lost")])
+        let result = await h.run(SyncOptions(scope: .todayOnly))
+        XCTAssertEqual(result.failure, .disconnected("link lost"))
+        func newest() throws -> RingBatteryReading? { try h.history.newestBattery(now: SyncFixture.wall(after: h.fake.clock.elapsed).minute) }
+        XCTAssertEqual(try newest()?.percent, 21)
+        XCTAssertTrue(BatteryStats.isLow(try newest(), now: SyncFixture.wall(after: h.fake.clock.elapsed)))
+        h.fake.script(.activity(daysAgo: 0), [.disconnect("link lost")])
+        let steps = await h.run(SyncOptions.stepsOnly(yesterday: false, trigger: .manual))
+        XCTAssertEqual(steps.failure, .disconnected("link lost"))
+        XCTAssertEqual(try newest()?.percent, 21)
+    }
+
     func testALinkThatDropsDuringANightRequestStillEndsTheSync() async throws {
         // An extra cannot hide a lost link: the sync ends there, like any sync whose link drops.
         let h = try SyncHarness()

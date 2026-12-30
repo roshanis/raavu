@@ -340,9 +340,9 @@ private struct SetupFirstSync: View {
                 .tint(Ink.primary)
                 SetupNote(sync.readInWhole ? FirstSetup.laterSyncRunning : FirstSetup.canContinue)
             }
-            if sync.offersSync { SetupText(FirstSetup.FirstSync.unfinished) }
+            if let unfinished = sync.unfinishedLine(problem: ring.syncProblem, message: ring.message) { SetupText(unfinished) }
             if !sync.isRunning {
-                let problem = ring.message ?? FirstSetup.problemText(ring.syncProblem)
+                let problem = ring.message ?? FirstSetup.problemText(ring.syncProblem, batteryIsLow: ring.batteryIsLow)
                 if let problem { SetupProblem(problem) }
                 if ring.syncProblem == .bluetoothNotAllowed, ring.choiceMessage != RingWording.bluetoothNotAllowed,
                    let settings = URL(string: UIApplication.openSettingsURLString) {

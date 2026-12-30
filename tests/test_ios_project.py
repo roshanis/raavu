@@ -579,16 +579,16 @@ def test_the_store_empties_the_wal_file_after_each_write_and_reads_only_a_held_s
     assert "if reader?.database.connection.inTransaction != true { try? history.database.checkpointWAL() }" in restored
     assert restored.index("checkpointWAL()") < restored.index("dataChanged()") < restored.index("importPhoneBackup(")
     assert store.count("checkpointWAL()") == 3
-    # During a sync the four reads use the reader only while its read is still open (SQLite ends it itself
+    # During a sync the five reads use the reader only while its read is still open (SQLite ends it itself
     # after an I/O or memory error); otherwise they refuse, as without WAL.
     reads = _body(store, "private func readHistory() throws -> RingHistory")
     lines = [ln.strip() for ln in reads.strip("{}").splitlines() if ln.strip()]
     assert lines == ["guard syncing else { return history }", "guard readerHeld, let reader else { throw StoreError.busy }",
                      "guard reader.database.connection.inTransaction else {", "readerHeld = false",
                      "throw StoreError.busy", "}", "return reader"]
-    for name in ("func night(now: Date)", "func snapshot(now: Date", "func dashboardIndex(", "func dayPage("):
+    for name in ("func night(now: Date)", "func snapshot(now: Date", "func dashboardIndex(", "func dayPage(", "func newestBattery("):
         assert "let store = try readHistory()" in _body(store, name), name
-    assert store.count("try readHistory()") == 4
+    assert store.count("try readHistory()") == 5
 
 def test_the_debug_widget_file_and_gallery_are_simulator_only():
     model = _code(APP / "RingSyncModel.swift")
@@ -1156,6 +1156,11 @@ def test_trends_says_why_a_sync_did_not_finish():
             "let problem = ring.syncProblemText {" in " ".join(_code(APP / "RingSettingsSection.swift").split()))
     model = " ".join(_code(APP / "RingSyncModel.swift").split())
     assert "syncProblem = nil searched = false message = nil syncTask = Task {" in model
+    # A sync that stopped early goes by the ring's newest level, looked up once that sync has stored its own.
+    looked = "if result?.failure != nil { self.batteryAfterFailure = (try? await store.newestBattery()) ?? nil }"
+    assert model.index("let result = await store.sync(") < model.index(looked) < model.index("self.finish(result,")
+    assert "RingWording.text(for: syncProblem, batteryIsLow: batteryIsLow)" in model
+    assert "BatteryStats.isLow(batteryAfterFailure, now: PhoneRingStore.wallNow())" in model
     # The first setup has its own words where the usual ones point to the Ring tab, which it doesn't show.
     assert "FirstSetup.problemText(ring.syncProblem" in _code(APP / "SetupView.swift")
 

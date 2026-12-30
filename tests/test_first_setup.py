@@ -117,7 +117,7 @@ def test_what_the_first_sync_left_undone_is_said_and_never_blocks():
     # The states and words are FirstSetupTests'. The screen can be left at any time.
     first = _view("SetupFirstSync")
     assert "SetupFirstSync()" in _view("SetupSaved") and "FirstSetup.nextLines(ring.firstSync)" in _view("SetupSaved")
-    assert "if sync.offersSync { SetupText(FirstSetup.FirstSync.unfinished) }" in first
+    assert "if let unfinished = sync.unfinishedLine(problem: ring.syncProblem, message: ring.message) { SetupText(unfinished) }" in first
     assert "DisclosureGroup(FirstSetup.FirstSync.details, isExpanded: $showsDetails) { results(sync) }" in first
     main = _view("SetupRing")
     # The missing sync has the main button, and going on is still there beside it.
@@ -130,7 +130,7 @@ def test_what_the_first_sync_left_undone_is_said_and_never_blocks():
     assert "readInWhole: log.lastFullSync != nil" in _func("var firstSync: FirstSetup.FirstSync")
     # A steps-only read is not the first sync, and a problem that points to the Ring tab names the button here.
     assert "syncIsStepsOnly = stepsOnly" in MODEL and "stepsOnly: syncIsStepsOnly" in MODEL
-    assert "FirstSetup.problemText(ring.syncProblem" in SETUP and "syncProblemText" not in SETUP
+    assert "FirstSetup.problemText(ring.syncProblem, batteryIsLow: ring.batteryIsLow)" in SETUP and "syncProblemText" not in SETUP
 
 
 def test_the_example_touches_nothing_real():
