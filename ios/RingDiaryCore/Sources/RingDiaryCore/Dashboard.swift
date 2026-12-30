@@ -87,8 +87,8 @@ public enum DashboardWording {
     }
 
     /// The same while the line under the score counts the nights learned: no second count of other nights beside it.
-    public static let calibratingUncounted = "Calibrating · Readiness is a rough estimate for the first 3 nights"
-    public static let spokenCalibratingUncounted = "Calibrating. Readiness is a rough estimate for the first 3 nights."
+    public static let calibratingUncounted = "Calibrating · Readiness is a rough estimate for a few nights"
+    public static let spokenCalibratingUncounted = "Calibrating. Readiness is a rough estimate for a few nights."
 
     /// Trends without a day to show: on the first days, and after days without the ring.
     public static let noTrendsYet =

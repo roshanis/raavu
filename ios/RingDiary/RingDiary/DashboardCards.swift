@@ -248,7 +248,9 @@ struct ScoreHero: View {
     private var overnightLine: String? {
         guard let dayISO, usualWindowLoaded, let day = trends.first(where: { $0.iso == dayISO }) else { return nil }
         return OvernightChange.sentence(
-            readiness: scores.first?.score, parts: leadBlock?.parts.map { (name: $0.name, value: $0.value) } ?? [],
+            // Mid-sync the page can be newer than the trends: no credit then, since the night's words may be the older ones.
+            readiness: day.readiness == scores.first?.score ? day.readiness : nil,
+            parts: leadBlock?.parts.map { (name: $0.name, value: $0.value) } ?? [],
             flagged: leadBlock?.flagged ?? [], basis: leadBlock?.basis,
             learning: learning != nil, day: dayISO, asleepMinutes: day.asleepMinutes,
             nights: trends.map { OvernightChange.Night(iso: $0.iso, asleepMinutes: $0.asleepMinutes) },

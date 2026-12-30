@@ -210,7 +210,7 @@ final class UsualComparisonTests: XCTestCase {
             let line = unlike(now, earlier)?.line
             if day < 15 {
                 XCTAssertEqual(line, day == 8 ? "Different readings counted this time, so not compared"
-                                   : "Not compared yet: \(day - 8) of 7 days scored the same way")
+                                   : "Not compared yet: \(day - 8) of 7 days scored alike")
                 XCTAssertNil(usual(73, now, earlier))
             } else {
                 XCTAssertNil(line, "\(day)")
@@ -227,7 +227,7 @@ final class UsualComparisonTests: XCTestCase {
         let first = try XCTUnwrap(unlike(ranged, scored(Array(repeating: (92, all), count: 27))))
         XCTAssertEqual(first.line, "Scored in another way than before, so not compared")
         XCTAssertEqual(unlike(ranged, scored(Array(repeating: (92, all), count: 25) + Array(repeating: (99, ranged), count: 3)))?.line,
-                       "Not compared yet: 3 of 7 days scored the same way")
+                       "Not compared yet: 3 of 7 days scored alike")
         XCTAssertEqual(first.detail, "HRV balance is scored against your usual range now. It was scored another way on 27 of your last 27 scored days. "
                        + "Resting heart rate is scored against your usual range now. It was scored another way on 27 of your last 27 scored days. "
                        + "That alone can move the score, so it is not compared with your usual.")
@@ -285,7 +285,7 @@ final class UsualComparisonTests: XCTestCase {
         for n in 1...7 {
             let later = days(Array(repeating: (89, fixed), count: 14) + (0..<n).map { (92, $0 % 2 == 0 ? late : same) })
             XCTAssertEqual(UsualComparison.unlike(day: "2026-11-29", basis: late, points: later)?.line,
-                           n < 7 ? "Not compared yet: \(n) of 7 days scored the same way" : nil)
+                           n < 7 ? "Not compared yet: \(n) of 7 days scored alike" : nil)
         }
     }
 
@@ -673,7 +673,7 @@ final class UsualComparisonTests: XCTestCase {
         let six = scored(Array(repeating: (88, all), count: 6)) + [TrendScorePoint(iso: "2026-11-20", score: 88, parts: night)]
         for extra in [TrendScorePoint(iso: "2026-10-31", score: 88, parts: all), TrendScorePoint(iso: "2026-11-15", score: nil, parts: all),
                       TrendScorePoint(iso: "2026-11-29", score: 88, parts: all)] {
-            XCTAssertEqual(unlike(all, six + [extra])?.line, "Not compared yet: 6 of 7 days scored the same way", extra.iso)
+            XCTAssertEqual(unlike(all, six + [extra])?.line, "Not compared yet: 6 of 7 days scored alike", extra.iso)
         }
         XCTAssertNil(unlike(all, six + [TrendScorePoint(iso: "2026-11-01", score: 88, parts: all)]))
     }
