@@ -199,9 +199,11 @@ struct TodayView: View {
     /// The new day is being read: neither did that fail, nor does a sync keep the data to itself.
     private var readingNewDay: Bool { todayIsOver && !dash.failed && !dash.busy }
 
-    /// Coming back to the app reads the day list again. A page that was in front past midnight has no such read.
+    /// Coming back to the app reads the day list again (`refreshPhoneSummary` raises `phoneDataVersion`). A page that was in
+    /// front past midnight has no such read.
     private func readNewDay() {
-        if todayIsOver { dash.reload(store: ring.dashboardStore) }
+        guard todayIsOver else { return }
+        dash.reload(store: ring.dashboardStore, data: PageData(version: ring.phoneDataVersion, stepsReadAt: ring.stepsReadAt))
     }
 
     func shownMoment(now: Date) -> ShownMoment {

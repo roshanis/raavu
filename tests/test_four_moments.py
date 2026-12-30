@@ -236,7 +236,8 @@ def test_yesterdays_page_is_never_shown_as_this_mornings():
     assert "updating: readingNewDay || (" in content
     assert "private var readingNewDay: Bool { todayIsOver && !dash.failed && !dash.busy }" in TODAY
     # A page in front past midnight has no return to the app that would read the new day.
-    assert "if todayIsOver { dash.reload(store: ring.dashboardStore) }" in _body(TODAY, "private func readNewDay(")
+    reread = _body(TODAY, "private func readNewDay(")
+    assert "guard todayIsOver else { return }" in reread and "dash.reload(store: ring.dashboardStore, data: PageData(" in reread
 
 
 def test_the_last_night_card_waits_for_the_sync_in_the_morning():
