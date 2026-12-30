@@ -1321,9 +1321,9 @@ class TodayScreenEmulatorTest {
                 today == "2026-11-17" && selected == "2026-11-17"
             }
 
-            // 2. Time-zone jump at 2026-11-16 23:30 UTC:
-            //    America/Chicago = 2026-11-16 17:30 (Day moment) -> Asia/Kolkata = 2026-11-17 05:00 (Night moment).
-            controlledNow.set(unixSeconds(2026, 11, 16, 23, 30, "UTC"))
+            // 2. Time-zone jump at 2026-11-16 22:30 UTC:
+            //    America/Chicago = 2026-11-16 16:30 (Day moment) -> Asia/Kolkata = 2026-11-17 04:00 (Night moment).
+            controlledNow.set(unixSeconds(2026, 11, 16, 22, 30, "UTC"))
             TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
             scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = true) }
             composeRule.waitUntil(10_000L) {
