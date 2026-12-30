@@ -276,14 +276,17 @@ public enum AndroidWording {
     public static let backupStopConfirm = PhoneBackupWording.stopConfirm
     public static let backupStopCancel = PhoneBackupWording.stopCancel
     public static let backupFooterOn =
-        "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. Another backup on the same day takes the place of that day's copy only if this phone made it and it has at least as many readings; otherwise the earlier copy is kept under another name in the folder. Raavu never deletes anything in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+        "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes nothing else in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
     public static func backupSetAsideMessage(setAsideName: String) -> String {
-        "Today's earlier backup was kept as \(setAsideName), and the new copy was saved."
+        "An earlier backup was kept as \(setAsideName), and the new copy was saved."
+    }
+    public static func backupFailedKeptAs(_ setAsideName: String) -> String {
+        "The new backup couldn't be saved. Your earlier backup is still safe as \(setAsideName) in your backups folder. Tap Back up now to try again."
     }
     public static let backupConfigNewerVersion =
         "Your backup settings were saved by a newer version of Raavu, so this version can't read or change them. Update Raavu to use your backups again."
     public static let backupConfigUnreadable =
-        "Your backup settings couldn't be read, so Raavu stopped backups here instead of starting over with a new backup folder."
+        "Your backup settings couldn't be read, so Raavu stopped backups. Start backup settings again to choose a folder."
     public static let backupResetConfigButton = "Start backup settings again"
     public static let backupResetConfigConfirmTitle = "Start backup settings again?"
     public static let backupResetConfigConfirmMessage =
@@ -296,7 +299,7 @@ public enum AndroidWording {
     public static let backupFolderNumberMismatch =
         "This folder doesn't match the backups folder Raavu saved earlier, so nothing was written. Tap Choose another folder and pick the folder you want to use."
     public static let backupRecordSaveFailed =
-        "Today's backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full; another backup today will leave that copy untouched."
+        "Today's backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full; another backup today won't delete that copy."
     public static let backupNoSpaceOnPhone =
         "There isn't enough free space on this phone to save a backup. Free up space on this phone and tap Back up now again."
     public static let backupNoSpaceInFolder =
@@ -310,7 +313,7 @@ public enum AndroidWording {
     // Backup password creation & Keystore recovery wording
     public static let backupPasswordCreateTitle = "Choose a backup password"
     public static let backupPasswordCreateBody =
-        "This password locks every backup Raavu saves. Nobody can recover it, and without it your backups can't be opened on this phone or a new one. Keep it somewhere safe. Older days' copies already in your backups folder stay as they are and keep their old password."
+        "This password locks every backup Raavu saves. Nobody can recover it, and without it your backups can't be opened on this phone or a new one. Keep it somewhere safe. Older copies already in your backups folder stay as they are and keep their old password."
     public static let backupPasswordCreateCorruptBody =
         "Raavu couldn't read its saved backup key on this phone, so choose a new backup password. Nobody can recover it, and without it your new backups can't be opened on this phone or a new one. Older copies already in your backups folder stay as they are and keep their old password."
     public static let backupPasswordLabel = "Backup password"
@@ -378,9 +381,9 @@ public enum AndroidWording {
         case .macFolder:
             return "This is your Mac's backups folder. Make a new folder for this phone's backups and choose that one."
         case .otherOwnerFirst:
-            return "This folder already holds Raavu backups from another phone or an earlier install, so this phone doesn't save its copies there. Make a new folder for this phone's backups and choose that one."
+            return "This folder already holds Raavu backups that Raavu can't confirm as this phone's own, so it doesn't save its copies there. Make a new folder for this phone's backups and choose that one."
         case .otherOwnerLater:
-            return "Another phone or a new install is now saving backups in this folder, so this phone stopped. Choose another folder for this phone."
+            return "This folder holds Raavu backups that Raavu can't confirm as this phone's own, so this phone stopped saving there. Make a new folder for this phone's backups and choose that one."
         case .todayTaken:
             return "Raavu couldn't confirm that today's copy in this folder was saved by this install, so it was left as it is. Tap Back up now again tomorrow."
         case .busy:

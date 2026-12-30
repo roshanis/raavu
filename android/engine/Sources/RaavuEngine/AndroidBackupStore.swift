@@ -82,10 +82,6 @@ public struct AndroidBackupConfig: Codable, Equatable, Sendable {
     /// Marker folder UUID of the currently selected folder (when known), so a stale folder bridge
     /// pointing at a previously chosen folder is refused even before writing (Round 1 Point 5).
     public var selectedFolderNumber: String?
-    /// Number of readings (`samples + sleep_sessions`) in each written copy, keyed by
-    /// `"\(folder)|\(day)|\(fileSHA256)"`. Used so a smaller snapshot (or an earlier copy whose
-    /// reading count isn't known) never replaces today's copy and instead sets it aside.
-    public var writtenReadingCounts: [String: Int]?
 
     public init(
         kind: String = AndroidBackupConfig.kindValue,
@@ -96,8 +92,7 @@ public struct AndroidBackupConfig: Codable, Equatable, Sendable {
         state: PhoneBackupState = PhoneBackupState(),
         lastBackupKeyIdHex: String? = nil,
         lastBackupFolderUri: String? = nil,
-        selectedFolderNumber: String? = nil,
-        writtenReadingCounts: [String: Int]? = nil
+        selectedFolderNumber: String? = nil
     ) {
         self.kind = kind
         self.schema = schema
@@ -108,31 +103,6 @@ public struct AndroidBackupConfig: Codable, Equatable, Sendable {
         self.lastBackupKeyIdHex = lastBackupKeyIdHex
         self.lastBackupFolderUri = lastBackupFolderUri
         self.selectedFolderNumber = selectedFolderNumber
-        self.writtenReadingCounts = writtenReadingCounts
-    }
-
-    public static func readingCountKey(folder: String, day: String, fileSHA256: String) -> String {
-        "\(folder)|\(day)|\(fileSHA256)"
-    }
-
-    public func readingCount(for copy: WrittenCopy) -> Int? {
-        guard let sha = copy.fileSHA256, !sha.isEmpty else { return nil }
-        return writtenReadingCounts?[Self.readingCountKey(folder: copy.folder, day: copy.day, fileSHA256: sha)]
-    }
-
-    public mutating func recordReadingCount(_ count: Int, for copy: PhoneBackupState.Copy) {
-        guard let sha = copy.fileSHA256, !sha.isEmpty else { return }
-        var counts = writtenReadingCounts ?? [:]
-        counts[Self.readingCountKey(folder: copy.folder, day: copy.day, fileSHA256: sha)] = count
-        // Keep only entries still referenced by `state.written` so the map never grows unbounded.
-        let validKeys = Set(state.written.compactMap { entry -> String? in
-            guard let s = entry.fileSHA256, !s.isEmpty else { return nil }
-            return Self.readingCountKey(folder: entry.folder, day: entry.day, fileSHA256: s)
-        })
-        if !validKeys.isEmpty {
-            counts = counts.filter { validKeys.contains($0.key) }
-        }
-        writtenReadingCounts = counts
     }
 
     public var hasFolder: Bool {
@@ -443,26 +413,85 @@ private func isNoSpaceError(_ error: Error) -> Bool {
     return false
 }
 
-/// Optional extension for Android folder bridges (`JNIBackupFolderAccess` and tests) so
-/// `replace` also receives the verified digest and byte count of the new copy and refuses to
-/// delete the staged old copy until the final file under today's name matches both (Point 3).
+/// Android extension over `PhoneBackupFolderAccess` supporting:
+/// - streaming an existing backup file out of the folder into a private temporary file (Round 2 A1),
+/// - passing verified new-copy metadata and shared `PhoneBackupName.setAsideNames` into `replace`
+///   so `replace` stages visibly under a restorable set-aside name, verifies final bytes, and
+///   re-verifies the old copy before deletion (Round 2 A2–A4, B).
 public protocol AndroidVerifiedReplaceFolderAccess: PhoneBackupFolderAccess {
-    func setExpectedNewCopy(digest: String, bytes: Int64)
+    func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String])
+    func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws
 }
 
 private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAccess {
     private let base: any PhoneBackupFolderAccess
     private let lock = NSLock()
     private var _sawNoSpace = false
+    private var expectedTargetName: String?
+    private var expectedOldDigest: String?
+    private var expectedNewDigest: String?
+    private var expectedNewBytes: Int64 = -1
+    private var setAsideCandidates: Set<String> = []
+    private var movedOldToSetAside: String?
+    private var movedOldDigest: String?
+    private var movedOldBytes: Int64?
+    private var _keptSetAsideOnFailure: String?
 
     var sawNoSpace: Bool { lock.withLock { _sawNoSpace } }
+    var keptSetAsideOnFailure: String? { lock.withLock { _keptSetAsideOnFailure } }
 
     init(_ base: any PhoneBackupFolderAccess) {
         self.base = base
     }
 
-    func setExpectedNewCopy(digest: String, bytes: Int64) {
-        (base as? AndroidVerifiedReplaceFolderAccess)?.setExpectedNewCopy(digest: digest, bytes: bytes)
+    func configureExpectedWrite(
+        targetName: String,
+        oldDigest: String?,
+        newDigest: String,
+        newBytes: Int64,
+        setAsideNames: [String]
+    ) {
+        lock.withLock {
+            expectedTargetName = targetName
+            expectedOldDigest = oldDigest
+            expectedNewDigest = newDigest
+            expectedNewBytes = newBytes
+            setAsideCandidates = Set(setAsideNames)
+            movedOldToSetAside = nil
+            movedOldDigest = nil
+            movedOldBytes = nil
+            _keptSetAsideOnFailure = nil
+        }
+        (base as? AndroidVerifiedReplaceFolderAccess)?.setExpectedNewCopy(
+            digest: newDigest,
+            bytes: newBytes,
+            setAsideNames: setAsideNames
+        )
+    }
+
+    func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String]) {
+        lock.withLock {
+            expectedNewDigest = digest
+            expectedNewBytes = bytes
+            setAsideCandidates = Set(setAsideNames)
+        }
+        (base as? AndroidVerifiedReplaceFolderAccess)?.setExpectedNewCopy(
+            digest: digest,
+            bytes: bytes,
+            setAsideNames: setAsideNames
+        )
+    }
+
+    func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws {
+        guard let readable = base as? AndroidVerifiedReplaceFolderAccess else {
+            throw AndroidBackupFolderError.failed("copy_to_local_unsupported")
+        }
+        do {
+            try readable.copyToLocalFile(name, toPath: destPath, maxBytes: maxBytes)
+        } catch {
+            recordIfNoSpace(error)
+            throw error
+        }
     }
 
     private func recordIfNoSpace(_ error: Error) {
@@ -482,10 +511,107 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         do { try base.copy(localFile: path, to: name) } catch { recordIfNoSpace(error); throw error }
     }
     func rename(_ from: String, to: String) throws {
+        let cfg = lock.withLock {
+            (
+                targetName: expectedTargetName,
+                oldDigest: expectedOldDigest,
+                newDigest: expectedNewDigest,
+                newBytes: expectedNewBytes,
+                setAsides: setAsideCandidates,
+                movedSetAside: movedOldToSetAside,
+                movedDigest: movedOldDigest,
+                movedBytes: movedOldBytes
+            )
+        }
+        // Moving today's old copy out to a visible set-aside name on the set-aside path:
+        if let target = cfg.targetName, from == target, cfg.setAsides.contains(to) {
+            do {
+                try base.rename(from, to: to)
+                let movedDig = try? base.digest(of: to)
+                let movedSz = try? base.size(of: to)
+                lock.withLock {
+                    movedOldToSetAside = to
+                    movedOldDigest = movedDig
+                    movedOldBytes = movedSz
+                }
+                return
+            } catch {
+                recordIfNoSpace(error)
+                throw error
+            }
+        }
+        // Final rename into today's name on first-copy or set-aside path (Round 2 A3 + A4):
+        if let target = cfg.targetName, to == target, let wantDigest = cfg.newDigest, cfg.newBytes > 0 {
+            var renameSucceeded = false
+            do {
+                try base.rename(from, to: to)
+                renameSucceeded = true
+            } catch {
+                recordIfNoSpace(error)
+            }
+            let verified: Bool
+            if renameSucceeded {
+                let afterList = try? base.list()
+                let listedPresent = afterList?.contains(where: { $0.name == to }) == true
+                let liveSize = try? base.size(of: to)
+                let liveDigest = try? base.digest(of: to)
+                verified = listedPresent && liveSize == cfg.newBytes && liveDigest == wantDigest
+            } else {
+                verified = false
+            }
+            if verified {
+                return
+            }
+            // A4 + B: If the set-aside path already moved the old copy out to `setAside` and the
+            // final rename failed, try to give the old copy its name back ONLY if `to` is vacant
+            // and `setAside` still matches the exact digest & size we moved there (never touching
+            // a foreign or mutated file). If that fails, leave it visibly at `setAside` and record
+            // `setAside` so the error message names it.
+            if let setAside = cfg.movedSetAside {
+                let liveNames = (try? base.list()).map { Set($0.map(\.name)) }
+                var restored = false
+                if let liveNames, !liveNames.contains(to) {
+                    let wantOldDigest = cfg.oldDigest ?? cfg.movedDigest
+                    let liveOldDigest = try? base.digest(of: setAside)
+                    let liveOldBytes = try? base.size(of: setAside)
+                    let oldMatches = wantOldDigest != nil
+                        && liveOldDigest == wantOldDigest
+                        && (cfg.movedBytes == nil || liveOldBytes == cfg.movedBytes)
+                    if oldMatches, (try? base.rename(setAside, to: to)) != nil {
+                        let afterRestore = (try? base.list()).map { Set($0.map(\.name)) }
+                        if let afterRestore, afterRestore.contains(to), !afterRestore.contains(setAside) {
+                            restored = true
+                        }
+                    }
+                }
+                if !restored {
+                    lock.withLock { _keptSetAsideOnFailure = setAside }
+                }
+            }
+            throw AndroidBackupFolderError.failed("final_verify_failed")
+        }
         do { try base.rename(from, to: to) } catch { recordIfNoSpace(error); throw error }
     }
     func replace(_ name: String, with from: String, expecting digest: String) throws {
-        do { try base.replace(name, with: from, expecting: digest) } catch { recordIfNoSpace(error); throw error }
+        do {
+            try base.replace(name, with: from, expecting: digest)
+        } catch AndroidBackupFolderError.failed(let code) where code.hasPrefix("kept_as:") {
+            let setAside = String(code.dropFirst("kept_as:".count))
+            lock.withLock { _keptSetAsideOnFailure = setAside }
+            throw AndroidBackupFolderError.failed(code)
+        } catch {
+            recordIfNoSpace(error)
+            throw error
+        }
+        // A3 belt-and-suspenders verification of final file size & digest after replace returns.
+        let (wantDigest, wantBytes) = lock.withLock { (expectedNewDigest, expectedNewBytes) }
+        if let wantDigest, wantBytes > 0 {
+            let liveSize = try? base.size(of: name)
+            let liveDigest = try? base.digest(of: name)
+            guard liveSize == wantBytes, liveDigest == wantDigest else {
+                throw AndroidBackupFolderError.failed("final_verify_failed")
+            }
+        }
     }
     func size(of name: String) throws -> Int64 {
         do { return try base.size(of: name) } catch { recordIfNoSpace(error); throw error }
@@ -798,11 +924,6 @@ public enum AndroidBackupRuntime {
 
         let today = (WallMinute(instant: now, timeZone: zone)
             ?? AndroidRingStore.phoneNow(at: now, timeZone: zone).wall.minute).ringDay
-        recoverInterruptedReplace(
-            folderAccess: folderAccess,
-            owner: config.owner,
-            written: config.writtenCopies
-        )
         let checkResult = PhoneBackupSave.check(
             folderAccess,
             owner: config.owner,
@@ -1031,14 +1152,6 @@ public enum AndroidBackupRuntime {
                 problemMessage: blockedLine
             ))
         }
-        // Point 3c: If an earlier replace was interrupted by an app stop/crash while today's (or an
-        // earlier day's) proven copy was staged under a hidden `.replacing-N.tmp` name, rescue it
-        // back to its visible name BEFORE checking whether the DB is empty or starting a new backup.
-        recoverInterruptedReplace(
-            folderAccess: folderAccess,
-            owner: initialConfig.owner,
-            written: initialConfig.writtenCopies
-        )
         guard probeHasRingData(dbPath: trimmedDB, liveController: matchingController) else {
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
@@ -1151,13 +1264,19 @@ public enum AndroidBackupRuntime {
             ))
         }
 
-        // 2b. Judge the finished snapshot itself (never trust remembered phoneHasData):
-        //     count actual readings (`samples + sleep_sessions`) inside the verified `.db.gz`
-        //     snapshot. An empty snapshot writes nothing, keeps Last backup unchanged, and never
-        //     records a failure.
-        let snapshotReadingCount: Int
+        // 2b. Unpack the finished snapshot into a throwaway SQLite file inside workDir and verify
+        //     it holds real readings (never trusting remembered phoneHasData). An empty snapshot
+        //     writes nothing, leaves Last backup unchanged, and records no failure.
+        let newUnpackedURL = workDir.appendingPathComponent("new-snapshot-\(UUID().uuidString).db", isDirectory: false)
+        let removeNewUnpacked: () -> Void = {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                try? FileManager.default.removeItem(atPath: newUnpackedURL.path + suffix)
+            }
+        }
+        defer { removeNewUnpacked() }
+        let snapshotHasReadings: Bool
         do {
-            snapshotReadingCount = try inspectSnapshotReadingCount(gzipPath: copy.path, workDir: workDir)
+            snapshotHasReadings = try unpackAndCheckSnapshotHasReadings(gzipPath: copy.path, to: newUnpackedURL)
         } catch {
             recordFailure(storageDir: trimmedStorage, at: now)
             let noSpace = isNoSpaceError(error)
@@ -1168,7 +1287,7 @@ public enum AndroidBackupRuntime {
                 problemMessage: noSpace ? AndroidWording.backupNoSpaceOnPhone : AndroidWording.backupProblem(.notSaved)
             ))
         }
-        guard snapshotReadingCount > 0 else {
+        guard snapshotHasReadings else {
             return .success(BackupRunPayload(
                 saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
                 lastBackupText: currentLastText,
@@ -1176,6 +1295,33 @@ public enum AndroidBackupRuntime {
                 problemMessage: AndroidWording.backupProblem(.noData)
             ))
         }
+
+        // 2c. Round 2 A1: If today's copy already exists in the folder, prove BEFORE loading the
+        //     new locked copy into memory (so old and new locked copies NEVER coexist in RAM) that
+        //     the new snapshot holds every reading and night in today's earlier copy with no night
+        //     conflicts, using shared `importHistory` on the throwaway unpacked snapshot. In every
+        //     other case (adds a reading/night, night conflict, different password, unreadable, or
+        //     OOM), set the old copy aside instead of replacing it.
+        var mustSetAsideToday = false
+        var verifiedOldDigest: String? = nil
+        if checkPlan.replacesOwnCopy {
+            let verdict = evaluateCanReplaceTodayCopy(
+                folderAccess: folderAccess,
+                folderNumber: checkPlan.folder,
+                today: today,
+                written: initialConfig.writtenCopies,
+                newUnpackedDBPath: newUnpackedURL.path,
+                keyBytes: keyBytes,
+                now: now,
+                timeZone: zone,
+                sealer: sealer,
+                workDir: workDir
+            )
+            mustSetAsideToday = !verdict.canReplace
+            verifiedOldDigest = verdict.verifiedOldDigest
+        }
+        // Release the throwaway unpacked SQLite file immediately before Step 3b/3c loads RAM.
+        removeNewUnpacked()
 
         // 3a. Enforce the measured Android locked-backup memory cap BEFORE reading into RAM (Point 9).
         if copy.bytes > AndroidBackupStore.maxLockedPlainBackupBytes {
@@ -1290,37 +1436,46 @@ public enum AndroidBackupRuntime {
             ))
         }
 
-        // 4. Write locked copy into the chosen folder with full D3 read-back verification.
-        //    - Point 1: Only allow `skipIfUnchanged` when the day, folder, and password key ID
-        //      match AND today's copy has a known reading count that isn't larger than this snapshot.
-        //    - Point 2 (8200171535): If today's copy has more readings than this snapshot, or its
-        //      reading count isn't known, mark it with a differing damage tag on the working copy
-        //      list so shared `PhoneBackupSave.save` sets the old copy aside under a free restorable
-        //      name instead of replacing it.
+        // 4. Write locked copy into the chosen folder with full D3 + Round 2 A1–A4, D1 checks:
+        //    - A1: Replace today's copy ONLY when Step 2c proved the exact file (`verifiedOldDigest`)
+        //      is fully contained in this snapshot under the current password. Otherwise mark today's
+        //      entries with a differing damage tag on the working copy list so shared `PhoneBackupSave`
+        //      keeps the earlier copy visibly under a free `set-aside` name.
+        //    - D1: Allow `skipIfUnchanged` ONLY when the newest copy in the folder IS today's own
+        //      (so a date going back across time zones can never skip onto a later date's copy) and
+        //      day, folder, password key ID, and A1 continuity all match.
         let currentKeyIdHex = BackupLock.keyID(keyBytes).map { String(format: "%02x", $0) }.joined()
-        let todayKnownCopies = initialConfig.writtenCopies.filter {
-            $0.folder == checkPlan.folder && $0.day == today.iso
-        }
-        var anyTodayNeedsSetAside = false
         let writtenForSave: [WrittenCopy] = initialConfig.writtenCopies.map { existing in
             var copyEntry = existing
             if copyEntry.folder == checkPlan.folder && copyEntry.day == today.iso {
-                let recordedCount = initialConfig.readingCount(for: copyEntry)
-                if recordedCount == nil || snapshotReadingCount < recordedCount! {
-                    copyEntry.damage = "preserve-fewer-readings"
-                    anyTodayNeedsSetAside = true
+                let matchesVerified = !mustSetAsideToday
+                    && verifiedOldDigest != nil
+                    && copyEntry.fileSHA256 == verifiedOldDigest
+                if !matchesVerified {
+                    copyEntry.damage = "preserve-earlier-copy"
                 }
             }
             return copyEntry
         }
-        let canSkipUnchanged = initialConfig.state.lastBackupDay == today.iso
+        let latestInFolder = initialConfig.writtenCopies
+            .filter { $0.folder == checkPlan.folder }
+            .max(by: { $0.day < $1.day })
+        let canSkipUnchanged = latestInFolder?.day == today.iso
+            && initialConfig.state.lastBackupDay == today.iso
             && initialConfig.lastBackupKeyIdHex == currentKeyIdHex
             && initialConfig.lastBackupFolderUri == initialConfig.folderUri
-            && !todayKnownCopies.isEmpty
-            && !anyTodayNeedsSetAside
+            && !mustSetAsideToday
+            && verifiedOldDigest != nil
 
         let trackedAccess = NoSpaceTrackingFolderAccess(folderAccess)
-        trackedAccess.setExpectedNewCopy(digest: lockedCopy.sha256, bytes: lockedCopy.bytes)
+        let setAsideNames = PhoneBackupName(day: today).setAsideNames
+        trackedAccess.configureExpectedWrite(
+            targetName: checkPlan.name.fileName,
+            oldDigest: verifiedOldDigest,
+            newDigest: lockedCopy.sha256,
+            newBytes: lockedCopy.bytes,
+            setAsideNames: setAsideNames
+        )
         let saveResult = PhoneBackupSave.save(
             lockedCopy,
             day: today,
@@ -1356,7 +1511,6 @@ public enum AndroidBackupRuntime {
                     cfg.lastBackupKeyIdHex = currentKeyIdHex
                     cfg.lastBackupFolderUri = cfg.folderUri
                     cfg.selectedFolderNumber = saved.written.folder
-                    cfg.recordReadingCount(snapshotReadingCount, for: entry)
                 }
                 if folderChangedDuringWrite {
                     return .success(BackupRunPayload(
@@ -1400,6 +1554,17 @@ public enum AndroidBackupRuntime {
             ))
         case .failure(let problem):
             recordFailure(storageDir: trimmedStorage, at: now)
+            if let kept = trackedAccess.keptSetAsideOnFailure {
+                return .success(BackupRunPayload(
+                    saved: false,
+                    skippedUnchanged: false,
+                    replacedOwnCopy: false,
+                    setAsideName: kept,
+                    lastBackupText: currentLastText,
+                    problemCode: "not_saved",
+                    problemMessage: AndroidWording.backupFailedKeptAs(kept)
+                ))
+            }
             if problem == .notSaved && trackedAccess.sawNoSpace {
                 return .success(BackupRunPayload(
                     saved: false,
@@ -1788,101 +1953,15 @@ public enum AndroidBackupRuntime {
         return trailing.isEmpty
     }
 
-    /// Parses a hidden staging filename created by `SafBackupFolderBridge.replace` /
-    /// `LocalDirBackupFolderBridge.replace`: `".<backupName>.replacing-<n>.tmp"`.
-    static func baseBackupNameFromHiddenReplaceStaging(_ hiddenName: String) -> PhoneBackupName? {
-        guard hiddenName.hasPrefix("."), hiddenName.hasSuffix(".tmp") else { return nil }
-        let inner = String(hiddenName.dropFirst().dropLast(4))
-        guard let markerRange = inner.range(of: ".replacing-", options: .backwards) else { return nil }
-        let suffixDigits = inner[markerRange.upperBound...]
-        guard !suffixDigits.isEmpty, suffixDigits.allSatisfy({ $0.isASCII && $0.isNumber }) else {
-            return nil
-        }
-        let baseName = String(inner[..<markerRange.lowerBound])
-        return PhoneBackupName(baseName)
-    }
-
-    /// Rescues any proven copy of this install that was left under a hidden `.replacing-N.tmp`
-    /// name after an app stop/crash during replacement (Point 3c). Operates only after verifying
-    /// the folder marker belongs to this install, and never deletes any file.
-    private static func recoverInterruptedReplace(
-        folderAccess: any PhoneBackupFolderAccess,
-        owner: String,
-        written: [WrittenCopy]
-    ) {
-        guard !owner.isEmpty, !written.isEmpty,
-              let listing = try? folderAccess.list() else { return }
-        let names = listing.map(\.name)
-        let marker = folderAccess.readMarker(listed: names)
-        guard case .ready(writeMarker: false, let folderNumber) = PhoneBackupFolder.verdict(
-            names: names,
-            marker: marker,
-            owner: owner
-        ), let folderNumber, !folderNumber.isEmpty else {
-            return
-        }
-
-        var listedNames = Set(names)
-        for entry in listing {
-            guard let parsed = baseBackupNameFromHiddenReplaceStaging(entry.name),
-                  let stagedBytes = entry.bytes else { continue }
-            let matchingKnown = written.filter {
-                $0.folder == folderNumber
-                    && $0.day == parsed.day.iso
-                    && $0.bytes == stagedBytes
-                    && $0.fileSHA256?.isEmpty == false
-            }
-            guard !matchingKnown.isEmpty,
-                  let stagedDigest = try? folderAccess.digest(of: entry.name),
-                  matchingKnown.contains(where: { $0.fileSHA256 == stagedDigest }) else {
-                continue
-            }
-
-            let visibleName = parsed.fileName
-            if !listedNames.contains(visibleName) && !listedNames.contains(parsed.placeholderName) {
-                if (try? folderAccess.rename(entry.name, to: visibleName)) != nil {
-                    listedNames.remove(entry.name)
-                    listedNames.insert(visibleName)
-                }
-            } else if let visibleEntry = listing.first(where: { $0.name == visibleName }) {
-                // If both the visible file AND our proven hidden staged copy exist, check whether
-                // the visible file is already a proven copy of ours. If not, move the unproven
-                // visible file to a free set-aside name (never deleting it!) and restore our proven
-                // copy to the visible name.
-                let visibleMatchesWritten: Bool = {
-                    guard let vBytes = visibleEntry.bytes else { return false }
-                    let vKnown = written.filter {
-                        $0.folder == folderNumber && $0.day == parsed.day.iso && $0.bytes == vBytes && $0.fileSHA256?.isEmpty == false
-                    }
-                    guard !vKnown.isEmpty, let vDigest = try? folderAccess.digest(of: visibleName) else { return false }
-                    return vKnown.contains(where: { $0.fileSHA256 == vDigest })
-                }()
-                if !visibleMatchesWritten,
-                   let freeSetAside = parsed.setAsideNames.first(where: {
-                       !listedNames.contains($0) && !listedNames.contains("." + $0 + ".icloud")
-                   }) {
-                    if (try? folderAccess.rename(visibleName, to: freeSetAside)) != nil {
-                        listedNames.insert(freeSetAside)
-                        listedNames.remove(visibleName)
-                        if (try? folderAccess.rename(entry.name, to: visibleName)) != nil {
-                            listedNames.remove(entry.name)
-                            listedNames.insert(visibleName)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private static func recordFailure(storageDir: String, at now: Date) {
         _ = try? AndroidBackupStore.update(storageDir: storageDir) { cfg in
             cfg.state = cfg.state.recordingFailure(at: now)
         }
     }
 
-    private static func inspectSnapshotReadingCount(gzipPath: String, workDir: URL) throws -> Int {
-        let extractedURL = workDir.appendingPathComponent("inspect-snapshot-\(UUID().uuidString).db", isDirectory: false)
-        defer { try? FileManager.default.removeItem(at: extractedURL) }
+    /// Unpacks the finished `.db.gz` snapshot to `extractedURL` and checks whether it contains
+    /// at least one sample or sleep session.
+    private static func unpackAndCheckSnapshotHasReadings(gzipPath: String, to extractedURL: URL) throws -> Bool {
         let rc = gzipPath.withCString { src in
             extractedURL.path.withCString { dst in
                 raavu_gunzip_file(src, dst, AndroidBackupStore.maxRestoreFileBytes)
@@ -1894,7 +1973,130 @@ public enum AndroidBackupRuntime {
         let conn = try SQLiteConnection.openReadOnly(path: extractedURL.path)
         let samplesCount = try conn.scalar("SELECT COUNT(*) FROM samples")?.int ?? 0
         let sleepCount = try conn.scalar("SELECT COUNT(*) FROM sleep_sessions")?.int ?? 0
-        return samplesCount + sleepCount
+        return (samplesCount + sleepCount) > 0
+    }
+
+    /// Round 2 A1 (+ Addition 1): Checks whether today's existing copy in `folderAccess` can safely
+    /// be replaced by importing it into the throwaway unpacked copy of the new snapshot
+    /// (`newUnpackedDBPath`, NEVER the live database). Replaces ONLY when:
+    /// - today's copy is readable, matches a recorded `WrittenCopy` size & SHA-256, and opens with
+    ///   the current `keyBytes`, AND
+    /// - `RingDatabase.importHistory` adds 0 rows in ANY table (`report.rowsAdded == 0` — covering
+    ///   `samples`, `sleep_sessions`, `sleep_stages`, `raw_packets`, `sync_runs`, and `battery_log`),
+    ///   AND reports 0 night conflicts (`sleep_sessions.conflicts == 0`).
+    /// In every other case (adds any row in any table, night conflict, different password,
+    /// unreadable, or OOM), returns `canReplace: false` so today's old copy is kept visibly under
+    /// a `set-aside` name.
+    private static func evaluateCanReplaceTodayCopy(
+        folderAccess: any PhoneBackupFolderAccess,
+        folderNumber: String,
+        today: RingDay,
+        written: [WrittenCopy],
+        newUnpackedDBPath: String,
+        keyBytes: Data,
+        now: Date,
+        timeZone: TimeZone,
+        sealer: any BackupSealer,
+        workDir: URL
+    ) -> (canReplace: Bool, verifiedOldDigest: String?) {
+        guard let readable = folderAccess as? AndroidVerifiedReplaceFolderAccess else {
+            return (false, nil)
+        }
+        let knownToday = written.filter {
+            $0.folder == folderNumber && $0.day == today.iso && $0.fileSHA256?.isEmpty == false
+        }
+        guard !knownToday.isEmpty else { return (false, nil) }
+
+        let todayFileName = PhoneBackupName(day: today).fileName
+        let oldLockedURL = workDir.appendingPathComponent("old-copy-\(UUID().uuidString).locked", isDirectory: false)
+        var oldPlainURL: URL? = nil
+        defer {
+            try? FileManager.default.removeItem(at: oldLockedURL)
+            if let plain = oldPlainURL {
+                try? FileManager.default.removeItem(at: plain)
+            }
+        }
+
+        // 1. Copy today's existing locked file out of the folder and verify recorded size + digest.
+        do {
+            try readable.copyToLocalFile(
+                todayFileName,
+                toPath: oldLockedURL.path,
+                maxBytes: AndroidBackupStore.maxLockedBackupBytes
+            )
+        } catch {
+            return (false, nil)
+        }
+        var st = stat()
+        guard stat(oldLockedURL.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else {
+            return (false, nil)
+        }
+        let oldSize = Int64(st.st_size)
+        guard oldSize > 0,
+              oldSize <= AndroidBackupStore.maxLockedBackupBytes,
+              let oldDigest = try? PhoneBackupSave.fileDigest(at: oldLockedURL),
+              knownToday.contains(where: { $0.bytes == oldSize && $0.fileSHA256 == oldDigest }) else {
+            return (false, nil)
+        }
+
+        // 2. Unlock the old copy inside a narrow scope so all large `Data` buffers are freed
+        //    before `importHistory` or Step 3b/3c loads the new snapshot.
+        let unlockedToDisk: Bool = {
+            guard let lockedBytes = try? Data(contentsOf: oldLockedURL) else { return false }
+            guard BackupLock.isLocked(lockedBytes),
+                  let header = try? BackupLockHeader.read(lockedBytes),
+                  header.kind == .password else {
+                return false
+            }
+            let trackedOldSealer = OomTrackingBackupSealer(sealer)
+            guard let plainBytes = try? BackupLock.unlock(lockedBytes, key: keyBytes, sealer: trackedOldSealer) else {
+                return false
+            }
+            let isGzip = plainBytes.count >= 2 && plainBytes[0] == 0x1F && plainBytes[1] == 0x8B
+            let outURL = workDir.appendingPathComponent(
+                isGzip ? "old-plain-\(UUID().uuidString).db.gz" : "old-plain-\(UUID().uuidString).db",
+                isDirectory: false
+            )
+            do {
+                try AndroidDataGateBarrier.withAccess {
+                    try plainBytes.write(to: outURL, options: .atomic)
+                }
+                oldPlainURL = outURL
+                return true
+            } catch {
+                return false
+            }
+        }()
+        // Remove the locked old temp file right away before SQLite import opens anything.
+        try? FileManager.default.removeItem(at: oldLockedURL)
+        guard unlockedToDisk, let plainPath = oldPlainURL?.path else {
+            return (false, nil)
+        }
+
+        // 3. Import the unlocked old copy into the THROWAWAY unpacked new snapshot (never live DB!).
+        do {
+            let throwawayDB = try RingDatabase(path: newUnpackedDBPath)
+            // Clear any prior import ledger rows on the throwaway copy ONLY so `importHistory`
+            // always inspects actual `samples` and `sleep_sessions` rows rather than short-circuiting.
+            if (try? throwawayDB.connection.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='phone_imports'")?.int) == 1 {
+                try? throwawayDB.connection.execute("DELETE FROM phone_imports")
+            }
+            let minute = WallMinute(instant: now, timeZone: timeZone)
+                ?? AndroidRingStore.phoneNow(at: now, timeZone: timeZone).wall.minute
+            let report = try throwawayDB.importHistory(
+                fromBackupAt: plainPath,
+                now: minute,
+                kind: HistoryImport.phoneBackupKind
+            )
+            let nightsConflicts = report.tables["sleep_sessions"]?.conflicts ?? 0
+            let canReplace = !report.alreadyImported
+                && report.rowsAdded == 0
+                && nightsConflicts == 0
+            return (canReplace, canReplace ? oldDigest : nil)
+        } catch {
+            return (false, nil)
+        }
     }
 
     private static func probeHasRingData(dbPath: String, liveController: AndroidSyncController?) -> Bool {

@@ -273,6 +273,12 @@ enum class BackupPasswordPromptKind {
  */
 data class BackupRestoreUiState(
     val backupBusy: Boolean = false,
+    /**
+     * True ONLY while a backup copy is actively being written and verified (never while checking a
+     * newly picked folder, stopping backups, or starting backup settings again). Controls the
+     * `"Saving a backup…"` progress line, while [backupBusy] keeps backup buttons disabled.
+     */
+    val backupSaving: Boolean = false,
     val backupProblem: String? = null,
     val backupNote: String? = null,
     val backupLastTextOverride: String? = null,
@@ -301,6 +307,22 @@ object BackupAndRestoreHost {
         Thread(r, "raavu-backup-restore").apply { isDaemon = true }
     }
     internal var keyStoreFactory: () -> BackupKeyStoreAccess = { BackupKeyStore() }
+    internal var updateSettingsForReset: (String, String) -> EngineResult<local.example.raavu.engine.SettingsSnapshot> =
+        { storageDir, patchJson -> RaavuSyncHost.engineClient.updateSettings(storageDir, patchJson) }
+    internal var checkBackupFolderCall: (String, String, String, String, String, BackupFolderCallbacks) -> EngineResult<local.example.raavu.engine.BackupFolderCheckResult> =
+        { storageDir, dbPath, folderUri, folderName, tzId, bridge ->
+            RaavuSyncHost.engineClient.checkBackupFolder(storageDir, dbPath, folderUri, folderName, tzId, bridge)
+        }
+    internal var stopBackupsCall: (String) -> EngineResult<local.example.raavu.engine.BackupStopResult> =
+        { storageDir -> RaavuSyncHost.engineClient.stopBackups(storageDir) }
+    internal var runBackupCall: (String, String, String, String, Boolean, String, ByteArray, ByteArray, Int, BackupFolderCallbacks, BackupSealerCallbacks) -> EngineResult<local.example.raavu.engine.BackupRunResult> =
+        { storageDir, dbPath, folderUri, tzId, use24h, localeId, keyBytes, saltBytes, rounds, bridge, sealer ->
+            RaavuSyncHost.engineClient.runBackup(storageDir, dbPath, folderUri, tzId, use24h, localeId, keyBytes, saltBytes, rounds, bridge, sealer)
+        }
+    internal var folderBridgeFactory: (Context, String, Boolean) -> BackupFolderCallbacks? =
+        { ctx, uriString, allowLocal -> RestoreFileStaging.folderBridgeForUri(ctx, uriString, allowLocal) }
+    internal var releaseUnusedTreePermissions: (Context, String?) -> Boolean =
+        { ctx, keepUri -> RestoreFileStaging.releaseUnusedPersistedTreePermissions(ctx, keepUri = keepUri) }
 
     private val stateLock = Any()
     private val listeners = CopyOnWriteArraySet<(BackupRestoreUiState) -> Unit>()
@@ -573,39 +595,66 @@ object BackupAndRestoreHost {
         localeId: String,
         allowLocal: Boolean
     ) {
+        val appCtx = context.applicationContext
+        val uriString = uri.toString()
+        handlePickedBackupFolderUri(
+            appCtx = appCtx,
+            storageDir = storageDir,
+            dbPath = dbPath,
+            uriString = uriString,
+            onStarted = {
+                if (uri.scheme == "content") {
+                    try {
+                        appCtx.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                    } catch (_: SecurityException) {
+                    }
+                }
+            },
+            folderNameProvider = { RestoreFileStaging.folderDisplayName(appCtx, uri) },
+            releaseIfRejected = {
+                if (uri.scheme == "content" && uriString != previousFolderUri) {
+                    RestoreFileStaging.releasePersistedTreePermission(appCtx, uri)
+                }
+            },
+            tzId = tzId,
+            use24h = use24h,
+            localeId = localeId,
+            allowLocal = allowLocal
+        )
+    }
+
+    internal fun handlePickedBackupFolderUri(
+        appCtx: Context,
+        storageDir: File,
+        dbPath: String,
+        uriString: String,
+        onStarted: () -> Unit = {},
+        folderNameProvider: () -> String,
+        releaseIfRejected: () -> Unit,
+        tzId: String,
+        use24h: Boolean,
+        localeId: String,
+        allowLocal: Boolean
+    ) {
         if (isEraseBlocked()) return
         val started = synchronized(stateLock) {
             if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
-                state = state.copy(backupBusy = true, backupProblem = null, backupNote = null)
+                state = state.copy(backupBusy = true, backupSaving = false, backupProblem = null, backupNote = null)
                 true
             }
         }
         if (!started) return
         val snapshotAfterStart = state
         for (l in listeners) l(snapshotAfterStart)
-
-        val appCtx = context.applicationContext
-        val uriString = uri.toString()
-        if (uri.scheme == "content") {
-            try {
-                appCtx.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            } catch (_: SecurityException) {
-            }
-        }
-
-        fun releaseIfRejected() {
-            if (uri.scheme == "content" && uriString != previousFolderUri) {
-                RestoreFileStaging.releasePersistedTreePermission(appCtx, uri)
-            }
-        }
+        onStarted()
 
         executor.execute {
-            val folderName = RestoreFileStaging.folderDisplayName(appCtx, uri)
-            val bridge = RestoreFileStaging.folderBridgeForUri(appCtx, uriString, allowLocal)
+            val folderName = folderNameProvider()
+            val bridge = folderBridgeFactory(appCtx, uriString, allowLocal)
             if (bridge == null) {
                 releaseIfRejected()
                 updateState {
@@ -616,13 +665,13 @@ object BackupAndRestoreHost {
                 }
                 return@execute
             }
-            val check = RaavuSyncHost.engineClient.checkBackupFolder(
-                storageDir = storageDir.absolutePath,
-                dbPath = dbPath,
-                folderUri = uriString,
-                folderName = folderName,
-                timeZoneId = tzId,
-                folderHost = bridge
+            val check = checkBackupFolderCall(
+                storageDir.absolutePath,
+                dbPath,
+                uriString,
+                folderName,
+                tzId,
+                bridge
             )
             when (check) {
                 is EngineResult.Failure -> {
@@ -686,7 +735,7 @@ object BackupAndRestoreHost {
         val started = synchronized(stateLock) {
             if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
-                state = state.copy(backupBusy = true, backupProblem = null, backupNote = null)
+                state = state.copy(backupBusy = true, backupSaving = false, backupProblem = null, backupNote = null)
                 true
             }
         }
@@ -814,6 +863,7 @@ object BackupAndRestoreHost {
         saltBytes: ByteArray,
         rounds: Int
     ) {
+        updateState { it.copy(backupBusy = true, backupSaving = true) }
         val delayMs = TodayTestOverrides.backupDelayMs
         if (delayMs > 0L) {
             try {
@@ -821,33 +871,35 @@ object BackupAndRestoreHost {
             } catch (_: InterruptedException) {
             }
         }
-        val bridge = RestoreFileStaging.folderBridgeForUri(appCtx, folderUriString, allowLocal)
+        val bridge = folderBridgeFactory(appCtx, folderUriString, allowLocal)
         if (bridge == null) {
             updateState {
                 it.copy(
                     backupBusy = false,
+                    backupSaving = false,
                     backupProblem = "Raavu can't reach your backups folder. Tap Choose another folder and pick it again."
                 )
             }
             return
         }
-        val res = RaavuSyncHost.engineClient.runBackup(
-            storageDir = storageDir,
-            dbPath = dbPath,
-            folderUri = folderUriString,
-            timeZoneId = tzId,
-            use24HourClock = use24h,
-            localeId = localeId,
-            keyBytes = keyBytes,
-            saltBytes = saltBytes,
-            rounds = rounds,
-            folderHost = bridge,
-            sealerHost = JcaBackupSealerCallbacks()
+        val res = runBackupCall(
+            storageDir,
+            dbPath,
+            folderUriString,
+            tzId,
+            use24h,
+            localeId,
+            keyBytes,
+            saltBytes,
+            rounds,
+            bridge,
+            JcaBackupSealerCallbacks()
         )
         updateState { cur ->
             when (res) {
                 is EngineResult.Failure -> cur.copy(
                     backupBusy = false,
+                    backupSaving = false,
                     backupProblem = res.error.message,
                     backupNote = null
                 )
@@ -856,6 +908,7 @@ object BackupAndRestoreHost {
                     val nextSeq = cur.settingsReloadSeq + 1L
                     cur.copy(
                         backupBusy = false,
+                        backupSaving = false,
                         backupProblem = if (data.saved) null else data.problemMessage,
                         backupNote = if (data.saved) data.statusMessage else null,
                         backupLastTextOverride = if (data.saved) data.lastBackupText else cur.backupLastTextOverride,
@@ -927,6 +980,7 @@ object BackupAndRestoreHost {
             synchronized(stateLock) { pendingBackupFolderUri = null }
             updateState {
                 it.copy(
+                    backupSaving = true,
                     activePasswordPrompt = BackupPasswordPromptKind.NONE,
                     backupKeyFileCorrupt = false,
                     passwordDialogError = null
@@ -1005,6 +1059,7 @@ object BackupAndRestoreHost {
                     synchronized(stateLock) { pendingBackupFolderUri = null }
                     updateState {
                         it.copy(
+                            backupSaving = true,
                             activePasswordPrompt = BackupPasswordPromptKind.NONE,
                             backupKeyFileCorrupt = false,
                             passwordDialogError = null
@@ -1046,7 +1101,7 @@ object BackupAndRestoreHost {
         val started = synchronized(stateLock) {
             if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
-                state = state.copy(backupBusy = true)
+                state = state.copy(backupBusy = true, backupSaving = false)
                 true
             }
         }
@@ -1057,12 +1112,12 @@ object BackupAndRestoreHost {
         val appCtx = context.applicationContext
         executor.execute {
             if (isEraseBlocked()) {
-                updateState { it.copy(backupBusy = false) }
+                updateState { it.copy(backupBusy = false, backupSaving = false) }
                 return@execute
             }
-            val res = RaavuSyncHost.engineClient.stopBackups(storageDir.absolutePath)
+            val res = stopBackupsCall(storageDir.absolutePath)
             if (res is EngineResult.Success && res.data.stopped) {
-                RestoreFileStaging.releaseAllPersistedTreePermissions(appCtx)
+                releaseUnusedTreePermissions(appCtx, null)
             }
             updateState { cur ->
                 when {
@@ -1097,7 +1152,7 @@ object BackupAndRestoreHost {
         val started = synchronized(stateLock) {
             if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
-                state = state.copy(backupBusy = true, backupProblem = null, backupNote = null)
+                state = state.copy(backupBusy = true, backupSaving = false, backupProblem = null, backupNote = null)
                 true
             }
         }
@@ -1111,12 +1166,15 @@ object BackupAndRestoreHost {
                 updateState { it.copy(backupBusy = false) }
                 return@execute
             }
-            val res = RaavuSyncHost.engineClient.updateSettings(
-                storageDir = storageDir.absolutePath,
-                patchJson = """{"action":"reset_backup_config"}"""
+            val res = updateSettingsForReset(
+                storageDir.absolutePath,
+                """{"action":"reset_backup_config"}"""
             )
-            if (res is EngineResult.Success) {
-                RestoreFileStaging.releaseAllPersistedTreePermissions(appCtx)
+            if (res is EngineResult.Success && res.data.backups.configProblemCode == null) {
+                // Round 2 D2: If raavu-backups.json turned out to be readable after all and kept
+                // its folder, preserve that folder's persisted SAF access instead of releasing it.
+                val keptFolderUri = res.data.backups.folderUri?.takeIf { res.data.backups.hasFolder }
+                releaseUnusedTreePermissions(appCtx, keptFolderUri)
             }
             updateState { cur ->
                 when (res) {

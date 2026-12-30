@@ -1064,6 +1064,7 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
     private let mReadMarkerBytes: jmethodID
     private let mCreate: jmethodID
     private let mCopyLocalFile: jmethodID
+    private let mCopyToLocalFile: jmethodID
     private let mRename: jmethodID
     private let mReplace: jmethodID
     private let mSizeOf: jmethodID
@@ -1071,11 +1072,13 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
     private let expectedLock = NSLock()
     private var expectedNewDigest: String?
     private var expectedNewBytes: Int64 = -1
+    private var expectedSetAsideNames: [String] = []
 
-    func setExpectedNewCopy(digest: String, bytes: Int64) {
+    func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String]) {
         expectedLock.withLock {
             expectedNewDigest = digest
             expectedNewBytes = bytes
+            expectedSetAsideNames = setAsideNames
         }
     }
 
@@ -1101,8 +1104,9 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
               let mReadMarkerBytes = find("readMarkerBytes", "()[B"),
               let mCreate = find("create", "(Ljava/lang/String;[B)Ljava/lang/String;"),
               let mCopyLocalFile = find("copyLocalFile", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+              let mCopyToLocalFile = find("copyToLocalFile", "(Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;"),
               let mRename = find("rename", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
-              let mReplace = find("replace", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;"),
+              let mReplace = find("replace", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J[Ljava/lang/String;)Ljava/lang/String;"),
               let mSizeOf = find("sizeOf", "(Ljava/lang/String;)J"),
               let mDigestOf = find("digestOf", "(Ljava/lang/String;)Ljava/lang/String;") else {
             table.DeleteGlobalRef(env, globalRef)
@@ -1116,6 +1120,7 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
         self.mReadMarkerBytes = mReadMarkerBytes
         self.mCreate = mCreate
         self.mCopyLocalFile = mCopyLocalFile
+        self.mCopyToLocalFile = mCopyToLocalFile
         self.mRename = mRename
         self.mReplace = mReplace
         self.mSizeOf = mSizeOf
@@ -1131,7 +1136,7 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
     private func withLocalFrame<T>(_ body: (UnsafeMutablePointer<JNIEnv?>, JNINativeInterface) -> T) -> T? {
         JVMThreadAttachment.withEnv(vm: vm) { env -> T? in
             guard let table = env.pointee?.pointee else { return nil }
-            guard table.PushLocalFrame(env, 16) == JNI_OK else { return nil }
+            guard table.PushLocalFrame(env, 32) == JNI_OK else { return nil }
             defer { _ = table.PopLocalFrame(env, nil) }
             return body(env, table)
         } ?? nil
@@ -1215,6 +1220,23 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
         }
     }
 
+    func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws {
+        let err: String? = withLocalFrame { env, table -> String? in
+            guard let jName = makeJString(name, env: env, table: table),
+                  let jDest = makeJString(destPath, env: env, table: table) else {
+                return "jni_oom"
+            }
+            let args = [jvalue(l: jName), jvalue(l: jDest), jvalue(j: jlong(maxBytes))]
+            let obj = args.withUnsafeBufferPointer { table.CallObjectMethodA(env, hostGlobalRef, mCopyToLocalFile, $0.baseAddress) }
+            if clearException(env, table: table) { return "jni_exception" }
+            return readOptionalJString(obj, env: env, table: table)
+        } ?? "jni_attach_failed"
+        if let err {
+            if err == "no_space" { throw AndroidBackupFolderError.noSpace }
+            throw AndroidBackupFolderError.failed(err)
+        }
+    }
+
     func rename(_ from: String, to: String) throws {
         let err: String? = withLocalFrame { env, table -> String? in
             guard let jFrom = makeJString(from, env: env, table: table),
@@ -1230,16 +1252,29 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
     }
 
     func replace(_ name: String, with from: String, expecting digest: String) throws {
-        let (newDigest, newBytes) = expectedLock.withLock { (expectedNewDigest, expectedNewBytes) }
-        guard let newDigest, !newDigest.isEmpty, newBytes > 0 else {
+        let (newDigest, newBytes, setAsides) = expectedLock.withLock {
+            (expectedNewDigest, expectedNewBytes, expectedSetAsideNames)
+        }
+        guard let newDigest, !newDigest.isEmpty, newBytes > 0, !setAsides.isEmpty else {
             throw AndroidBackupFolderError.failed("missing_expected_new_copy")
         }
         let err: String? = withLocalFrame { env, table -> String? in
             guard let jName = makeJString(name, env: env, table: table),
                   let jFrom = makeJString(from, env: env, table: table),
                   let jOldDigest = makeJString(digest, env: env, table: table),
-                  let jNewDigest = makeJString(newDigest, env: env, table: table) else {
+                  let jNewDigest = makeJString(newDigest, env: env, table: table),
+                  let stringClass = "java/lang/String".withCString({ table.FindClass(env, $0) }),
+                  let jSetAsides = table.NewObjectArray(env, jsize(setAsides.count), stringClass, nil) else {
+                _ = clearException(env, table: table)
                 return "jni_oom"
+            }
+            for (idx, candidate) in setAsides.enumerated() {
+                guard let jCandidate = makeJString(candidate, env: env, table: table) else {
+                    _ = clearException(env, table: table)
+                    return "jni_oom"
+                }
+                table.SetObjectArrayElement(env, jSetAsides, jsize(idx), jCandidate)
+                if clearException(env, table: table) { return "jni_exception" }
             }
             let args = [
                 jvalue(l: jName),
@@ -1247,6 +1282,7 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
                 jvalue(l: jOldDigest),
                 jvalue(l: jNewDigest),
                 jvalue(j: jlong(newBytes)),
+                jvalue(l: jSetAsides),
             ]
             let obj = args.withUnsafeBufferPointer { table.CallObjectMethodA(env, hostGlobalRef, mReplace, $0.baseAddress) }
             if clearException(env, table: table) { return "jni_exception" }

@@ -1511,8 +1511,21 @@ class BackupRestoreDeleteEmulatorTest {
                     persistedTreeUri?.startsWith("content://") == true
                 )
 
-                // 2. Add a new day of synthetic readings and run a second backup the SAME DAY -> SafBackupFolderBridge.replace!
-                seedRealSyncDatabase(context, "2026-11-17")
+                // 2. Append new synthetic readings to the existing DB (normal same-day growth holding
+                //    everything in the first copy) -> exercises real SafBackupFolderBridge.replace!
+                val liveDb = SampleDataSupport.syncDatabaseFile(context)
+                android.database.sqlite.SQLiteDatabase.openDatabase(
+                    liveDb.absolutePath,
+                    null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+                ).use { sq ->
+                    sq.execSQL("INSERT OR REPLACE INTO samples (kind, ts, value) VALUES ('hr', '2026-11-17T08:05', 73)")
+                    sq.execSQL("INSERT OR REPLACE INTO samples (kind, ts, value) VALUES ('steps', '2026-11-17T08:00', 420)")
+                }
+                assertTrue(
+                    "Failed to refresh sync host after appending readings",
+                    RaavuSyncHost.resetAndReconfigure(context) is EngineResult.Success
+                )
 
                 composeRule.onNodeWithTag("backup_now_button").performScrollTo().performClick()
                 composeRule.waitUntil(35_000L) {
@@ -1552,7 +1565,7 @@ class BackupRestoreDeleteEmulatorTest {
                         composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isNotEmpty()
                 }
                 composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
-                    .assertTextContains("another phone or an earlier install", substring = true)
+                    .assertTextContains("can't confirm as this phone's own", substring = true)
                 // Previous chosen folder stays selected, and other install's folder is untouched.
                 composeRule.onNodeWithTag("backup_folder_row").performScrollTo()
                     .assertTextContains(newFolderName, substring = true)
@@ -1849,7 +1862,10 @@ class BackupRestoreDeleteEmulatorTest {
             openSettingsFromMainTabs()
             composeRule.onNodeWithTag("backup_config_problem_row").performScrollTo()
                 .assertIsDisplayed()
-                .assertTextContains("Your backup settings couldn't be read", substring = true)
+                .assertTextContains(
+                    "Your backup settings couldn't be read, so Raavu stopped backups. Start backup settings again to choose a folder.",
+                    substring = true
+                )
             composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo()
                 .assertIsNotEnabled()
             assertEquals("Damaged raavu-backups.json must not be silently replaced before confirmation", damagedText, cfgFile.readText())
@@ -1874,17 +1890,139 @@ class BackupRestoreDeleteEmulatorTest {
         savedDamaged.delete()
         cfgFile.delete()
 
-        // 3. Point 9 (emulator heap limit): 32 MiB locked round-trip works cleanly with 2x-heap
-        //    direct AES-GCM sealing, and a >32 MiB locked file is refused cleanly in Restore UI!
+        // 3. Point 9 & Round 2 A1 (192 MiB emulator heap limit):
+        //    (a) Exact 32 MiB direct AES-GCM seal + open round-trip works cleanly.
+        //    (b) End-to-end A1 replace backup near the 32 MiB limit (~31.5 MiB locked old copy
+        //        copied out, unlocked, and checked via RingDatabase.importHistory BEFORE the
+        //        ~31.5 MiB new snapshot is read and sealed) proves old and new locked copies never
+        //        coexist in JVM/native RAM on the 192 MiB emulator.
+        //    (c) A >32 MiB locked file is refused cleanly in Restore UI before asking for password.
+        val runtime = Runtime.getRuntime()
+        val maxHeapMiB = runtime.maxMemory() / (1024.0 * 1024.0)
         val sealer = JcaBackupSealerCallbacks()
         val testKey = ByteArray(BackupCrypto.KEY_BYTES) { (it + 9).toByte() }
+        val testSalt = ByteArray(BackupCrypto.SALT_BYTES) { (it + 3).toByte() }
         val testAad = "RRBK-32mb-emulator-check".toByteArray()
-        val exact32MiB = ByteArray(32 * 1024 * 1024) { (it and 0x7F).toByte() }
-        val sealed32MiB = sealer.seal(exact32MiB, testKey, testAad)
-        assertNotNull("Expected 32 MiB locked backup seal to succeed on emulator heap", sealed32MiB)
-        val opened32MiB = sealer.open(sealed32MiB!!, testKey, testAad)
-        assertNotNull("Expected 32 MiB locked backup open to succeed on emulator heap", opened32MiB)
-        assertEquals(exact32MiB.size, opened32MiB!!.size)
+        run {
+            val exact32MiB = ByteArray(32 * 1024 * 1024) { (it and 0x7F).toByte() }
+            val sealed32MiB = sealer.seal(exact32MiB, testKey, testAad)
+            assertNotNull("Expected 32 MiB locked backup seal to succeed on emulator heap", sealed32MiB)
+            val opened32MiB = sealer.open(sealed32MiB!!, testKey, testAad)
+            assertNotNull("Expected 32 MiB locked backup open to succeed on emulator heap", opened32MiB)
+            assertEquals(exact32MiB.size, opened32MiB!!.size)
+        }
+        System.gc()
+
+        // (b) Real end-to-end A1 replace through JNI + AndroidBackupRuntime.runBackup at ~31.5 MiB.
+        val a1WorkDir = File(context.cacheDir, "a1-32mib-replace-test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val a1FolderDir = newExternalTempDir(context, "ext-a1-32mib-folder")
+        try {
+            val a1DbFile = File(a1WorkDir, "ring.db")
+            val seededSrc = seedRealSyncDatabase(context, SAMPLE_DAY)
+            seededSrc.copyTo(a1DbFile, overwrite = true)
+            // Pad ring.db with 31 MiB of incompressible random bytes in an auxiliary table so
+            // RingDatabase.writeBackup produces a ~31.1 MiB .db.gz and BackupLock.lock produces a
+            // ~31.1 MiB locked RRBK file right near AndroidBackupStore.maxLockedBackupBytes (32 MiB).
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                a1DbFile.absolutePath,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+            ).use { sq ->
+                sq.execSQL("CREATE TABLE IF NOT EXISTS _a1_size_pad (id INTEGER PRIMARY KEY, payload BLOB)")
+                val rng = java.util.Random(42L)
+                val chunk = ByteArray(1024 * 1024)
+                val stmt = sq.compileStatement("INSERT INTO _a1_size_pad (payload) VALUES (?)")
+                sq.beginTransaction()
+                try {
+                    for (i in 0 until 31) {
+                        rng.nextBytes(chunk)
+                        stmt.clearBindings()
+                        stmt.bindBlob(1, chunk)
+                        stmt.executeInsert()
+                    }
+                    sq.setTransactionSuccessful()
+                } finally {
+                    sq.endTransaction()
+                    stmt.close()
+                }
+            }
+            val a1Bridge = LocalDirBackupFolderBridge(a1FolderDir)
+            val a1FolderUri = Uri.fromFile(a1FolderDir).toString()
+            val selRes = RaavuSyncHost.engineClient.checkBackupFolder(
+                storageDir = a1WorkDir.absolutePath,
+                dbPath = a1DbFile.absolutePath,
+                folderUri = a1FolderUri,
+                folderName = "A1-32MiB",
+                timeZoneId = TIME_ZONE_CHICAGO,
+                folderHost = a1Bridge
+            )
+            assertTrue("Expected A1 32 MiB folder select to succeed: $selRes", selRes is EngineResult.Success && selRes.data.accepted)
+
+            val tFirstStart = android.os.SystemClock.elapsedRealtime()
+            val firstRun = RaavuSyncHost.engineClient.runBackup(
+                storageDir = a1WorkDir.absolutePath,
+                dbPath = a1DbFile.absolutePath,
+                folderUri = a1FolderUri,
+                timeZoneId = TIME_ZONE_CHICAGO,
+                use24HourClock = true,
+                localeId = "en-US",
+                keyBytes = testKey,
+                saltBytes = testSalt,
+                rounds = 600_000,
+                folderHost = a1Bridge,
+                sealerHost = sealer
+            )
+            val firstMs = android.os.SystemClock.elapsedRealtime() - tFirstStart
+            assertTrue("Expected first ~31 MiB locked backup to succeed: $firstRun", firstRun is EngineResult.Success && firstRun.data.saved)
+            val backupFiles1 = a1FolderDir.listFiles()!!.filter { it.name.startsWith("ring-phone-") }
+            assertEquals("Expected 1 backup file after first ~31 MiB run", 1, backupFiles1.size)
+            val oldFileBytes = backupFiles1.single().length()
+            assertTrue("Expected locked backup > 30 MiB, got $oldFileBytes", oldFileBytes > 30L * 1024L * 1024L)
+            assertTrue("Expected locked backup <= 32 MiB, got $oldFileBytes", oldFileBytes <= 32L * 1024L * 1024L)
+
+            // Add one genuine reading on the same day so the second backup MUST take the A1 replace path
+            // (copy out ~31.1 MiB old copy -> unlock -> importHistory -> release -> read & seal ~31.1 MiB new copy -> replace).
+            android.database.sqlite.SQLiteDatabase.openDatabase(
+                a1DbFile.absolutePath,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+            ).use { sq ->
+                sq.execSQL("INSERT OR REPLACE INTO samples (kind, ts, value) VALUES ('hr', '2026-11-16T11:45', 74)")
+            }
+
+            val tReplaceStart = android.os.SystemClock.elapsedRealtime()
+            val replaceRun = RaavuSyncHost.engineClient.runBackup(
+                storageDir = a1WorkDir.absolutePath,
+                dbPath = a1DbFile.absolutePath,
+                folderUri = a1FolderUri,
+                timeZoneId = TIME_ZONE_CHICAGO,
+                use24HourClock = true,
+                localeId = "en-US",
+                keyBytes = testKey,
+                saltBytes = testSalt,
+                rounds = 600_000,
+                folderHost = a1Bridge,
+                sealerHost = sealer
+            )
+            val replaceMs = android.os.SystemClock.elapsedRealtime() - tReplaceStart
+            assertTrue("Expected ~31 MiB A1 replace backup to succeed without OOM: $replaceRun", replaceRun is EngineResult.Success && replaceRun.data.saved)
+            val replaceData = (replaceRun as EngineResult.Success).data
+            assertTrue("Expected normal growth ~31 MiB backup to replace in place (replacedOwnCopy=true): $replaceData", replaceData.replacedOwnCopy)
+            assertNull("Expected no set-aside copy on ~31 MiB normal growth replace: $replaceData", replaceData.setAsideName)
+            val backupFiles2 = a1FolderDir.listFiles()!!.filter { it.name.startsWith("ring-phone-") }
+            assertEquals("Expected exactly 1 backup file after ~31 MiB A1 replace", 1, backupFiles2.size)
+            val newFileBytes = backupFiles2.single().length()
+            android.util.Log.i(
+                "RaavuA1Mem",
+                "A1_32MIB_REPLACE maxHeapMiB=${"%.1f".format(maxHeapMiB)} oldBytes=$oldFileBytes newBytes=$newFileBytes firstMs=$firstMs replaceMs=$replaceMs"
+            )
+        } finally {
+            a1WorkDir.deleteRecursively()
+            a1FolderDir.deleteRecursively()
+        }
 
         // Create a sparse >32 MiB file with a valid RRBK key-kind-2 header and pick it in Restore UI.
         val externalDir = newExternalTempDir(context, "ext-oversized-locked")

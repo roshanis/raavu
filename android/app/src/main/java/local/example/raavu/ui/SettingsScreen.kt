@@ -99,6 +99,7 @@ fun SettingsScreen(
     onStartDeleteAll: () -> Unit = {},
     syncBusy: Boolean = false,
     backupBusy: Boolean = false,
+    backupSaving: Boolean = false,
     backupProblem: String? = null,
     backupNote: String? = null,
     backupLastTextOverride: String? = null,
@@ -421,7 +422,7 @@ fun SettingsScreen(
                                         .testTag("backup_note_row")
                                 )
                             }
-                            if (backupBusy) {
+                            if (backupSaving) {
                                 RaavuHairline()
                                 SettingsProgressLine(
                                     text = backups.savingLabel,
@@ -502,7 +503,7 @@ fun SettingsScreen(
                                     tag = "restore_summary_row"
                                 )
                             }
-                            if (backupBusy) {
+                            if (backupSaving) {
                                 RaavuHairline()
                                 SettingsProgressLine(
                                     text = backups.savingLabel,

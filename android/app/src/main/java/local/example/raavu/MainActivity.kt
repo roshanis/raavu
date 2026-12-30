@@ -830,6 +830,7 @@ class MainActivity : ComponentActivity() {
                 onRetryDeleteAll = { startDeleteAllAction("retry") },
                 onCloseApp = { closeAppAfterDeleteAll() },
                 backupBusy = backupRestoreState.backupBusy,
+                backupSaving = backupRestoreState.backupSaving,
                 backupProblem = backupRestoreState.backupProblem,
                 backupNote = backupRestoreState.backupNote,
                 backupLastTextOverride = backupRestoreState.backupLastTextOverride,

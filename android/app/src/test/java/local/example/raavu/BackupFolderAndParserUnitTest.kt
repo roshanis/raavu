@@ -76,34 +76,74 @@ class BackupFolderAndParserUnitTest {
         assertNull(bridge.rename(".ring-phone-2026-11-16.db.gz.tmp", "ring-phone-2026-11-16.db.gz"))
 
         // Copy second local file; wrong old digest on replace MUST return ERROR_FILE_CHANGED and leave both intact.
+        val setAsideCandidates = arrayOf(
+            "ring-phone-2026-11-16.set-aside-1.db.gz",
+            "ring-phone-2026-11-16.set-aside-2.db.gz"
+        )
         val localSrc2 = File(tempFolder.root, "copy2.locked").apply { writeBytes("second-backup-bytes-updated".toByteArray()) }
         assertNull(bridge.copyLocalFile(localSrc2.absolutePath, ".ring-phone-2026-11-16.db.gz.tmp"))
         val digest2 = bridge.digestOf(".ring-phone-2026-11-16.db.gz.tmp")!!
         val bytes2 = localSrc2.length()
         assertEquals(
             BackupFolderCallbacks.ERROR_FILE_CHANGED,
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", "0".repeat(64), digest2, bytes2)
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.db.gz.tmp",
+                "0".repeat(64),
+                digest2,
+                bytes2,
+                setAsideCandidates
+            )
         )
         assertEquals(digest1, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
 
         // Wrong expected new digest or size MUST fail BEFORE moving or deleting original!
         assertEquals(
             "new_file_mismatch",
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", digest1, "f".repeat(64), bytes2)
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.db.gz.tmp",
+                digest1,
+                "f".repeat(64),
+                bytes2,
+                setAsideCandidates
+            )
         )
         assertEquals(digest1, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
         assertEquals(
             "new_file_mismatch",
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", digest1, digest2, bytes2 + 1)
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.db.gz.tmp",
+                digest1,
+                digest2,
+                bytes2 + 1,
+                setAsideCandidates
+            )
         )
         assertEquals(digest1, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
 
-        // Exact old + new digest & bytes succeeds and swaps atomically via staging without leaving staging files behind.
-        assertNull(bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", digest1, digest2, bytes2))
+        // copyToLocalFile enforces maxBytes cap and copies exact bytes when within limit.
+        val copiedOut = File(tempFolder.root, "copied-out.locked")
+        assertEquals("too_large", bridge.copyToLocalFile("ring-phone-2026-11-16.db.gz", copiedOut.absolutePath, 4L))
+        assertNull(bridge.copyToLocalFile("ring-phone-2026-11-16.db.gz", copiedOut.absolutePath, 1024L))
+        assertArrayEquals(localSrc1.readBytes(), copiedOut.readBytes())
+
+        // Exact old + new digest & bytes succeeds and swaps via visible set-aside without leaving extra files behind.
+        assertNull(
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.db.gz.tmp",
+                digest1,
+                digest2,
+                bytes2,
+                setAsideCandidates
+            )
+        )
         assertEquals(digest2, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
         assertEquals(localSrc2.length(), bridge.sizeOf("ring-phone-2026-11-16.db.gz"))
         assertFalse(File(dir, ".ring-phone-2026-11-16.db.gz.tmp").exists())
-        assertTrue(dir.listFiles()!!.none { it.name.contains(".replacing-") })
+        assertTrue(dir.listFiles()!!.none { it.name.contains(".replacing-") || it.name.contains(".set-aside-") })
     }
 
     @Test
@@ -325,16 +365,16 @@ class BackupFolderAndParserUnitTest {
             override fun renameDocument(handle: Any, displayName: String): Any? {
                 val id = handle as String
                 val existing = docs[id] ?: return null
-                if (throwAfterStageMove && displayName.contains(".replacing-")) {
+                if (throwAfterStageMove && displayName.contains(".set-aside-")) {
                     throwAfterStageMove = false
                     docs[id] = displayName to existing.second
-                    throw RuntimeException("simulated provider throw after moving target to staging")
+                    throw RuntimeException("simulated provider throw after moving target to visible set-aside")
                 }
-                if (failSwapRenameWithThrow && displayName == "ring-phone-2026-11-16.db.gz" && existing.first.endsWith(".tmp") && !existing.first.contains(".replacing-")) {
+                if (failSwapRenameWithThrow && displayName == "ring-phone-2026-11-16.db.gz" && existing.first.endsWith(".tmp")) {
                     failSwapRenameWithThrow = false
                     throw RuntimeException("simulated provider throw during swap")
                 }
-                if (falseSuccessOnSwapRename && displayName == "ring-phone-2026-11-16.db.gz" && existing.first.endsWith(".tmp") && !existing.first.contains(".replacing-")) {
+                if (falseSuccessOnSwapRename && displayName == "ring-phone-2026-11-16.db.gz" && existing.first.endsWith(".tmp")) {
                     falseSuccessOnSwapRename = false
                     // Provider claims success (returns handle) without actually renaming!
                     return id
@@ -369,10 +409,20 @@ class BackupFolderAndParserUnitTest {
         }
 
         val bridge = SafBackupFolderBridge(fakeOps)
+        val setAsideCandidates = arrayOf(
+            "ring-phone-2026-11-16.set-aside-1.db.gz",
+            "ring-phone-2026-11-16.set-aside-2.db.gz"
+        )
         val goodOriginal = "good-original-backup-bytes".toByteArray()
         val goodNew = "good-new-backup-bytes-12345".toByteArray()
         assertNull(bridge.create("ring-phone-2026-11-16.db.gz", goodOriginal))
         val oldDigest = bridge.digestOf("ring-phone-2026-11-16.db.gz")!!
+
+        // copyToLocalFile enforces maxBytes cap and copies exact bytes when within limit.
+        val safCopyOut = File(tempFolder.root, "saf-copy-out.locked")
+        assertEquals("too_large", bridge.copyToLocalFile("ring-phone-2026-11-16.db.gz", safCopyOut.absolutePath, 4L))
+        assertNull(bridge.copyToLocalFile("ring-phone-2026-11-16.db.gz", safCopyOut.absolutePath, 1024L))
+        assertArrayEquals(goodOriginal, safCopyOut.readBytes())
 
         // 1. Source temp file mutated after read-back, BEFORE replace runs -> rejected before staging!
         assertNull(bridge.create(".ring-phone-2026-11-16.db.gz.tmp", goodNew))
@@ -382,7 +432,14 @@ class BackupFolderAndParserUnitTest {
         docs[tmpId] = ".ring-phone-2026-11-16.db.gz.tmp" to "mutated-before-replace".toByteArray()
         assertEquals(
             "new_file_mismatch",
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.db.gz.tmp",
+                oldDigest,
+                expectedNewDigest,
+                expectedNewBytes,
+                setAsideCandidates
+            )
         )
         assertEquals(oldDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
 
@@ -393,7 +450,14 @@ class BackupFolderAndParserUnitTest {
         mutateSourceDuringRenameToTarget = true
         assertEquals(
             "final_verify_failed",
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.db.gz.tmp",
+                oldDigest,
+                expectedNewDigest,
+                expectedNewBytes,
+                setAsideCandidates
+            )
         )
         assertEquals(
             "Original good backup must remain intact under targetName after final verification failure",
@@ -406,7 +470,14 @@ class BackupFolderAndParserUnitTest {
         failSwapRenameWithThrow = true
         assertEquals(
             "swap_rename_failed",
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.1.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.1.db.gz.tmp",
+                oldDigest,
+                expectedNewDigest,
+                expectedNewBytes,
+                setAsideCandidates
+            )
         )
         assertEquals(oldDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
 
@@ -414,24 +485,45 @@ class BackupFolderAndParserUnitTest {
         falseSuccessOnSwapRename = true
         assertEquals(
             "swap_rename_failed",
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.1.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.1.db.gz.tmp",
+                oldDigest,
+                expectedNewDigest,
+                expectedNewBytes,
+                setAsideCandidates
+            )
         )
         assertEquals(oldDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
 
-        // 5. Provider throws on staging rename AFTER moving target to staging -> original rolled back cleanly!
+        // 5. Provider throws on staging rename AFTER moving target to visible set-aside -> original rolled back cleanly!
         throwAfterStageMove = true
         assertEquals(
             "stage_rename_failed",
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.1.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.1.db.gz.tmp",
+                oldDigest,
+                expectedNewDigest,
+                expectedNewBytes,
+                setAsideCandidates
+            )
         )
         assertEquals(oldDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
 
-        // 6. Clean replace with matching final bytes succeeds and deletes only the staged old copy!
+        // 6. Clean replace with matching final bytes succeeds and deletes only the verified old copy!
         assertNull(
-            bridge.replace("ring-phone-2026-11-16.db.gz", ".ring-phone-2026-11-16.1.db.gz.tmp", oldDigest, expectedNewDigest, expectedNewBytes)
+            bridge.replace(
+                "ring-phone-2026-11-16.db.gz",
+                ".ring-phone-2026-11-16.1.db.gz.tmp",
+                oldDigest,
+                expectedNewDigest,
+                expectedNewBytes,
+                setAsideCandidates
+            )
         )
         assertEquals(expectedNewDigest, bridge.digestOf("ring-phone-2026-11-16.db.gz"))
-        assertTrue(docs.values.none { it.first.contains(".replacing-") })
+        assertTrue(docs.values.none { it.first.contains(".replacing-") || it.first.contains(".set-aside-") })
     }
 
     @Test
@@ -887,6 +979,499 @@ class BackupFolderAndParserUnitTest {
             BackupAndRestoreHost.keyStoreFactory = prevFactory
             BackupAndRestoreHost.resetForTest()
             DeleteAllHost.clearCachedStatusForTest()
+        }
+    }
+
+    @Test
+    fun safReplaceNeverMovesOrDeletesForeignFileWhenTargetAppearsMidSwap() {
+        val oldBytes = "original-good-backup-bytes".toByteArray(StandardCharsets.UTF_8)
+        val newBytes = "fresh-replacement-backup-bytes".toByteArray(StandardCharsets.UTF_8)
+        val foreignBytes = "unrelated-important-user-document".toByteArray(StandardCharsets.UTF_8)
+
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        val oldDigest = sha256(oldBytes)
+        val newDigest = sha256(newBytes)
+        val docs = LinkedHashMap<String, Pair<String, ByteArray>>()
+        docs["doc-old"] = "ring-phone-2026-11-16.db.gz" to oldBytes.copyOf()
+        docs["doc-tmp"] = ".ring-phone-2026-11-16.db.gz.tmp" to newBytes.copyOf()
+        var foreignInserted = false
+
+        val fakeOps = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> =
+                docs.entries.map { (id, pair) ->
+                    SafChildEntry(id, id, pair.first, "application/octet-stream", pair.second.size.toLong())
+                }
+            override fun queryDisplayName(handle: Any): String? = docs[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val existing = docs[id] ?: return null
+                // When our new temp tries to move to today's name, a foreign document has appeared
+                // under today's name and the rename fails (and any attempt to rename the foreign doc also fails).
+                if (id == "doc-tmp" && displayName == "ring-phone-2026-11-16.db.gz") {
+                    if (!foreignInserted) {
+                        foreignInserted = true
+                        docs["doc-foreign"] = "ring-phone-2026-11-16.db.gz" to foreignBytes.copyOf()
+                    }
+                    return null
+                }
+                if (id == "doc-foreign") {
+                    return null
+                }
+                docs[id] = displayName to existing.second
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = docs[handle as String]?.second?.size?.toLong()
+        }
+
+        val setAsideCandidates = arrayOf(
+            "ring-phone-2026-11-16.set-aside-1.db.gz",
+            "ring-phone-2026-11-16.set-aside-2.db.gz"
+        )
+        val bridge = SafBackupFolderBridge(fakeOps)
+        val err = bridge.replace(
+            targetName = "ring-phone-2026-11-16.db.gz",
+            fromName = ".ring-phone-2026-11-16.db.gz.tmp",
+            expectedOldDigest = oldDigest,
+            expectedNewDigest = newDigest,
+            expectedNewBytes = newBytes.size.toLong(),
+            setAsideCandidates = setAsideCandidates
+        )
+        assertEquals(
+            "replace must fail with kept_as:<setAsideName> when foreign document occupies today's name",
+            "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}ring-phone-2026-11-16.set-aside-1.db.gz",
+            err
+        )
+        assertTrue(
+            "Foreign document under today's name must NEVER be deleted by rollback",
+            docs.containsKey("doc-foreign")
+        )
+        assertEquals(
+            "Foreign document must stay under its own name untouched",
+            "ring-phone-2026-11-16.db.gz",
+            docs["doc-foreign"]?.first
+        )
+        assertArrayEquals(
+            "Foreign document bytes must remain intact",
+            foreignBytes,
+            docs["doc-foreign"]?.second
+        )
+        assertTrue(
+            "Original backup must stay visibly under a set-aside name (never hidden .replacing-)",
+            docs["doc-old"]?.first == "ring-phone-2026-11-16.set-aside-1.db.gz"
+        )
+        assertArrayEquals(oldBytes, docs["doc-old"]?.second)
+
+        // Case 2 (SAF): Foreign file replaces set-aside-1 before Step R7 delete -> NEVER deleted!
+        val docs2 = LinkedHashMap<String, Pair<String, ByteArray>>()
+        docs2["doc-old"] = "ring-phone-2026-11-16.db.gz" to oldBytes.copyOf()
+        docs2["doc-tmp"] = ".ring-phone-2026-11-16.db.gz.tmp" to newBytes.copyOf()
+        val fakeOps2 = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> =
+                docs2.entries.map { (id, pair) ->
+                    SafChildEntry(id, id, pair.first, "application/octet-stream", pair.second.size.toLong())
+                }
+            override fun queryDisplayName(handle: Any): String? = docs2[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val existing = docs2[id] ?: return null
+                docs2[id] = displayName to existing.second
+                if (id == "doc-tmp" && displayName == "ring-phone-2026-11-16.db.gz") {
+                    // Simulate another process replacing set-aside-1 with an unrelated file right before R7 delete!
+                    docs2.remove("doc-old")
+                    docs2["doc-foreign-at-set-aside"] =
+                        "ring-phone-2026-11-16.set-aside-1.db.gz" to foreignBytes.copyOf()
+                }
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs2.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs2[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = docs2[handle as String]?.second?.size?.toLong()
+        }
+        val bridge2 = SafBackupFolderBridge(fakeOps2)
+        assertNull(
+            bridge2.replace(
+                targetName = "ring-phone-2026-11-16.db.gz",
+                fromName = ".ring-phone-2026-11-16.db.gz.tmp",
+                expectedOldDigest = oldDigest,
+                expectedNewDigest = newDigest,
+                expectedNewBytes = newBytes.size.toLong(),
+                setAsideCandidates = setAsideCandidates
+            )
+        )
+        assertTrue(
+            "Foreign document at set-aside-1 must NEVER be deleted in Step R7",
+            docs2.containsKey("doc-foreign-at-set-aside")
+        )
+        assertArrayEquals(foreignBytes, docs2["doc-foreign-at-set-aside"]?.second)
+
+        // Case 3 (LocalDir): Foreign file appears at targetName after staging -> untouched, kept_as:<setAside>!
+        val localDir1 = tempFolder.newFolder("local-foreign-target")
+        val localBridge1 = LocalDirBackupFolderBridge(localDir1)
+        assertNull(localBridge1.create("ring-phone-2026-11-16.db.gz", oldBytes))
+        assertNull(localBridge1.create(".ring-phone-2026-11-16.db.gz.tmp", newBytes))
+        localBridge1.onAfterStageForTest = {
+            File(localDir1, "ring-phone-2026-11-16.db.gz").writeBytes(foreignBytes)
+        }
+        val localErr1 = localBridge1.replace(
+            targetName = "ring-phone-2026-11-16.db.gz",
+            fromName = ".ring-phone-2026-11-16.db.gz.tmp",
+            expectedOldDigest = oldDigest,
+            expectedNewDigest = newDigest,
+            expectedNewBytes = newBytes.size.toLong(),
+            setAsideCandidates = setAsideCandidates
+        )
+        assertEquals(
+            "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}ring-phone-2026-11-16.set-aside-1.db.gz",
+            localErr1
+        )
+        assertArrayEquals(foreignBytes, File(localDir1, "ring-phone-2026-11-16.db.gz").readBytes())
+        assertArrayEquals(oldBytes, File(localDir1, "ring-phone-2026-11-16.set-aside-1.db.gz").readBytes())
+
+        // Case 4 (LocalDir): Foreign file replaces set-aside-1 before Step R7 delete -> NEVER deleted!
+        val localDir2 = tempFolder.newFolder("local-foreign-set-aside")
+        val localBridge2 = LocalDirBackupFolderBridge(localDir2)
+        assertNull(localBridge2.create("ring-phone-2026-11-16.db.gz", oldBytes))
+        assertNull(localBridge2.create(".ring-phone-2026-11-16.db.gz.tmp", newBytes))
+        localBridge2.onBeforeDeleteOldForTest = { setAside ->
+            val f = File(localDir2, setAside)
+            f.delete()
+            f.writeBytes(foreignBytes)
+        }
+        assertNull(
+            localBridge2.replace(
+                targetName = "ring-phone-2026-11-16.db.gz",
+                fromName = ".ring-phone-2026-11-16.db.gz.tmp",
+                expectedOldDigest = oldDigest,
+                expectedNewDigest = newDigest,
+                expectedNewBytes = newBytes.size.toLong(),
+                setAsideCandidates = setAsideCandidates
+            )
+        )
+        assertTrue(File(localDir2, "ring-phone-2026-11-16.set-aside-1.db.gz").isFile)
+        assertArrayEquals(foreignBytes, File(localDir2, "ring-phone-2026-11-16.set-aside-1.db.gz").readBytes())
+        assertArrayEquals(newBytes, File(localDir2, "ring-phone-2026-11-16.db.gz").readBytes())
+    }
+
+    @Test
+    fun resetDamagedBackupConfigKeepsFolderAndGrantWhenSettingsBecomeReadable() {
+        val ctx = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+        }
+        val storage = tempFolder.newFolder("d2-reset-grant")
+        fun makeSnapshot(hasFolder: Boolean, folderUri: String?, problemCode: String?): local.example.raavu.engine.SettingsSnapshot {
+            val uriJson = if (folderUri == null) "null" else "\"$folderUri\""
+            val folderNameJson = if (hasFolder) "\"Backups\"" else "null"
+            val problemJson = if (problemCode == null) "null" else "\"$problemCode\""
+            val json = """
+                {
+                  "ok": true,
+                  "data": {
+                    "settingsTitle": "Settings", "settingsProblemCode": null, "settingsProblemMessage": null,
+                    "canSaveSettings": true, "privacyMode": false, "compactDashboard": true, "foldCards": true,
+                    "sameOrderAllDay": false, "hideStress": false, "hideCalories": false,
+                    "effectiveUnits": "metric", "effectiveLook": "ambient", "wakeMinute": 480,
+                    "ownSleepNeedMinutes": null, "tourSeen": true,
+                    "mornings": {
+                      "title": "Mornings", "wakeTitle": "Wake-up time", "wakeMinute": 480,
+                      "wakeValueLabel": "08:00", "wakeNote": "", "wakeChoices": [],
+                      "sleepNeedTitle": "Sleep need", "sleepNeedMinutes": null,
+                      "sleepNeedValueLabel": "Default", "sleepNeedFooter": "", "sleepNeedChoices": []
+                    },
+                    "display": {
+                      "title": "Display", "unitsTitle": "Units", "effectiveUnits": "metric", "unitsChoices": [],
+                      "lookTitle": "Look", "effectiveLook": "ambient", "lookNote": "", "lookChoices": [],
+                      "compactTitle": "Compact", "compactDashboard": true, "foldCardsTitle": "Fold", "foldCards": true,
+                      "sameOrderTitle": "Same order", "sameOrderNote": "", "sameOrderAllDay": false,
+                      "hideStressTitle": "Hide stress", "hideStress": false, "hideCaloriesTitle": "Hide cal", "hideCalories": false,
+                      "privacyModeTitle": "Privacy", "privacyModeNote": "", "privacyMode": false, "footer": ""
+                    },
+                    "backups": {
+                      "title": "Your backups", "hasFolder": $hasFolder, "folderUri": $uriJson, "folderName": $folderNameJson,
+                      "folderLabel": "Folder", "lastBackupLabel": "Last backup", "lastBackupText": "Not yet",
+                      "databaseBytes": 0, "canBackUp": true, "hasRingData": true,
+                      "configProblemCode": $problemJson, "configProblemMessage": null, "canResetConfig": false,
+                      "chooseFolderLabel": "Choose", "chooseAnotherLabel": "Choose another",
+                      "backUpNowLabel": "Back up now", "savingLabel": "Saving…", "stopLabel": "Stop",
+                      "stopTitle": "Stop?", "stopMessage": "", "stopConfirmLabel": "Stop", "stopCancelLabel": "Cancel",
+                      "alertTitle": "", "alertMessage": "", "alertChooseLabel": "Choose", "alertCancelLabel": "Cancel",
+                      "footer": "", "passwordCreateTitle": "", "passwordCreateBody": "", "passwordLabel": "",
+                      "passwordConfirmLabel": "", "passwordSaveButton": "", "passwordTooShort": "",
+                      "passwordMismatch": "", "passwordSaveFailed": "", "passwordReenterTitle": "",
+                      "passwordReenterBody": "", "passwordReenterButton": "", "passwordReenterWrong": "",
+                      "passwordUseNewButton": "", "restoreButtonTitle": "", "restoreWorkingLabel": "",
+                      "restoreConfirmTitle": "", "restoreConfirmMessage": "", "restoreConfirmChooseLabel": "",
+                      "restoreConfirmCancelLabel": "", "restoreUnlockReason": "", "restoreNoScreenLockNote": "",
+                      "restoreNotConfirmed": "", "restorePasswordTitle": "", "restorePasswordBody": "",
+                      "restorePasswordButton": "", "restoreCopyFailed": ""
+                    },
+                    "deleteAll": {
+                      "title": "Delete", "intro": "", "staysHeader": "", "stays": [], "buttonLabel": "",
+                      "confirmTitle": "", "confirmMessage": "", "confirmButtonLabel": "", "cancelLabel": "",
+                      "unlockReason": "", "noScreenLockNote": "", "workingLabel": ""
+                    },
+                    "about": { "title": "About", "versionLabel": "Version", "versionText": "0.7.5", "whatRaavuCanDoLabel": "", "paragraphs": [] },
+                    "setup": {
+                      "isShown": false, "step": null, "phase": "ready", "title": "", "promise": "",
+                      "notMedical": "", "question": "", "supported": "", "yesLabel": "", "noLabel": "",
+                      "backLabel": "", "laterLabel": "", "chooseAnotherLabel": "", "chooseAnotherTitle": "",
+                      "chooseAnotherNote": "", "keepSavedLabel": "", "pairedFirstNote": "", "steps": [],
+                      "beforeTheSearch": "", "changesTitle": "", "changes": [], "exactChangesLabel": "",
+                      "exactChangesLines": [], "onlyYours": "", "keepClose": "", "searchButtonLabel": null,
+                      "allowBluetoothTitle": "", "allowBluetoothHow": "", "openSettingsLabel": "",
+                      "bluetoothRefused": false, "ringSavedLabel": "", "firstSyncRunning": false,
+                      "firstSyncDone": false, "firstSyncOffersSync": false, "firstSyncReadInWhole": false,
+                      "firstSyncUnfinishedLine": "", "firstSyncDetailsLabel": "", "firstSyncResultLines": [],
+                      "firstSyncRunningNote": "", "firstSyncProblemText": null, "firstSyncNeedsSettingsButton": false,
+                      "nextLines": [], "goOnLabel": "", "syncAgainLabel": "", "doneLabel": "",
+                      "openWithoutRingLabel": "", "haveRingLabel": ""
+                    },
+                    "exampleMorning": {
+                      "title": "", "label": "", "openLabel": "", "readiness": 80, "readinessBand": "",
+                      "sleep": 80, "sleepBand": "", "activity": 50, "activityBand": "",
+                      "comparedWithYou": "", "note": "", "nightTitle": "", "night": [], "usual": ""
+                    },
+                    "tour": {
+                      "title": "", "staysIn": "", "nextLabel": "", "skipLabel": "", "newsTitle": "",
+                      "seeAllLabel": "", "currentPage": 0, "positionLabel": "", "pages": [], "unseenFeatures": []
+                    },
+                    "privacyCover": { "title": "", "detail": "", "symbol": "eye.slash" }
+                  }
+                }
+            """.trimIndent()
+            return (SettingsJsonParser.parseSettingsSnapshot(json) as EngineResult.Success).data
+        }
+
+        val prevUpdate = BackupAndRestoreHost.updateSettingsForReset
+        val prevRelease = BackupAndRestoreHost.releaseUnusedTreePermissions
+        val recordedKeepUris = mutableListOf<String?>()
+        try {
+            BackupAndRestoreHost.resetForTest()
+            BackupAndRestoreHost.releaseUnusedTreePermissions = { _, keepUri ->
+                recordedKeepUris.add(keepUri)
+                true
+            }
+
+            // 1. Config turned out readable after all and kept its folder -> MUST keep that folder's SAF grant!
+            val keptUri = "content://com.android.externalstorage.documents/tree/primary%3ABackups"
+            BackupAndRestoreHost.updateSettingsForReset = { _, _ ->
+                EngineResult.Success(makeSnapshot(hasFolder = true, folderUri = keptUri, problemCode = null))
+            }
+            val latch1 = CountDownLatch(1)
+            val l1: (BackupRestoreUiState) -> Unit = { if (!it.backupBusy && it.settingsReloadSeq >= 1L) latch1.countDown() }
+            BackupAndRestoreHost.addListener(l1)
+            try {
+                BackupAndRestoreHost.resetDamagedBackupConfig(ctx, storage)
+                assertTrue("Timed out waiting for readable reset", latch1.await(5, TimeUnit.SECONDS))
+            } finally {
+                BackupAndRestoreHost.removeListener(l1)
+            }
+            assertEquals("Readable config must preserve its folder's persisted SAF grant", listOf<String?>(keptUri), recordedKeepUris)
+
+            // 2. Config truly reset (no folder) -> releases all grants (keepUri == null).
+            recordedKeepUris.clear()
+            BackupAndRestoreHost.updateSettingsForReset = { _, _ ->
+                EngineResult.Success(makeSnapshot(hasFolder = false, folderUri = null, problemCode = null))
+            }
+            val latch2 = CountDownLatch(1)
+            val l2: (BackupRestoreUiState) -> Unit = { if (!it.backupBusy && it.settingsReloadSeq >= 2L) latch2.countDown() }
+            BackupAndRestoreHost.addListener(l2)
+            try {
+                BackupAndRestoreHost.resetDamagedBackupConfig(ctx, storage)
+                assertTrue("Timed out waiting for fresh reset", latch2.await(5, TimeUnit.SECONDS))
+            } finally {
+                BackupAndRestoreHost.removeListener(l2)
+            }
+            assertEquals("Freshly reset config should release all persisted grants", listOf<String?>(null), recordedKeepUris)
+
+            // 3. Snapshot still reports configProblemCode -> must NOT release grants!
+            recordedKeepUris.clear()
+            BackupAndRestoreHost.updateSettingsForReset = { _, _ ->
+                EngineResult.Success(makeSnapshot(hasFolder = false, folderUri = null, problemCode = "config_damaged"))
+            }
+            val latch3 = CountDownLatch(1)
+            val l3: (BackupRestoreUiState) -> Unit = { if (!it.backupBusy && it.settingsReloadSeq >= 3L) latch3.countDown() }
+            BackupAndRestoreHost.addListener(l3)
+            try {
+                BackupAndRestoreHost.resetDamagedBackupConfig(ctx, storage)
+                assertTrue("Timed out waiting for damaged-still reset", latch3.await(5, TimeUnit.SECONDS))
+            } finally {
+                BackupAndRestoreHost.removeListener(l3)
+            }
+            assertTrue("Must not release grants when snapshot still has a config problem", recordedKeepUris.isEmpty())
+        } finally {
+            BackupAndRestoreHost.updateSettingsForReset = prevUpdate
+            BackupAndRestoreHost.releaseUnusedTreePermissions = prevRelease
+            BackupAndRestoreHost.resetForTest()
+        }
+    }
+
+    @Test
+    fun backupSavingIsFalseDuringResetStopAndFolderCheckAndTrueOnlyWhileSaving() {
+        val ctx = selfAppContext()
+        val storage = tempFolder.newFolder("add4-saving-flag")
+        val folderDir = tempFolder.newFolder("add4-folder")
+        val dbPath = File(storage, "ring.db").absolutePath
+        val prevUpdate = BackupAndRestoreHost.updateSettingsForReset
+        val prevStop = BackupAndRestoreHost.stopBackupsCall
+        val prevCheck = BackupAndRestoreHost.checkBackupFolderCall
+        val prevRun = BackupAndRestoreHost.runBackupCall
+        val prevBridge = BackupAndRestoreHost.folderBridgeFactory
+        val prevRelease = BackupAndRestoreHost.releaseUnusedTreePermissions
+        val prevKeys = BackupAndRestoreHost.keyStoreFactory
+        try {
+            BackupAndRestoreHost.resetForTest()
+            BackupAndRestoreHost.releaseUnusedTreePermissions = { _, _ -> true }
+            BackupAndRestoreHost.folderBridgeFactory = { _, _, _ -> LocalDirBackupFolderBridge(folderDir) }
+
+            // 1. Starting backup settings again -> backupBusy=true, backupSaving=false!
+            val resetEntered = CountDownLatch(1)
+            val resetRelease = CountDownLatch(1)
+            BackupAndRestoreHost.updateSettingsForReset = { _, _ ->
+                resetEntered.countDown()
+                assertTrue(resetRelease.await(5, TimeUnit.SECONDS))
+                EngineResult.Failure(local.example.raavu.engine.EngineError("done", "done"))
+            }
+            BackupAndRestoreHost.resetDamagedBackupConfig(ctx, storage)
+            assertTrue(resetEntered.await(5, TimeUnit.SECONDS))
+            val duringReset = BackupAndRestoreHost.currentState()
+            assertTrue("Buttons must be disabled while backup settings start again", duringReset.backupBusy)
+            assertFalse("Must NOT show 'Saving a backup...' while backup settings start again", duringReset.backupSaving)
+            resetRelease.countDown()
+            BackupAndRestoreHost.resetForTest()
+
+            // 2. Stopping backups -> backupBusy=true, backupSaving=false!
+            val stopEntered = CountDownLatch(1)
+            val stopRelease = CountDownLatch(1)
+            BackupAndRestoreHost.stopBackupsCall = { _ ->
+                stopEntered.countDown()
+                assertTrue(stopRelease.await(5, TimeUnit.SECONDS))
+                EngineResult.Success(local.example.raavu.engine.BackupStopResult(stopped = true, message = null))
+            }
+            BackupAndRestoreHost.stopBackupsNow(ctx, storage)
+            assertTrue(stopEntered.await(5, TimeUnit.SECONDS))
+            val duringStop = BackupAndRestoreHost.currentState()
+            assertTrue("Buttons must be disabled while stopping backups", duringStop.backupBusy)
+            assertFalse("Must NOT show 'Saving a backup...' while stopping backups", duringStop.backupSaving)
+            stopRelease.countDown()
+            BackupAndRestoreHost.resetForTest()
+
+            // 3. Checking a newly picked folder -> backupBusy=true, backupSaving=false!
+            val checkEntered = CountDownLatch(1)
+            val checkRelease = CountDownLatch(1)
+            BackupAndRestoreHost.checkBackupFolderCall = { _, _, _, _, _, _ ->
+                checkEntered.countDown()
+                assertTrue(checkRelease.await(5, TimeUnit.SECONDS))
+                EngineResult.Success(
+                    local.example.raavu.engine.BackupFolderCheckResult(
+                        accepted = false,
+                        folderName = null,
+                        problemCode = "other_owner",
+                        problemMessage = "Can't confirm.",
+                        readyForBackup = false,
+                        hasRingData = true
+                    )
+                )
+            }
+            BackupAndRestoreHost.handlePickedBackupFolderUri(
+                appCtx = ctx,
+                storageDir = storage,
+                dbPath = dbPath,
+                uriString = "file://${folderDir.absolutePath}",
+                folderNameProvider = { "Backups" },
+                releaseIfRejected = {},
+                tzId = "America/Chicago",
+                use24h = true,
+                localeId = "en-US",
+                allowLocal = true
+            )
+            assertTrue(checkEntered.await(5, TimeUnit.SECONDS))
+            val duringCheck = BackupAndRestoreHost.currentState()
+            assertTrue("Buttons must be disabled while checking a folder", duringCheck.backupBusy)
+            assertFalse("Must NOT show 'Saving a backup...' while checking a folder", duringCheck.backupSaving)
+            checkRelease.countDown()
+            BackupAndRestoreHost.resetForTest()
+
+            // 4. Actually saving a backup -> backupBusy=true AND backupSaving=true (then both false when done)!
+            val saveEntered = CountDownLatch(1)
+            val saveRelease = CountDownLatch(1)
+            val fakeKey = ByteArray(32) { 0x11 }
+            val fakeSalt = ByteArray(16) { 0x22 }
+            BackupAndRestoreHost.keyStoreFactory = {
+                object : BackupKeyStoreAccess {
+                    override fun status(storageDir: File) =
+                        BackupKeyStore.KeyStatus.Ready(fakeSalt, 600_000, "0011223344556677")
+                    override fun unwrapForBackup(storageDir: File) =
+                        BackupKeyStore.UnwrapResult.Success(
+                            UnwrappedBackupKey(fakeKey.copyOf(), fakeSalt.copyOf(), 600_000, "0011223344556677")
+                        )
+                    override fun setNewPassword(storageDir: File, password: CharArray, rounds: Int) = error("unused")
+                    override fun reenterExistingPassword(storageDir: File, password: CharArray) = error("unused")
+                    override fun deleteForErase(storageDir: File) = true
+                }
+            }
+            BackupAndRestoreHost.runBackupCall = { _, _, _, _, _, _, _, _, _, _, _ ->
+                saveEntered.countDown()
+                assertTrue(saveRelease.await(5, TimeUnit.SECONDS))
+                EngineResult.Success(
+                    local.example.raavu.engine.BackupRunResult(
+                        saved = true,
+                        skippedUnchanged = false,
+                        replacedOwnCopy = false,
+                        setAsideName = null,
+                        statusMessage = null,
+                        lastBackupText = "Today 09:30",
+                        problemCode = null,
+                        problemMessage = null
+                    )
+                )
+            }
+            BackupAndRestoreHost.startBackupFlow(
+                context = ctx,
+                storageDir = storage,
+                dbPath = dbPath,
+                folderUriString = "file://${folderDir.absolutePath}",
+                tzId = "America/Chicago",
+                use24h = true,
+                localeId = "en-US",
+                allowLocal = true
+            )
+            assertTrue(saveEntered.await(5, TimeUnit.SECONDS))
+            val duringSave = BackupAndRestoreHost.currentState()
+            assertTrue("backupBusy must be true while saving a backup", duringSave.backupBusy)
+            assertTrue("backupSaving MUST be true while a backup is really being saved", duringSave.backupSaving)
+            saveRelease.countDown()
+            val doneLatch = CountDownLatch(1)
+            val l: (BackupRestoreUiState) -> Unit = { if (!it.backupBusy && !it.backupSaving) doneLatch.countDown() }
+            BackupAndRestoreHost.addListener(l)
+            try {
+                if (BackupAndRestoreHost.currentState().backupBusy) {
+                    assertTrue(doneLatch.await(5, TimeUnit.SECONDS))
+                }
+            } finally {
+                BackupAndRestoreHost.removeListener(l)
+            }
+            val afterSave = BackupAndRestoreHost.currentState()
+            assertFalse(afterSave.backupBusy)
+            assertFalse(afterSave.backupSaving)
+        } finally {
+            BackupAndRestoreHost.updateSettingsForReset = prevUpdate
+            BackupAndRestoreHost.stopBackupsCall = prevStop
+            BackupAndRestoreHost.checkBackupFolderCall = prevCheck
+            BackupAndRestoreHost.runBackupCall = prevRun
+            BackupAndRestoreHost.folderBridgeFactory = prevBridge
+            BackupAndRestoreHost.releaseUnusedTreePermissions = prevRelease
+            BackupAndRestoreHost.keyStoreFactory = prevKeys
+            BackupAndRestoreHost.resetForTest()
         }
     }
 }

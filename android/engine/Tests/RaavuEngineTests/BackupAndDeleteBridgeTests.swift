@@ -30,12 +30,20 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
 
     // MARK: - Helpers
 
-    /// Local-directory `PhoneBackupFolderAccess` implementation mirroring `SafBackupFolderBridge`'s
-    /// staging/rollback/no-overwrite semantics for host Swift tests.
-    private final class TestFolderAccess: PhoneBackupFolderAccess {
+    /// Local-directory `AndroidVerifiedReplaceFolderAccess` implementation mirroring
+    /// `SafBackupFolderBridge`'s visible set-aside staging, Point B verification, and no-overwrite semantics.
+    private final class TestFolderAccess: AndroidVerifiedReplaceFolderAccess {
         let dir: URL
         var forceBadDigestOnNextTemp = false
         var tamperTargetBeforeReplace: String?
+        var mutateNextRenameTo: String?
+        var mutateNextReplaceTarget: String?
+        var stopAfterStagingOldCopy = false
+        var stopBeforeDeletingSetAsideOldCopy = false
+        var blockRollbackWithForeignFileOnNextReplace = false
+        private var expectedNewDigest: String?
+        private var expectedNewBytes: Int64 = -1
+        private var setAsideNames: [String] = []
 
         init(_ dir: URL) throws {
             self.dir = dir
@@ -43,6 +51,26 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         }
 
         private func url(_ name: String) -> URL { dir.appendingPathComponent(name, isDirectory: false) }
+
+        func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String]) {
+            expectedNewDigest = digest
+            expectedNewBytes = bytes
+            self.setAsideNames = setAsideNames
+        }
+
+        func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws {
+            let src = url(name)
+            guard FileManager.default.fileExists(atPath: src.path) else {
+                throw AndroidBackupFolderError.failed("source_missing")
+            }
+            let sz = try size(of: name)
+            guard sz <= maxBytes else {
+                throw AndroidBackupFolderError.failed("too_large")
+            }
+            let dst = URL(fileURLWithPath: destPath)
+            try? FileManager.default.removeItem(at: dst)
+            try FileManager.default.copyItem(at: src, to: dst)
+        }
 
         func list() throws -> [ListedBackup] {
             let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
@@ -87,6 +115,12 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 throw AndroidBackupFolderError.failed("exists")
             }
             try FileManager.default.moveItem(at: src, to: dst)
+            if let mut = mutateNextRenameTo, mut == to {
+                mutateNextRenameTo = nil
+                var bytes = try Data(contentsOf: dst)
+                if !bytes.isEmpty { bytes[bytes.count - 1] ^= 0x5A }
+                try bytes.write(to: dst, options: .atomic)
+            }
         }
 
         func replace(_ name: String, with from: String, expecting digest: String) throws {
@@ -99,15 +133,62 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             guard try PhoneBackupSave.fileDigest(at: dst) == digest else {
                 throw PhoneBackupFileChanged()
             }
-            let staging = url(".\(name).replacing-\(UUID().uuidString).tmp")
-            try FileManager.default.moveItem(at: dst, to: staging)
+            if let wantNewDigest = expectedNewDigest, expectedNewBytes > 0 {
+                let srcSize = try size(of: from)
+                let srcDigest = try PhoneBackupSave.fileDigest(at: src)
+                guard srcSize == expectedNewBytes, srcDigest == wantNewDigest else {
+                    throw AndroidBackupFolderError.failed("new_file_mismatch")
+                }
+            }
+            let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            guard let setAsideName = setAsideNames.first(where: { !existing.contains($0) && !existing.contains(".\($0).icloud") }) else {
+                throw AndroidBackupFolderError.failed("no_set_aside_name")
+            }
+            let setAsideURL = url(setAsideName)
+            try FileManager.default.moveItem(at: dst, to: setAsideURL)
+            if stopAfterStagingOldCopy {
+                stopAfterStagingOldCopy = false
+                // Simulate app stopping right after moving old copy to its visible set-aside name.
+                throw AndroidBackupFolderError.failed("kept_as:\(setAsideName)")
+            }
+            if blockRollbackWithForeignFileOnNextReplace {
+                blockRollbackWithForeignFileOnNextReplace = false
+                try Data("foreign-file-appeared".utf8).write(to: dst, options: .atomic)
+                // Foreign file blocks swap AND rollback -> leave old copy visibly at setAsideName.
+                throw AndroidBackupFolderError.failed("kept_as:\(setAsideName)")
+            }
             do {
                 try FileManager.default.moveItem(at: src, to: dst)
+                if let mut = mutateNextReplaceTarget, mut == name {
+                    mutateNextReplaceTarget = nil
+                    var bytes = try Data(contentsOf: dst)
+                    if !bytes.isEmpty { bytes[bytes.count - 1] ^= 0x3C }
+                    try bytes.write(to: dst, options: .atomic)
+                }
+                if let wantNewDigest = expectedNewDigest, expectedNewBytes > 0 {
+                    let liveSize = try size(of: name)
+                    let liveDigest = try PhoneBackupSave.fileDigest(at: dst)
+                    guard liveSize == expectedNewBytes, liveDigest == wantNewDigest else {
+                        try? FileManager.default.removeItem(at: dst)
+                        try? FileManager.default.moveItem(at: setAsideURL, to: dst)
+                        throw AndroidBackupFolderError.failed("final_verify_failed")
+                    }
+                }
             } catch {
-                try? FileManager.default.moveItem(at: staging, to: dst)
+                if !FileManager.default.fileExists(atPath: dst.path),
+                   FileManager.default.fileExists(atPath: setAsideURL.path) {
+                    try? FileManager.default.moveItem(at: setAsideURL, to: dst)
+                }
                 throw error
             }
-            try? FileManager.default.removeItem(at: staging)
+            if stopBeforeDeletingSetAsideOldCopy {
+                stopBeforeDeletingSetAsideOldCopy = false
+                // Simulate app stopping after verifying new copy at targetName, before deleting set-aside old copy.
+                throw AndroidBackupFolderError.failed("simulated_stop_before_delete")
+            }
+            if (try? PhoneBackupSave.fileDigest(at: setAsideURL)) == digest {
+                try? FileManager.default.removeItem(at: setAsideURL)
+            }
         }
 
         func size(of name: String) throws -> Int64 {
@@ -1006,13 +1087,18 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         )
         XCTAssertEqual(runNewPassword.data?.saved, true)
         XCTAssertEqual(runNewPassword.data?.skippedUnchanged, false, "New password must never skip writing a new locked copy")
+        let oldPasswordSetAside = try XCTUnwrap(
+            runNewPassword.data?.setAsideName,
+            "Round 2 A1/C2: same-day copy locked with the old password must be set aside and keep its old password"
+        )
 
         let nov16Path = folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz").path
+        let nov16OldPath = folder.dir.appendingPathComponent(oldPasswordSetAside).path
         let restoreStorage = tempDir.appendingPathComponent("r1-point1-restore", isDirectory: true)
         try FileManager.default.createDirectory(at: restoreStorage, withIntermediateDirectories: true)
         let restoreDB = restoreStorage.appendingPathComponent("ring.db").path
 
-        // Old password must fail with wrong_password; new password must restore cleanly.
+        // Today's new copy: old password fails with wrong_password; new password restores cleanly.
         let withOldKey = AndroidBackupRuntime.restoreBackup(
             storageDir: restoreStorage.path, dbPath: restoreDB, sourcePath: nov16Path,
             timeZoneID: "America/Chicago", keyBytes: key1, now: nov16.addingTimeInterval(120),
@@ -1028,6 +1114,16 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         )
         XCTAssertEqual(withNewKey.data?.restored, true)
         XCTAssertGreaterThan(withNewKey.data?.rowsAdded ?? 0, 0)
+
+        // Set-aside old copy still opens cleanly with the old password!
+        let restoreOldStorage = tempDir.appendingPathComponent("r1-point1-restore-old", isDirectory: true)
+        try FileManager.default.createDirectory(at: restoreOldStorage, withIntermediateDirectories: true)
+        let oldCopyWithOldKey = AndroidBackupRuntime.restoreBackup(
+            storageDir: restoreOldStorage.path, dbPath: restoreOldStorage.appendingPathComponent("ring.db").path,
+            sourcePath: nov16OldPath, timeZoneID: "America/Chicago", keyBytes: key1,
+            now: nov16.addingTimeInterval(120), sealer: sealer
+        )
+        XCTAssertEqual(oldCopyWithOldKey.data?.restored, true)
 
         // Next day (Nov 17) with SAME password 2 and NO new readings -> MUST write Nov 17's own file ("one file per day")!
         let nov17 = fixedDate("2026-11-17T15:30:00Z")
@@ -1234,28 +1330,35 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         )?.int ?? 0
         XCTAssertEqual(restoredSmallCount, 2)
 
-        // 4. Unknown reading count in raavu-backups.json (legacy entry without writtenReadingCounts)
-        //    must ALSO set today's copy aside instead of replacing it.
-        _ = try AndroidBackupStore.update(storageDir: storage.path) { cfg in
-            cfg.writtenReadingCounts = nil
-        }
+        // 4. When today's existing copy cannot be read back for A1 content verification (e.g. a
+        //    bridge without copyToLocalFile), Raavu must ALSO set today's copy aside rather than replacing it.
         let dbAdd = try RingDatabase(path: dbPath)
         try dbAdd.upsertSeries(kind: "hr", rows: [
             SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:10")!, value: 68),
         ])
-        let runUnknownCount = AndroidBackupRuntime.runBackup(
+        let unreadableBridge = AndroidBackupFolderBridge(
+            list: { try folder.list() },
+            readMarker: { folder.readMarker(listed: $0) },
+            create: { try folder.create($0, contents: $1) },
+            copy: { try folder.copy(localFile: $0, to: $1) },
+            rename: { try folder.rename($0, to: $1) },
+            replace: { try folder.replace($0, with: $1, expecting: $2) },
+            size: { try folder.size(of: $0) },
+            digest: { try folder.digest(of: $0) }
+        )
+        let runUnreadableOld = AndroidBackupRuntime.runBackup(
             storageDir: storage.path, dbPath: dbPath,
             timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
             keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2.addingTimeInterval(60),
-            folderAccess: folder, sealer: sealer
+            folderAccess: unreadableBridge, sealer: sealer
         )
-        XCTAssertEqual(runUnknownCount.data?.saved, true)
-        XCTAssertEqual(runUnknownCount.data?.replacedOwnCopy, false, "Unknown reading count must set aside today's copy instead of replacing it")
-        let setAside2 = try XCTUnwrap(runUnknownCount.data?.setAsideName)
+        XCTAssertEqual(runUnreadableOld.data?.saved, true)
+        XCTAssertEqual(runUnreadableOld.data?.replacedOwnCopy, false, "Unreadable earlier copy must be set aside instead of replaced")
+        let setAside2 = try XCTUnwrap(runUnreadableOld.data?.setAsideName)
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent(setAside2).path))
     }
 
-    // MARK: - 14. Round 1 Point 3a & 3c: Verify locked temp against in-memory bytes & recover hidden .replacing-*.tmp
+    // MARK: - 14. Round 1 Point 3a: Verify locked temp against in-memory bytes
 
     func testPoint3aSameLengthCorruptLockedTempFileNeverReplacesGoodCopy() throws {
         let storage = tempDir.appendingPathComponent("r1-point3a", isDirectory: true)
@@ -1315,83 +1418,6 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             sourcePath: backupURL.path, timeZoneID: "America/Chicago", keyBytes: key, now: t2, sealer: sealer
         )
         XCTAssertEqual(restored.data?.restored, true)
-    }
-
-    func testPoint3cNextBackupRecoversGoodCopyLeftUnderHiddenReplacingName() throws {
-        let storage = tempDir.appendingPathComponent("r1-point3c", isDirectory: true)
-        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
-        let dbPath = storage.appendingPathComponent("ring.db").path
-        try seedDB(at: dbPath, throughDay: "2026-11-16")
-
-        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r1-point3c-folder", isDirectory: true))
-        let sealer = makeTestSealer()
-        let key = Data(repeating: 0x71, count: 32)
-        let salt = Data(repeating: 0x72, count: 16)
-        let t1 = fixedDate("2026-11-16T15:30:00Z")
-        let t2 = fixedDate("2026-11-16T15:35:00Z")
-
-        let sel = AndroidBackupRuntime.checkAndSelectFolder(
-            storageDir: storage.path, dbPath: dbPath,
-            folderUri: "content://test/p3c", folderName: "Backups",
-            timeZoneID: "America/Chicago", now: t1, folderAccess: folder
-        )
-        XCTAssertEqual(sel.data?.accepted, true)
-
-        let run1 = AndroidBackupRuntime.runBackup(
-            storageDir: storage.path, dbPath: dbPath,
-            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
-            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
-            folderAccess: folder, sealer: sealer
-        )
-        XCTAssertEqual(run1.data?.saved, true)
-        let todayName = "ring-phone-2026-11-16.db.gz"
-        let hiddenName = ".\(todayName).replacing-1.tmp"
-        let todayURL = folder.dir.appendingPathComponent(todayName)
-        let hiddenURL = folder.dir.appendingPathComponent(hiddenName)
-        let goodBytes = try Data(contentsOf: todayURL)
-
-        // Case A: App stopped right after moving today's good copy to .replacing-1.tmp,
-        // and database is now empty -> next backup MUST recover the good copy back to todayName
-        // BEFORE refusing due to empty database!
-        try FileManager.default.moveItem(at: todayURL, to: hiddenURL)
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            try? FileManager.default.removeItem(atPath: dbPath + suffix)
-        }
-        _ = try RingDatabase(path: dbPath)
-
-        let runEmpty = AndroidBackupRuntime.runBackup(
-            storageDir: storage.path, dbPath: dbPath,
-            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
-            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
-            folderAccess: folder, sealer: sealer
-        )
-        XCTAssertEqual(runEmpty.data?.saved, false)
-        XCTAssertEqual(runEmpty.data?.problemCode, "no_data")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: todayURL.path), "Good copy under hidden .replacing-1.tmp must be restored to visible name")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: hiddenURL.path))
-        XCTAssertEqual(try Data(contentsOf: todayURL), goodBytes)
-
-        // Case B: App stopped with BOTH an unproven bad file at todayName AND our proven good copy
-        // still under .replacing-1.tmp -> next backup rescues our good copy back to todayName (setting
-        // the unproven file aside without deleting it) and then saves the new backup cleanly!
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            try? FileManager.default.removeItem(atPath: dbPath + suffix)
-        }
-        try seedDB(at: dbPath, throughDay: "2026-11-16")
-        let db = try RingDatabase(path: dbPath)
-        try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:20")!, value: 75)])
-        try FileManager.default.moveItem(at: todayURL, to: hiddenURL)
-        try Data("unproven-aborted-file".utf8).write(to: todayURL)
-
-        let runRecover = AndroidBackupRuntime.runBackup(
-            storageDir: storage.path, dbPath: dbPath,
-            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
-            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2.addingTimeInterval(60),
-            folderAccess: folder, sealer: sealer
-        )
-        XCTAssertEqual(runRecover.data?.saved, true, "Next backup must recover hidden good copy instead of failing with today_taken")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: hiddenURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: todayURL.path))
     }
 
     // MARK: - 15. Round 1 Point 4: Nothing comes back after "Your data is deleted" (D8)
@@ -2032,5 +2058,745 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             msg.lowercased().contains("locked with a password"),
             "restoreConfirmMessage should specify backups locked with a password: \(msg)"
         )
+    }
+
+    // MARK: - 19. Round 2 of 5 (comments 8205714731 & 8205292905)
+
+    func testRound2A1RebuiltDatabaseWithMoreOrEqualReadingsSetsOldCopyAsideSoBothRestore() throws {
+        let storage = tempDir.appendingPathComponent("r2-a1-rebuilt", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r2-a1-rebuilt-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0xD1, count: 32)
+        let salt = Data(repeating: 0xD2, count: 16)
+        let t1 = fixedDate("2026-11-16T14:30:00Z")
+        let t2 = fixedDate("2026-11-16T15:30:00Z")
+        let t3 = fixedDate("2026-11-16T16:30:00Z")
+        let folderUri = "content://test/r2-a1-rebuilt"
+
+        // 1. 08:00 reading saved on Nov 16.
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 61)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+
+        // 2. Database lost; rebuilt DB gets 09:01 and 09:05 (MORE readings than 08:00 alone, but missing 08:00!).
+        for suffix in ["", "-wal", "-shm", "-journal"] { try? FileManager.default.removeItem(atPath: dbPath + suffix) }
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [
+                SeriesPoint(ts: WallMinute(iso: "2026-11-16T09:01")!, value: 72),
+                SeriesPoint(ts: WallMinute(iso: "2026-11-16T09:05")!, value: 75),
+            ])
+        }
+        let runMore = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(runMore.data?.saved, true)
+        XCTAssertEqual(runMore.data?.replacedOwnCopy, false, "Rebuilt DB missing 08:00 must NOT replace today's copy even with more readings")
+        let setAside1 = try XCTUnwrap(runMore.data?.setAsideName, "08:00 copy must be set aside")
+
+        // Restoring both files into one fresh DB yields all three readings (08:00, 09:01, 09:05).
+        let mergedDir = tempDir.appendingPathComponent("r2-a1-merged", isDirectory: true)
+        try FileManager.default.createDirectory(at: mergedDir, withIntermediateDirectories: true)
+        let mergedDB = mergedDir.appendingPathComponent("ring.db").path
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: mergedDir.path, dbPath: mergedDB,
+                sourcePath: folder.dir.appendingPathComponent(setAside1).path,
+                timeZoneID: "America/Chicago", keyBytes: key, now: t2, sealer: sealer
+            ).data?.restored,
+            true
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: mergedDir.path, dbPath: mergedDB,
+                sourcePath: folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz").path,
+                timeZoneID: "America/Chicago", keyBytes: key, now: t2, sealer: sealer
+            ).data?.restored,
+            true
+        )
+        let mergedTimestamps = try RingDatabase(path: mergedDB).connection
+            .query("SELECT ts FROM samples WHERE kind='hr' ORDER BY ts")
+            .compactMap { $0.first?.string }
+        XCTAssertEqual(mergedTimestamps, ["2026-11-16T08:00", "2026-11-16T09:01", "2026-11-16T09:05"])
+
+        // 3. Equal-count rebuilt DB (2 different timestamps 10:01 & 10:05 replacing 09:01 & 09:05) -> MUST ALSO set aside!
+        for suffix in ["", "-wal", "-shm", "-journal"] { try? FileManager.default.removeItem(atPath: dbPath + suffix) }
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [
+                SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:01")!, value: 80),
+                SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:05")!, value: 82),
+            ])
+        }
+        let runEqual = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t3,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(runEqual.data?.saved, true)
+        XCTAssertEqual(runEqual.data?.replacedOwnCopy, false, "Equal-count rebuilt DB missing 09:01/09:05 must NOT replace today's copy")
+        let setAside2 = try XCTUnwrap(runEqual.data?.setAsideName)
+        XCTAssertNotEqual(setAside2, setAside1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent(setAside2).path))
+    }
+
+    func testRound2A1AndC2NewPasswordOrOldCopyOomOnSameDaySetsOldCopyAside() throws {
+        let storage = tempDir.appendingPathComponent("r2-a1-newpw", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r2-a1-newpw-folder", isDirectory: true))
+        let baseSealer = makeTestSealer()
+        let key1 = Data(repeating: 0xE1, count: 32)
+        let salt1 = Data(repeating: 0xE2, count: 16)
+        let key2 = Data(repeating: 0xE3, count: 32)
+        let salt2 = Data(repeating: 0xE4, count: 16)
+        let t1 = fixedDate("2026-11-16T15:30:00Z")
+        let t2 = fixedDate("2026-11-16T15:35:00Z")
+        let t3 = fixedDate("2026-11-16T15:40:00Z")
+        let folderUri = "content://test/r2-a1-newpw"
+
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: baseSealer
+            ).data?.saved,
+            true
+        )
+
+        // New password on the SAME day -> old copy MUST be set aside and open with old key1; new copy opens with key2!
+        let runNewPw = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: baseSealer
+        )
+        XCTAssertEqual(runNewPw.data?.saved, true)
+        XCTAssertEqual(runNewPw.data?.replacedOwnCopy, false)
+        let oldSetAside = try XCTUnwrap(runNewPw.data?.setAsideName, "Same-day copy under old password must be set aside")
+
+        let rOldDir = tempDir.appendingPathComponent("r2-a1-newpw-rold", isDirectory: true)
+        let rNewDir = tempDir.appendingPathComponent("r2-a1-newpw-rnew", isDirectory: true)
+        try FileManager.default.createDirectory(at: rOldDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rNewDir, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: rOldDir.path, dbPath: rOldDir.appendingPathComponent("ring.db").path,
+                sourcePath: folder.dir.appendingPathComponent(oldSetAside).path,
+                timeZoneID: "America/Chicago", keyBytes: key1, now: t2, sealer: baseSealer
+            ).data?.restored,
+            true,
+            "Set-aside same-day copy must still open with the old password"
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: rNewDir.path, dbPath: rNewDir.appendingPathComponent("ring.db").path,
+                sourcePath: folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz").path,
+                timeZoneID: "America/Chicago", keyBytes: key2, now: t2, sealer: baseSealer
+            ).data?.restored,
+            true,
+            "New same-day copy must open with the new password"
+        )
+
+        // OOM while opening the old copy during a same-day growth backup -> sets old copy aside and saves new copy!
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T11:15")!, value: 77)])
+        }
+        let oomOnOpenSealer = CallbackBackupSealer(
+            seal: { plain, key, aad in try baseSealer.seal(plain, key: key, aad: aad) },
+            open: { _, _, _ in throw AndroidBackupSealerError.outOfMemory }
+        )
+        let runOomOld = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t3,
+            folderAccess: folder, sealer: oomOnOpenSealer
+        )
+        XCTAssertEqual(runOomOld.data?.saved, true, "OOM opening old copy should set old copy aside and save new copy")
+        XCTAssertEqual(runOomOld.data?.replacedOwnCopy, false)
+        XCTAssertNotNil(runOomOld.data?.setAsideName)
+    }
+
+    func testRound2A3MutatedBytesDuringLastRenameRejectedOnAllThreeWays() throws {
+        let storage = tempDir.appendingPathComponent("r2-a3-mutate", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r2-a3-mutate-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key1 = Data(repeating: 0xF1, count: 32)
+        let salt1 = Data(repeating: 0xF2, count: 16)
+        let key2 = Data(repeating: 0xF3, count: 32)
+        let salt2 = Data(repeating: 0xF4, count: 16)
+        let t1 = fixedDate("2026-11-16T15:00:00Z")
+        let t2 = fixedDate("2026-11-16T15:10:00Z")
+        let t3 = fixedDate("2026-11-16T15:20:00Z")
+        let folderUri = "content://test/r2-a3"
+        let todayName = "ring-phone-2026-11-16.db.gz"
+
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+
+        // Way 1: First copy of a day — bytes mutated during final rename -> NEVER saved, nothing recorded!
+        folder.mutateNextRenameTo = todayName
+        let way1 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(way1.data?.saved, false, "Way 1 (first copy): mutated final rename must never report saved")
+        XCTAssertNil(AndroidBackupStore.read(storageDir: storage.path).state.lastBackupAt)
+        XCTAssertTrue(AndroidBackupStore.read(storageDir: storage.path).state.written.isEmpty)
+
+        // Clean up the corrupted first-day file and save a genuine healthy copy for Ways 2 and 3.
+        try? FileManager.default.removeItem(at: folder.dir.appendingPathComponent(todayName))
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+        let savedAt1 = AndroidBackupStore.read(storageDir: storage.path).state.lastBackupAt
+
+        // Way 2: Set-aside path (new password on same day) — bytes mutated during final rename -> NEVER saved, old copy still restores!
+        folder.mutateNextRenameTo = todayName
+        let way2 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(way2.data?.saved, false, "Way 2 (set-aside): mutated final rename must never report saved")
+        XCTAssertEqual(AndroidBackupStore.read(storageDir: storage.path).state.lastBackupAt, savedAt1)
+        let setAsideFromWay2 = folder.dir.appendingPathComponent("ring-phone-2026-11-16.set-aside-1.db.gz")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: setAsideFromWay2.path))
+        let rWay2Dir = tempDir.appendingPathComponent("r2-a3-way2-restore", isDirectory: true)
+        try FileManager.default.createDirectory(at: rWay2Dir, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: rWay2Dir.path, dbPath: rWay2Dir.appendingPathComponent("ring.db").path,
+                sourcePath: setAsideFromWay2.path, timeZoneID: "America/Chicago", keyBytes: key1, now: t2, sealer: sealer
+            ).data?.restored,
+            true,
+            "Way 2 old copy must remain restorable after final rename mutation"
+        )
+
+        // Way 3: Replace path (normal same-day growth) — bytes mutated during swap -> NEVER saved, old copy restores!
+        // Reset folder to clean single good copy for Way 3.
+        for name in try FileManager.default.contentsOfDirectory(atPath: folder.dir.path) where name != PhoneBackupFolder.markerName {
+            try FileManager.default.removeItem(at: folder.dir.appendingPathComponent(name))
+        }
+        let way3Base = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(way3Base.data?.saved, true)
+        let savedAt2 = AndroidBackupStore.read(storageDir: storage.path).state.lastBackupAt
+
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:15")!, value: 66)])
+        }
+        folder.mutateNextReplaceTarget = todayName
+        let way3 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t3,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(way3.data?.saved, false, "Way 3 (replace): mutated final swap must never report saved")
+        XCTAssertEqual(AndroidBackupStore.read(storageDir: storage.path).state.lastBackupAt, savedAt2)
+    }
+
+    func testRound2C1C3C4WordingAndD1DateReversalNeverSkipsWrongDay() throws {
+        // C1: otherOwnerFirst & otherOwnerLater must NOT blame another phone; say ownership can't be confirmed.
+        let oFirst = AndroidWording.backupProblem(.otherOwnerFirst).lowercased()
+        let oLater = AndroidWording.backupProblem(.otherOwnerLater).lowercased()
+        XCTAssertFalse(oFirst.contains("another phone"), "otherOwnerFirst must not blame another phone: \(oFirst)")
+        XCTAssertTrue(oFirst.contains("confirm") && oFirst.contains("new folder"), "otherOwnerFirst must explain ownership can't be confirmed and ask for a new folder: \(oFirst)")
+        XCTAssertFalse(oLater.contains("another phone"), "otherOwnerLater must not blame another phone: \(oLater)")
+        XCTAssertTrue(oLater.contains("confirm"), "otherOwnerLater must explain ownership can't be confirmed: \(oLater)")
+
+        // C3: set-aside note is true on any day (never "Today's earlier backup").
+        let note = AndroidWording.backupSetAsideMessage(setAsideName: "ring-phone-2026-11-16.set-aside-1.db.gz")
+        XCTAssertEqual(note, "An earlier backup was kept as ring-phone-2026-11-16.set-aside-1.db.gz, and the new copy was saved.")
+
+        // C4: unreadable backup settings wording matches "Start backup settings again" button below it.
+        XCTAssertEqual(
+            AndroidWording.backupConfigUnreadable,
+            "Your backup settings couldn't be read, so Raavu stopped backups. Start backup settings again to choose a folder."
+        )
+
+        // D1: Date reversal across time zones (Nov 17 00:05 Chicago old key -> Nov 16 23:10 Denver new key
+        //     -> Nov 16 23:15 Denver -> Nov 17 00:05 Denver new key) must NOT skip onto Nov 17!
+        let storage = tempDir.appendingPathComponent("r2-d1-reversal", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r2-d1-reversal-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key1 = Data(repeating: 0x31, count: 32)
+        let salt1 = Data(repeating: 0x32, count: 16)
+        let key2 = Data(repeating: 0x33, count: 32)
+        let salt2 = Data(repeating: 0x34, count: 16)
+        let folderUri = "content://test/r2-d1"
+
+        // Nov 17 00:05 CST (UTC-6) = 2026-11-17T06:05:00Z
+        let t1 = fixedDate("2026-11-17T06:05:00Z")
+        // 5 min later in Denver (MST, UTC-7) = Nov 16 23:10 MST = 2026-11-17T06:10:00Z
+        let t2 = fixedDate("2026-11-17T06:10:00Z")
+        // 5 min later in Denver = Nov 16 23:15 MST = 2026-11-17T06:15:00Z
+        let t3 = fixedDate("2026-11-17T06:15:00Z")
+        // 50 min later in Denver = Nov 17 00:05 MST = 2026-11-17T07:05:00Z
+        let t4 = fixedDate("2026-11-17T07:05:00Z")
+
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        // 1. Nov 17 00:05 Chicago with old key1.
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+        // 2. Nov 16 23:10 Denver with new key2.
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Denver", use24HourClock: true, localeID: "en-US",
+                keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t2,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+        // 3. Nov 16 23:15 Denver with new key2 -> must NOT skip onto Nov 17!
+        let r3 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Denver", use24HourClock: true, localeID: "en-US",
+            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t3,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(r3.data?.saved, true)
+        XCTAssertEqual(AndroidBackupStore.read(storageDir: storage.path).state.lastBackupDay, "2026-11-16",
+                       "Nov 16 backup must never advance lastBackupDay to Nov 17")
+
+        // 4. Nov 17 00:05 Denver with new key2 -> MUST NOT skip unchanged (Nov 17 was locked with old key1!);
+        //    must set aside old-key Nov 17 and write a new-key Nov 17!
+        let r4 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Denver", use24HourClock: true, localeID: "en-US",
+            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t4,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(r4.data?.saved, true)
+        XCTAssertEqual(r4.data?.skippedUnchanged, false, "Nov 17 with new key must NOT skip unchanged onto old-key Nov 17")
+        let nov17Path = folder.dir.appendingPathComponent("ring-phone-2026-11-17.db.gz").path
+        let rNew17Dir = tempDir.appendingPathComponent("r2-d1-restore-17", isDirectory: true)
+        try FileManager.default.createDirectory(at: rNew17Dir, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: rNew17Dir.path, dbPath: rNew17Dir.appendingPathComponent("ring.db").path,
+                sourcePath: nov17Path, timeZoneID: "America/Denver", keyBytes: key2, now: t4, sealer: sealer
+            ).data?.restored,
+            true,
+            "Nov 17 copy must open with the new password after date reversal"
+        )
+    }
+
+    func testRound2A1NormalGrowthWithUpdatedValueReplacesInPlaceAndNightConflictSetsAside() throws {
+        let storage = tempDir.appendingPathComponent("r2-a1-growth-night", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r2-a1-growth-night-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0x41, count: 32)
+        let salt = Data(repeating: 0x42, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let t2 = fixedDate("2026-11-16T15:00:00Z")
+        let t3 = fixedDate("2026-11-16T16:00:00Z")
+        let folderUri = "content://test/r2-a1-growth"
+
+        // 1. Seed initial reading + night on Nov 16 and back up.
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+            try db.upsertSleep([
+                SleepSession(
+                    start: WallMinute(iso: "2026-11-15T23:00")!,
+                    end: WallMinute(iso: "2026-11-16T07:00")!,
+                    stages: []
+                )
+            ])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+
+        // 2. Normal growth + updated value for existing 08:00 timestamp (same night) -> MUST replace in place!
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [
+                SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 63),
+                SeriesPoint(ts: WallMinute(iso: "2026-11-16T09:00")!, value: 70),
+            ])
+        }
+        let growth = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(growth.data?.saved, true)
+        XCTAssertEqual(growth.data?.replacedOwnCopy, true, "Normal growth with updated value for same timestamp must replace in place")
+        XCTAssertNil(growth.data?.setAsideName)
+        let filesAfterGrowth = Set(try FileManager.default.contentsOfDirectory(atPath: folder.dir.path))
+        XCTAssertEqual(filesAfterGrowth, Set([PhoneBackupFolder.markerName, "ring-phone-2026-11-16.db.gz"]))
+
+        // 3. Night conflict (different overlapping sleep session on 2026-11-16) -> MUST set aside old copy!
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.connection.execute("DELETE FROM sleep_sessions")
+            try db.upsertSleep([
+                SleepSession(
+                    start: WallMinute(iso: "2026-11-15T23:30")!,
+                    end: WallMinute(iso: "2026-11-16T06:30")!,
+                    stages: []
+                )
+            ])
+        }
+        let conflict = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t3,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(conflict.data?.saved, true)
+        XCTAssertEqual(conflict.data?.replacedOwnCopy, false, "A conflicting night must NOT overwrite today's earlier copy")
+        let conflictSetAside = try XCTUnwrap(conflict.data?.setAsideName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent(conflictSetAside).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent("ring-phone-2026-11-16.db.gz").path))
+    }
+
+    func testRound2A2StopAfterEachReplaceStepKeepsVisibleRestorableCopyAndNextBackupWorks() throws {
+        let storage = tempDir.appendingPathComponent("r2-a2-steps", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        try seedDB(at: dbPath, throughDay: "2026-11-16")
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r2-a2-steps-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0x55, count: 32)
+        let salt = Data(repeating: 0x56, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let t2 = fixedDate("2026-11-16T14:10:00Z")
+        let t3 = fixedDate("2026-11-16T14:20:00Z")
+        let t4 = fixedDate("2026-11-16T14:30:00Z")
+        let t5 = fixedDate("2026-11-16T14:40:00Z")
+        let folderUri = "content://test/r2-a2"
+        let todayName = "ring-phone-2026-11-16.db.gz"
+        let setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+
+        // Step A: Stop right after moving old copy to visible set-aside-1 (before swapping new copy in).
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:05")!, value: 71)])
+        }
+        folder.stopAfterStagingOldCopy = true
+        let stoppedAfterStage = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(stoppedAfterStage.data?.saved, false)
+        XCTAssertEqual(stoppedAfterStage.data?.setAsideName, setAside1)
+        XCTAssertEqual(stoppedAfterStage.data?.problemMessage, AndroidWording.backupFailedKeptAs(setAside1))
+        let namesAfterStageStop = try FileManager.default.contentsOfDirectory(atPath: folder.dir.path)
+        XCTAssertTrue(namesAfterStageStop.contains(setAside1), "Old copy must be visibly present under set-aside-1")
+        XCTAssertFalse(namesAfterStageStop.contains { $0.contains(".replacing-") }, "Must never create hidden .replacing-* files")
+        // Visible set-aside copy restores cleanly.
+        let r1Dir = tempDir.appendingPathComponent("r2-a2-restore1", isDirectory: true)
+        try FileManager.default.createDirectory(at: r1Dir, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: r1Dir.path, dbPath: r1Dir.appendingPathComponent("ring.db").path,
+                sourcePath: folder.dir.appendingPathComponent(setAside1).path,
+                timeZoneID: "America/Chicago", keyBytes: key, now: t2, sealer: sealer
+            ).data?.restored,
+            true
+        )
+        // Next backup runs cleanly with NO hidden repair code needed!
+        let nextAfterStage = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t3,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(nextAfterStage.data?.saved, true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent(todayName).path))
+
+        // Step B: Stop right after swapping & verifying new copy, right before deleting set-aside old copy.
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:15")!, value: 73)])
+        }
+        folder.stopBeforeDeletingSetAsideOldCopy = true
+        let stoppedBeforeDelete = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t4,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(stoppedBeforeDelete.data?.saved, false)
+        let namesBeforeDelete = try FileManager.default.contentsOfDirectory(atPath: folder.dir.path)
+        XCTAssertTrue(namesBeforeDelete.contains(todayName))
+        XCTAssertTrue(namesBeforeDelete.contains("ring-phone-2026-11-16.set-aside-2.db.gz"))
+        XCTAssertFalse(namesBeforeDelete.contains { $0.contains(".replacing-") })
+        // Both visible copies restore cleanly!
+        for fileName in [todayName, "ring-phone-2026-11-16.set-aside-2.db.gz"] {
+            let dir = tempDir.appendingPathComponent("r2-a2-restore-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            XCTAssertEqual(
+                AndroidBackupRuntime.restoreBackup(
+                    storageDir: dir.path, dbPath: dir.appendingPathComponent("ring.db").path,
+                    sourcePath: folder.dir.appendingPathComponent(fileName).path,
+                    timeZoneID: "America/Chicago", keyBytes: key, now: t4, sealer: sealer
+                ).data?.restored,
+                true,
+                "Expected \(fileName) to restore cleanly"
+            )
+        }
+
+        // Step C (A4): Foreign file appears at todayName blocking rollback -> untouched foreign file,
+        // old copy stays visible under set-aside-3, and failure message names set-aside-3!
+        // Reset folder to one clean recorded copy first so replace path runs.
+        for name in try FileManager.default.contentsOfDirectory(atPath: folder.dir.path) where name != PhoneBackupFolder.markerName {
+            try FileManager.default.removeItem(at: folder.dir.appendingPathComponent(name))
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key, saltBytes: salt, rounds: 600_000, now: t4,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:25")!, value: 78)])
+        }
+        folder.blockRollbackWithForeignFileOnNextReplace = true
+        let failedRollback = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t5,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(failedRollback.data?.saved, false)
+        XCTAssertEqual(failedRollback.data?.setAsideName, setAside1)
+        XCTAssertEqual(failedRollback.data?.problemMessage, AndroidWording.backupFailedKeptAs(setAside1))
+        XCTAssertEqual(try Data(contentsOf: folder.dir.appendingPathComponent(todayName)), Data("foreign-file-appeared".utf8))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent(setAside1).path))
+    }
+
+    func testRound2Addition1ExtraBatteryOrSyncInOldCopySetsOldCopyAsideAndFooterAndRecordWordingHold() throws {
+        // Addition 2 & 3 wording checks:
+        XCTAssertEqual(
+            AndroidWording.backupFooterOn,
+            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes nothing else in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+        )
+        XCTAssertEqual(
+            AndroidWording.backupRecordSaveFailed,
+            "Today's backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full; another backup today won't delete that copy."
+        )
+
+        // Addition 1: Same readings and nights, but old copy has one extra battery reading (and sync run)
+        // that the rebuilt DB lacks -> MUST set the old copy aside (trial import rowsAdded > 0)!
+        let storage = tempDir.appendingPathComponent("r2-add1-battery", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r2-add1-battery-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0x67, count: 32)
+        let salt = Data(repeating: 0x68, count: 16)
+        let t1 = fixedDate("2026-11-16T15:00:00Z")
+        let t2 = fixedDate("2026-11-16T15:10:00Z")
+        let folderUri = "content://test/r2-add1"
+
+        // 1. Original DB has 1 hr sample, 1 night, AND 1 battery_log reading + 1 sync_runs row.
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 62)])
+            try db.upsertSleep([
+                SleepSession(
+                    start: WallMinute(iso: "2026-11-15T23:00")!,
+                    end: WallMinute(iso: "2026-11-16T07:00")!,
+                    stages: []
+                )
+            ])
+            try db.connection.execute(
+                "INSERT INTO battery_log (ts, percent, charging, source) VALUES (?, ?, ?, ?)",
+                [.text("2026-11-16T08:00"), .integer(84), .integer(0), .text("sync")]
+            )
+            try db.connection.execute(
+                "INSERT INTO sync_runs (synced_at, battery, notes, status) VALUES (?, ?, ?, ?)",
+                [.text("2026-11-16T08:00"), .integer(84), .text("morning"), .text("ok")]
+            )
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+
+        // 2. Rebuilt DB gets back the EXACT same reading and night (plus a newer 09:00 reading),
+        //    but lacks the older battery reading and sync run!
+        for suffix in ["", "-wal", "-shm", "-journal"] { try? FileManager.default.removeItem(atPath: dbPath + suffix) }
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [
+                SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 62),
+                SeriesPoint(ts: WallMinute(iso: "2026-11-16T09:00")!, value: 68),
+            ])
+            try db.upsertSleep([
+                SleepSession(
+                    start: WallMinute(iso: "2026-11-15T23:00")!,
+                    end: WallMinute(iso: "2026-11-16T07:00")!,
+                    stages: []
+                )
+            ])
+        }
+
+        let runAfterRebuild = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(runAfterRebuild.data?.saved, true)
+        XCTAssertEqual(
+            runAfterRebuild.data?.replacedOwnCopy,
+            false,
+            "Old copy holding an extra battery reading or sync run must NOT be replaced"
+        )
+        let keptOld = try XCTUnwrap(runAfterRebuild.data?.setAsideName, "Old copy with extra battery/sync must be set aside")
+
+        // Restoring the set-aside copy brings back the battery reading and sync run!
+        let restoreDir = tempDir.appendingPathComponent("r2-add1-restore", isDirectory: true)
+        try FileManager.default.createDirectory(at: restoreDir, withIntermediateDirectories: true)
+        let restoreDB = restoreDir.appendingPathComponent("ring.db").path
+        let restored = AndroidBackupRuntime.restoreBackup(
+            storageDir: restoreDir.path, dbPath: restoreDB,
+            sourcePath: folder.dir.appendingPathComponent(keptOld).path,
+            timeZoneID: "America/Chicago", keyBytes: key, now: t2, sealer: sealer
+        )
+        XCTAssertEqual(restored.data?.restored, true)
+        let batCount = try RingDatabase(path: restoreDB).connection.scalar("SELECT COUNT(*) FROM battery_log")?.int ?? 0
+        let syncCount = try RingDatabase(path: restoreDB).connection.scalar("SELECT COUNT(*) FROM sync_runs")?.int ?? 0
+        XCTAssertEqual(batCount, 1)
+        XCTAssertEqual(syncCount, 1)
     }
 }
