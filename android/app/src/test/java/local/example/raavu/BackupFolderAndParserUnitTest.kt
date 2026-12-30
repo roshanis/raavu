@@ -1739,4 +1739,273 @@ class BackupFolderAndParserUnitTest {
         assertEquals(todayName, docs["doc-tmp"]?.first)
         assertArrayEquals(newBytes, docs["doc-tmp"]?.second)
     }
+
+    @Test
+    fun round4Codex1RollbackNeverOverwritesForeignDocumentThatArrivesInCurForRestore() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val oldBytes = "original-backup-bytes".toByteArray(StandardCharsets.UTF_8)
+        val newBytes = "new-backup-bytes-updated".toByteArray(StandardCharsets.UTF_8)
+        val foreignBytes = "foreign-doc-arrived-in-curForRestore".toByteArray(StandardCharsets.UTF_8)
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val oldDigest = sha256(oldBytes)
+        val newDigest = sha256(newBytes)
+        val setAsideCandidates = arrayOf(setAside1, "ring-phone-2026-11-16.set-aside-2.db.gz")
+
+        // Provider whose rename overwrites an occupied destination (as Codex Blocker 1 reproduced).
+        // Old moves to set-aside-1; swap rename fails; first rollback queryChildren shows todayName vacant;
+        // on the VERY NEXT queryChildren (curForRestore), a distinct foreign doc appears at todayName!
+        val docs = LinkedHashMap<String, Pair<String, ByteArray>>()
+        docs["doc-old"] = todayName to oldBytes.copyOf()
+        docs["doc-tmp"] = tmpName to newBytes.copyOf()
+        var swapFailedOnce = false
+        var queriesAfterSwapFail = 0
+        val ops = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> {
+                if (swapFailedOnce) {
+                    queriesAfterSwapFail += 1
+                    if (queriesAfterSwapFail == 3 && !docs.containsKey("doc-foreign")) {
+                        // Query 1 = R6 afterSwap, Query 2 = rollback `cur` (vacant), Query 3 = `curForRestore`!
+                        docs["doc-foreign"] = todayName to foreignBytes.copyOf()
+                    }
+                }
+                return docs.entries.map { (id, pair) ->
+                    SafChildEntry(id, id, pair.first, "application/octet-stream", pair.second.size.toLong())
+                }
+            }
+            override fun queryDisplayName(handle: Any): String? = docs[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val existing = docs[id] ?: return null
+                if (id == "doc-tmp" && displayName == todayName) {
+                    swapFailedOnce = true
+                    return null
+                }
+                // Simulate a provider whose rename replaces any other doc already holding displayName!
+                val collided = docs.entries.filter { it.key != id && it.value.first == displayName }.map { it.key }
+                for (k in collided) docs.remove(k)
+                docs[id] = displayName to existing.second
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = docs[handle as String]?.second?.size?.toLong()
+        }
+        val bridge = SafBackupFolderBridge(ops)
+        val err = bridge.replace(
+            targetName = todayName,
+            fromName = tmpName,
+            expectedOldDigest = oldDigest,
+            expectedNewDigest = newDigest,
+            expectedNewBytes = newBytes.size.toLong(),
+            setAsideCandidates = setAsideCandidates
+        )
+        assertEquals(
+            "Rollback must NOT overwrite a foreign document that appeared in curForRestore; must leave old copy visibly at set-aside-1",
+            "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAside1",
+            err
+        )
+        assertTrue("Foreign document must still exist", docs.containsKey("doc-foreign"))
+        assertEquals(todayName, docs["doc-foreign"]?.first)
+        assertArrayEquals(foreignBytes, docs["doc-foreign"]?.second)
+        assertEquals(setAside1, docs["doc-old"]?.first)
+        assertArrayEquals(oldBytes, docs["doc-old"]?.second)
+    }
+
+    @Test
+    fun round4Codex2And3HandleUsedWhenListingLagsAndSizeOfAlwaysStreamsBytes() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val payload = "ten-byte!!".toByteArray(StandardCharsets.UTF_8)
+        assertEquals(10, payload.size)
+        val wantDigest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payload).joinToString("") { "%02x".format(it) }
+
+        val docs = LinkedHashMap<String, Pair<String, ByteArray>>()
+        var nextId = 1
+        var freezeListingSnapshot: List<SafChildEntry>? = null
+        var reportSizeZero = true
+
+        val ops = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> {
+                freezeListingSnapshot?.let { return it }
+                return docs.entries.map { (id, pair) ->
+                    val sz = if (reportSizeZero) 0L else pair.second.size.toLong()
+                    SafChildEntry(id, id, pair.first, "application/octet-stream", sz)
+                }
+            }
+            override fun queryDisplayName(handle: Any): String? = docs[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any {
+                val id = "doc-${nextId++}"
+                docs[id] = displayName to ByteArray(0)
+                return id
+            }
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val existing = docs[id] ?: return null
+                docs[id] = displayName to existing.second
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? {
+                val id = handle as String
+                val name = docs[id]?.first ?: return null
+                return object : java.io.ByteArrayOutputStream() {
+                    override fun close() {
+                        super.close()
+                        docs[id] = name to toByteArray()
+                    }
+                }
+            }
+            override fun queryAssetLength(handle: Any): Long? = if (reportSizeZero) 0L else docs[handle as String]?.second?.size?.toLong()
+        }
+
+        val bridge = SafBackupFolderBridge(ops)
+        val localSrc = File(tempFolder.root, "codex3.locked").apply { writeBytes(payload) }
+
+        // Codex Blocker 3: Drive reports COLUMN_SIZE = 0 and queryAssetLength = 0 right after closing temp ->
+        // sizeOf(tmpName) MUST stream the bytes and return 10, never 0!
+        assertNull(bridge.copyLocalFile(localSrc.absolutePath, tmpName))
+        assertEquals("sizeOf must count streamed bytes, never trust listing size 0", 10L, bridge.sizeOf(tmpName))
+        assertEquals(wantDigest, bridge.digestOf(tmpName))
+
+        // Codex Blocker 2: Freeze the listing so it STILL shows tmpName (never todayName!) after rename!
+        reportSizeZero = false
+        freezeListingSnapshot = ops.queryChildren()
+        assertNull("rename must succeed via returned handle even when listing lags", bridge.rename(tmpName, todayName))
+        assertEquals(
+            "digestOf(todayName) must use this run's handle even when folder listing still shows tmpName",
+            wantDigest,
+            bridge.digestOf(todayName)
+        )
+        assertEquals(
+            "sizeOf(todayName) must use this run's handle even when folder listing lags",
+            10L,
+            bridge.sizeOf(todayName)
+        )
+    }
+
+    @Test
+    fun round4PointBDeleteOwnTempDeletesOnlyOwnMatchingTempAndNeverTouchesForeignOrMismatched() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val goodBytes = "own-temp-copy-bytes".toByteArray(StandardCharsets.UTF_8)
+        val foreignBytes = "foreign-temp-do-not-delete".toByteArray(StandardCharsets.UTF_8)
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val goodDigest = sha256(goodBytes)
+
+        // 1. SafBackupFolderBridge:
+        val docs = LinkedHashMap<String, Pair<String, ByteArray>>()
+        var nextId = 1
+        val ops = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> =
+                docs.entries.map { (id, p) -> SafChildEntry(id, id, p.first, "application/octet-stream", p.second.size.toLong()) }
+            override fun queryDisplayName(handle: Any): String? = docs[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any {
+                val id = "d-${nextId++}"
+                docs[id] = displayName to ByteArray(0)
+                return id
+            }
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val cur = docs[id] ?: return null
+                docs[id] = displayName to cur.second
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? {
+                val id = handle as String
+                val n = docs[id]?.first ?: return null
+                return object : java.io.ByteArrayOutputStream() {
+                    override fun close() {
+                        super.close()
+                        docs[id] = n to toByteArray()
+                    }
+                }
+            }
+            override fun queryAssetLength(handle: Any): Long? = docs[handle as String]?.second?.size?.toLong()
+        }
+        val saf = SafBackupFolderBridge(ops)
+        // Foreign pre-existing .tmp -> refuses!
+        docs["d-foreign"] = ".foreign.tmp" to foreignBytes.copyOf()
+        assertNotNull(saf.deleteOwnTemp(".foreign.tmp", sha256(foreignBytes)))
+        assertTrue(docs.containsKey("d-foreign"))
+
+        // Own .tmp with mismatched digest (mutated) -> refuses and leaves untouched!
+        assertNull(saf.create(tmpName, goodBytes))
+        assertNotNull(saf.deleteOwnTemp(tmpName, "0".repeat(64)))
+        assertTrue(docs.values.any { it.first == tmpName })
+
+        // Own .tmp with exact matching digest -> deletes cleanly!
+        assertNull(saf.deleteOwnTemp(tmpName, goodDigest))
+        assertTrue(docs.values.none { it.first == tmpName })
+        assertTrue("Foreign .tmp must remain untouched", docs.containsKey("d-foreign"))
+
+        // 2. LocalDirBackupFolderBridge:
+        val dir = tempFolder.newFolder("r4-pointb-local-temp")
+        val local = LocalDirBackupFolderBridge(dir)
+        File(dir, ".foreign.tmp").writeBytes(foreignBytes)
+        assertNotNull(local.deleteOwnTemp(".foreign.tmp", sha256(foreignBytes)))
+        assertTrue(File(dir, ".foreign.tmp").isFile)
+        assertNull(local.create(tmpName, goodBytes))
+        assertNotNull(local.deleteOwnTemp(tmpName, "0".repeat(64)))
+        assertTrue(File(dir, tmpName).isFile)
+        assertNull(local.deleteOwnTemp(tmpName, goodDigest))
+        assertFalse(File(dir, tmpName).exists())
+        assertTrue(File(dir, ".foreign.tmp").isFile)
+    }
+
+    @Test
+    fun round4PointC5TodayTakenProblemClearsWhenDayChangesDuringLastBackupRefresh() {
+        BackupAndRestoreHost.resetForTest()
+        try {
+            // 1. Set a today_taken ("again tomorrow") problem on 2026-11-16 alongside a Last backup override.
+            BackupAndRestoreHost.setLastTextOverrideForTest("Today 09:30", seq = 2L)
+            BackupAndRestoreHost.setBackupProblemForTest(
+                message = "Another backup for today is already in that folder. Try again tomorrow.",
+                code = "today_taken",
+                dayIso = "2026-11-16"
+            )
+
+            // Same day refresh clears Last backup override once seq >= 2, but KEEPS today_taken on 2026-11-16!
+            BackupAndRestoreHost.clearLastTextOverrideIfSuperseded(loadedAtBackupSeq = 2L, currentDayIso = "2026-11-16")
+            assertNull(BackupAndRestoreHost.currentState().backupLastTextOverride)
+            assertNotNull(
+                "today_taken must stay visible on the same day",
+                BackupAndRestoreHost.currentState().backupProblem
+            )
+
+            // Next day refresh (2026-11-17) MUST remove today_taken so "again tomorrow" is never stale!
+            BackupAndRestoreHost.clearLastTextOverrideIfSuperseded(loadedAtBackupSeq = 2L, currentDayIso = "2026-11-17")
+            assertNull(
+                "today_taken ('again tomorrow') must be removed when the day changes",
+                BackupAndRestoreHost.currentState().backupProblem
+            )
+            assertNull(BackupAndRestoreHost.currentState().backupProblemCode)
+
+            // 2. Other problems (e.g. not_saved / earlier copy unchecked) stay across day change (now date-neutral).
+            BackupAndRestoreHost.setBackupProblemForTest(
+                message = "The new backup couldn't be saved, and Raavu couldn't check the earlier copy. Leave the files in your backups folder as they are.",
+                code = "not_saved",
+                dayIso = "2026-11-17"
+            )
+            BackupAndRestoreHost.clearLastTextOverrideIfSuperseded(loadedAtBackupSeq = 2L, currentDayIso = "2026-11-18")
+            assertNotNull(
+                "Date-neutral earlier-copy warning should remain visible across day change",
+                BackupAndRestoreHost.currentState().backupProblem
+            )
+        } finally {
+            BackupAndRestoreHost.resetForTest()
+        }
+    }
 }

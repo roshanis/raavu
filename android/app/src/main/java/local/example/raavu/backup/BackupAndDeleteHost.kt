@@ -280,6 +280,8 @@ data class BackupRestoreUiState(
      */
     val backupSaving: Boolean = false,
     val backupProblem: String? = null,
+    val backupProblemCode: String? = null,
+    val backupProblemDayIso: String? = null,
     val backupNote: String? = null,
     val backupLastTextOverride: String? = null,
     val backupLastTextOverrideSeq: Long = 0L,
@@ -363,15 +365,45 @@ object BackupAndRestoreHost {
         return current.settingsReloadSeq to current.restoreSuccessSeq
     }
 
+    private fun currentWallDayIso(tzId: String): String {
+        val nowSec = local.example.raavu.engine.TodayTestOverrides.overrideUnixSecondsOrNull()
+            ?: (System.currentTimeMillis() / 1000L)
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(tzId))
+        cal.timeInMillis = nowSec * 1000L
+        return String.format(
+            java.util.Locale.US,
+            "%04d-%02d-%02d",
+            cal.get(java.util.Calendar.YEAR),
+            cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.DAY_OF_MONTH)
+        )
+    }
+
     /**
      * Clears [BackupRestoreUiState.backupLastTextOverride] once a settings reload started at or
      * after [BackupRestoreUiState.backupLastTextOverrideSeq] finishes, so freshly formatted
      * `"Yesterday 09:30"` wins over an earlier `"Today 09:30"` override (Round 1 Point 6a).
+     * Also clears a stale `"today_taken"` (`"again tomorrow"`) message once the wall calendar day
+     * changes, right where `"Last backup"` refreshes (Round 4 Point C).
      */
-    fun clearLastTextOverrideIfSuperseded(loadedAtBackupSeq: Long) {
+    fun clearLastTextOverrideIfSuperseded(loadedAtBackupSeq: Long, currentDayIso: String? = null) {
         val updated = synchronized(stateLock) {
-            if (state.backupLastTextOverride != null && loadedAtBackupSeq >= state.backupLastTextOverrideSeq) {
-                val next = state.copy(backupLastTextOverride = null)
+            var next = state
+            if (next.backupLastTextOverride != null && loadedAtBackupSeq >= next.backupLastTextOverrideSeq) {
+                next = next.copy(backupLastTextOverride = null)
+            }
+            if (currentDayIso != null &&
+                next.backupProblemCode == "today_taken" &&
+                next.backupProblemDayIso != null &&
+                next.backupProblemDayIso != currentDayIso
+            ) {
+                next = next.copy(
+                    backupProblem = null,
+                    backupProblemCode = null,
+                    backupProblemDayIso = null
+                )
+            }
+            if (next != state) {
                 state = next
                 next
             } else {
@@ -380,6 +412,16 @@ object BackupAndRestoreHost {
         }
         if (updated != null) {
             for (l in listeners) l(updated)
+        }
+    }
+
+    internal fun setBackupProblemForTest(message: String, code: String, dayIso: String) {
+        updateState {
+            it.copy(
+                backupProblem = message,
+                backupProblemCode = code,
+                backupProblemDayIso = dayIso
+            )
         }
     }
 
@@ -445,6 +487,8 @@ object BackupAndRestoreHost {
         updateState {
             it.copy(
                 backupProblem = null,
+                backupProblemCode = null,
+                backupProblemDayIso = null,
                 backupNote = null,
                 backupLastTextOverride = null,
                 restoreResult = null,
@@ -643,7 +687,14 @@ object BackupAndRestoreHost {
         val started = synchronized(stateLock) {
             if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
-                state = state.copy(backupBusy = true, backupSaving = false, backupProblem = null, backupNote = null)
+                state = state.copy(
+                    backupBusy = true,
+                    backupSaving = false,
+                    backupProblem = null,
+                    backupProblemCode = null,
+                    backupProblemDayIso = null,
+                    backupNote = null
+                )
                 true
             }
         }
@@ -682,7 +733,15 @@ object BackupAndRestoreHost {
                     val payload = check.data
                     if (!payload.accepted) {
                         releaseIfRejected()
-                        updateState { it.copy(backupBusy = false, backupProblem = payload.problemMessage) }
+                        val dayIso = currentWallDayIso(tzId)
+                        updateState {
+                            it.copy(
+                                backupBusy = false,
+                                backupProblem = payload.problemMessage,
+                                backupProblemCode = payload.problemCode,
+                                backupProblemDayIso = if (payload.problemCode != null) dayIso else null
+                            )
+                        }
                         return@execute
                     }
                     // Point 11d: Release persisted grants to any previously chosen folder(s).
@@ -694,7 +753,15 @@ object BackupAndRestoreHost {
                         )
                     }
                     if (!payload.readyForBackup) {
-                        updateState { it.copy(backupBusy = false, backupProblem = payload.problemMessage) }
+                        val dayIso = currentWallDayIso(tzId)
+                        updateState {
+                            it.copy(
+                                backupBusy = false,
+                                backupProblem = payload.problemMessage,
+                                backupProblemCode = payload.problemCode,
+                                backupProblemDayIso = if (payload.problemCode != null) dayIso else null
+                            )
+                        }
                         return@execute
                     }
                     if (!payload.hasRingData) {
@@ -735,7 +802,14 @@ object BackupAndRestoreHost {
         val started = synchronized(stateLock) {
             if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
-                state = state.copy(backupBusy = true, backupSaving = false, backupProblem = null, backupNote = null)
+                state = state.copy(
+                    backupBusy = true,
+                    backupSaving = false,
+                    backupProblem = null,
+                    backupProblemCode = null,
+                    backupProblemDayIso = null,
+                    backupNote = null
+                )
                 true
             }
         }
@@ -906,10 +980,13 @@ object BackupAndRestoreHost {
                 is EngineResult.Success -> {
                     val data = res.data
                     val nextSeq = cur.settingsReloadSeq + 1L
+                    val dayIso = if (!data.saved && data.problemCode != null) currentWallDayIso(tzId) else null
                     cur.copy(
                         backupBusy = false,
                         backupSaving = false,
                         backupProblem = if (data.saved) null else data.problemMessage,
+                        backupProblemCode = if (data.saved) null else data.problemCode,
+                        backupProblemDayIso = dayIso,
                         backupNote = if (data.saved) data.statusMessage else null,
                         backupLastTextOverride = if (data.saved) data.lastBackupText else cur.backupLastTextOverride,
                         backupLastTextOverrideSeq = if (data.saved) nextSeq else cur.backupLastTextOverrideSeq,
@@ -1124,17 +1201,23 @@ object BackupAndRestoreHost {
                     res is EngineResult.Success && res.data.stopped -> cur.copy(
                         backupBusy = false,
                         backupProblem = null,
+                        backupProblemCode = null,
+                        backupProblemDayIso = null,
                         backupNote = null,
                         backupLastTextOverride = null,
                         settingsReloadSeq = cur.settingsReloadSeq + 1L
                     )
                     res is EngineResult.Success && res.data.message != null -> cur.copy(
                         backupBusy = false,
-                        backupProblem = res.data.message
+                        backupProblem = res.data.message,
+                        backupProblemCode = null,
+                        backupProblemDayIso = null
                     )
                     res is EngineResult.Failure -> cur.copy(
                         backupBusy = false,
-                        backupProblem = res.error.message
+                        backupProblem = res.error.message,
+                        backupProblemCode = null,
+                        backupProblemDayIso = null
                     )
                     else -> cur.copy(backupBusy = false)
                 }
@@ -1152,7 +1235,14 @@ object BackupAndRestoreHost {
         val started = synchronized(stateLock) {
             if (isEraseBlocked() || state.backupBusy || state.restoreBusy) false
             else {
-                state = state.copy(backupBusy = true, backupSaving = false, backupProblem = null, backupNote = null)
+                state = state.copy(
+                    backupBusy = true,
+                    backupSaving = false,
+                    backupProblem = null,
+                    backupProblemCode = null,
+                    backupProblemDayIso = null,
+                    backupNote = null
+                )
                 true
             }
         }
@@ -1181,6 +1271,8 @@ object BackupAndRestoreHost {
                     is EngineResult.Success -> cur.copy(
                         backupBusy = false,
                         backupProblem = null,
+                        backupProblemCode = null,
+                        backupProblemDayIso = null,
                         backupNote = null,
                         backupLastTextOverride = null,
                         settingsReloadSeq = cur.settingsReloadSeq + 1L

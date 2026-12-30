@@ -2241,7 +2241,7 @@ class BackupRestoreDeleteEmulatorTest {
 
         val prevFactory = BackupAndRestoreHost.folderBridgeFactory
         try {
-            ActivityScenario.launch(MainActivity::class.java).use {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 openSettingsFromMainTabs()
 
                 // 1. Choose folder and save the first backup cleanly.
@@ -2265,6 +2265,11 @@ class BackupRestoreDeleteEmulatorTest {
                             it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") && !it.name.contains(".set-aside-")
                         }
                 }
+                // Round 4 Point B footer wording check in live Settings UI:
+                composeRule.onNodeWithText("Raavu deletes no other backup in this folder.", substring = true)
+                    .performScrollTo()
+                    .assertIsDisplayed()
+
                 val todayFile = backupDir.listFiles()!!.first {
                     it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") && !it.name.contains(".set-aside-")
                 }
@@ -2286,7 +2291,7 @@ class BackupRestoreDeleteEmulatorTest {
                 }
                 composeRule.onNodeWithTag("backup_note_row").performScrollTo()
                     .assertTextContains(
-                        "The new copy was saved. Raavu couldn't check the earlier backup, now named $setAside1, so it may not open.",
+                        "The new copy was saved. Raavu tried to keep the earlier backup as $setAside1 but couldn't check it, so it may not open.",
                         substring = false
                     )
                 assertTrue(
@@ -2335,9 +2340,29 @@ class BackupRestoreDeleteEmulatorTest {
                 }
                 composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
                     .assertTextContains(
-                        "The new backup couldn't be saved, and Raavu couldn't check today's earlier copy. Leave the files in your backups folder as they are.",
+                        "The new backup couldn't be saved, and Raavu couldn't check the earlier copy. Leave the files in your backups folder as they are.",
                         substring = false
                     )
+
+                // 4. Round 4 Point C: A "today_taken" ("again tomorrow") message clears automatically
+                //    when the wall day crosses midnight and Settings refreshes!
+                BackupAndRestoreHost.folderBridgeFactory = prevFactory
+                todayFile.writeBytes("foreign-other-backup-file".toByteArray())
+                composeRule.onNodeWithTag("backup_now_button").performScrollTo().performClick()
+                composeRule.waitUntil(35_000L) {
+                    !BackupAndRestoreHost.currentState().backupBusy &&
+                        BackupAndRestoreHost.currentState().backupProblemCode == "today_taken" &&
+                        composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
+                    .assertTextContains("again tomorrow", substring = true)
+
+                currentClock = unixSeconds(2026, 11, 17, 8, 30, TIME_ZONE_CHICAGO)
+                scenario.onActivity { it.onClockOrZoneChanged(forceRefreshMoment = false) }
+                composeRule.waitUntil(15_000L) {
+                    BackupAndRestoreHost.currentState().backupProblem == null &&
+                        composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty()
+                }
             }
         } finally {
             BackupAndRestoreHost.folderBridgeFactory = prevFactory

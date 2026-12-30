@@ -1393,6 +1393,9 @@ class MainActivity : ComponentActivity() {
                 lastObservedDayIso = wallToday
                 // Leftover #5: Refresh Trends / Ring header after a failed Today start.
                 refreshTrendsAndRingIfTodayUnloaded(inFlight)
+                if (showSettingsScreen && (dayChanged || tzChanged)) {
+                    enqueueSettingsReload()
+                }
             }
             TodayStateLogic.ClockChangeAction.HOLD_MOMENT_AND_RELOAD -> {
                 if (dayChanged) {
@@ -2550,7 +2553,8 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val snap = result.data
                 if (loadedAtBackupSeq != null) {
-                    BackupAndRestoreHost.clearLastTextOverrideIfSuperseded(loadedAtBackupSeq)
+                    val currentDayIso = wallDayIso(TodayTestOverrides.currentTimeZoneId(), effectiveNowUnixSeconds())
+                    BackupAndRestoreHost.clearLastTextOverrideIfSuperseded(loadedAtBackupSeq, currentDayIso)
                 }
                 val wasShowingSetup = settingsSnapshotState?.setup?.isShown == true
                 syncFailureStateFromPersistence(livePersistence)

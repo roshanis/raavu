@@ -1067,6 +1067,7 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
     private let mCopyToLocalFile: jmethodID
     private let mRename: jmethodID
     private let mMoveOwnRenamedAside: jmethodID
+    private let mDeleteOwnTemp: jmethodID
     private let mReplace: jmethodID
     private let mSizeOf: jmethodID
     private let mDigestOf: jmethodID
@@ -1108,6 +1109,7 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
               let mCopyToLocalFile = find("copyToLocalFile", "(Ljava/lang/String;Ljava/lang/String;J)Ljava/lang/String;"),
               let mRename = find("rename", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
               let mMoveOwnRenamedAside = find("moveOwnRenamedAside", "(Ljava/lang/String;)Ljava/lang/String;"),
+              let mDeleteOwnTemp = find("deleteOwnTemp", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
               let mReplace = find("replace", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J[Ljava/lang/String;)Ljava/lang/String;"),
               let mSizeOf = find("sizeOf", "(Ljava/lang/String;)J"),
               let mDigestOf = find("digestOf", "(Ljava/lang/String;)Ljava/lang/String;") else {
@@ -1125,6 +1127,7 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
         self.mCopyToLocalFile = mCopyToLocalFile
         self.mRename = mRename
         self.mMoveOwnRenamedAside = mMoveOwnRenamedAside
+        self.mDeleteOwnTemp = mDeleteOwnTemp
         self.mReplace = mReplace
         self.mSizeOf = mSizeOf
         self.mDigestOf = mDigestOf
@@ -1261,6 +1264,20 @@ private final class JNIBackupFolderAccess: AndroidVerifiedReplaceFolderAccess {
             }
             let args = [jvalue(l: jName)]
             let obj = args.withUnsafeBufferPointer { table.CallObjectMethodA(env, hostGlobalRef, mMoveOwnRenamedAside, $0.baseAddress) }
+            if clearException(env, table: table) { return "jni_exception" }
+            return readOptionalJString(obj, env: env, table: table)
+        } ?? "jni_attach_failed"
+        if let err { throw AndroidBackupFolderError.failed(err) }
+    }
+
+    func deleteOwnTemp(_ name: String, expectedDigest: String) throws {
+        let err: String? = withLocalFrame { env, table -> String? in
+            guard let jName = makeJString(name, env: env, table: table),
+                  let jDigest = makeJString(expectedDigest, env: env, table: table) else {
+                return "jni_oom"
+            }
+            let args = [jvalue(l: jName), jvalue(l: jDigest)]
+            let obj = args.withUnsafeBufferPointer { table.CallObjectMethodA(env, hostGlobalRef, mDeleteOwnTemp, $0.baseAddress) }
             if clearException(env, table: table) { return "jni_exception" }
             return readOptionalJString(obj, env: env, table: table)
         } ?? "jni_attach_failed"

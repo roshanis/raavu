@@ -276,18 +276,18 @@ public enum AndroidWording {
     public static let backupStopConfirm = PhoneBackupWording.stopConfirm
     public static let backupStopCancel = PhoneBackupWording.stopCancel
     public static let backupFooterOn =
-        "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes nothing else in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+        "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
     public static func backupSetAsideMessage(setAsideName: String) -> String {
         "An earlier backup was kept as \(setAsideName), and the new copy was saved."
     }
     public static func backupSetAsideUncheckedMessage(setAsideName: String) -> String {
-        "The new copy was saved. Raavu couldn't check the earlier backup, now named \(setAsideName), so it may not open."
+        "The new copy was saved. Raavu tried to keep the earlier backup as \(setAsideName) but couldn't check it, so it may not open."
     }
     public static func backupFailedKeptAs(_ setAsideName: String) -> String {
         "The new backup couldn't be saved. Your earlier backup is still safe as \(setAsideName) in your backups folder."
     }
     public static let backupFailedEarlierCopyUnchecked =
-        "The new backup couldn't be saved, and Raavu couldn't check today's earlier copy. Leave the files in your backups folder as they are."
+        "The new backup couldn't be saved, and Raavu couldn't check the earlier copy. Leave the files in your backups folder as they are."
     public static let backupConfigNewerVersion =
         "Your backup settings were saved by a newer version of Raavu, so this version can't read or change them. Update Raavu to use your backups again."
     public static let backupConfigUnreadable =
@@ -304,7 +304,9 @@ public enum AndroidWording {
     public static let backupFolderNumberMismatch =
         "This folder doesn't match the backups folder Raavu saved earlier, so nothing was written. Tap Choose another folder and pick the folder you want to use."
     public static let backupRecordSaveFailed =
-        "Today's backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full; another backup today won't delete that copy."
+        "The backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full. Later backups won't delete that copy."
+    public static let backupRecordSaveFailedSkipped =
+        "Your latest backup is already in your folder, but Raavu couldn't update its record on this phone. Free up space if storage is full."
     public static let backupNoSpaceOnPhone =
         "There isn't enough free space on this phone to save a backup. Free up space on this phone and tap Back up now again."
     public static let backupNoSpaceInFolder =

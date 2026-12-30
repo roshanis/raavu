@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 import RingDiaryCore
 import RingKit
 import RingStore
@@ -62,9 +65,15 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             let dev: UInt64
             let ino: UInt64
         }
-        private var ownedFileKeys: [String: FileKey] = [:]
+        private struct TrackedEntry {
+            let key: FileKey
+            let createdByThisRun: Bool
+        }
+        private var runFileKeys: [String: TrackedEntry] = [:]
         private var lastRenamedTargetName: String?
         private var lastRenamedFileKey: FileKey?
+        var frozenListingSnapshot: [ListedBackup]?
+        var freezeListingBeforeNextRename = false
 
         private func fileKey(at u: URL) -> FileKey? {
             var st = stat()
@@ -83,6 +92,10 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             expectedNewDigest = digest
             expectedNewBytes = bytes
             self.setAsideNames = setAsideNames
+            // Round 4 A1/A6: Per-run handle map starts fresh at the start of each backup run.
+            runFileKeys.removeAll()
+            lastRenamedTargetName = nil
+            lastRenamedFileKey = nil
         }
 
         func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws {
@@ -102,6 +115,9 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         func list() throws -> [ListedBackup] {
             if failAllLists {
                 throw AndroidBackupFolderError.failed("list_failed")
+            }
+            if let frozen = frozenListingSnapshot {
+                return frozen
             }
             let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
             var out = names.map { name -> ListedBackup in
@@ -133,7 +149,7 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 throw AndroidBackupFolderError.failed("exists")
             }
             try contents.write(to: target, options: .withoutOverwriting)
-            if let key = fileKey(at: target) { ownedFileKeys[name] = key }
+            if let key = fileKey(at: target) { runFileKeys[name] = TrackedEntry(key: key, createdByThisRun: true) }
         }
 
         func copy(localFile path: String, to name: String) throws {
@@ -142,13 +158,17 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 throw AndroidBackupFolderError.failed("exists")
             }
             try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: target)
-            if let key = fileKey(at: target) { ownedFileKeys[name] = key }
+            if let key = fileKey(at: target) { runFileKeys[name] = TrackedEntry(key: key, createdByThisRun: true) }
         }
 
         func rename(_ from: String, to: String) throws {
             if armFailListOnNextRenameOrReplace {
                 armFailListOnNextRenameOrReplace = false
                 failAllLists = true
+            }
+            if freezeListingBeforeNextRename {
+                freezeListingBeforeNextRename = false
+                frozenListingSnapshot = try? list()
             }
             lastRenamedTargetName = nil
             lastRenamedFileKey = nil
@@ -176,16 +196,20 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             guard !FileManager.default.fileExists(atPath: dst.path) else {
                 throw AndroidBackupFolderError.failed("exists")
             }
-            let ownedKey = ownedFileKeys[from]
-            if let ownedKey, fileKey(at: src) != ownedKey {
+            let tracked = runFileKeys[from]
+            if let tracked, fileKey(at: src) != tracked.key {
                 throw AndroidBackupFolderError.failed("source_handle_mismatch")
             }
             try FileManager.default.moveItem(at: src, to: dst)
-            ownedFileKeys.removeValue(forKey: from)
-            let movedKey = fileKey(at: dst)
-            if ownedKey != nil {
+            runFileKeys.removeValue(forKey: from)
+            let movedKey = fileKey(at: dst) ?? tracked?.key
+            let createdByRun = tracked?.createdByThisRun == true
+            if let movedKey {
+                runFileKeys[to] = TrackedEntry(key: movedKey, createdByThisRun: createdByRun)
+            }
+            if createdByRun {
                 lastRenamedTargetName = to
-                lastRenamedFileKey = movedKey ?? ownedKey
+                lastRenamedFileKey = movedKey
             }
             if failNextRollbackRenameAfterMovingBack && from.contains(".set-aside-") {
                 failNextRollbackRenameAfterMovingBack = false
@@ -228,7 +252,33 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 throw AndroidBackupFolderError.failed("no_aborted_name")
             }
             try FileManager.default.moveItem(at: target, to: url(abortedName))
-            ownedFileKeys.removeValue(forKey: name)
+            runFileKeys.removeValue(forKey: name)
+            if let k = fileKey(at: url(abortedName)) {
+                runFileKeys[abortedName] = TrackedEntry(key: k, createdByThisRun: true)
+            }
+        }
+
+        func deleteOwnTemp(_ name: String, expectedDigest: String) throws {
+            guard !expectedDigest.isEmpty,
+                  name.hasPrefix("."),
+                  name.hasSuffix(".tmp"),
+                  let tracked = runFileKeys[name],
+                  tracked.createdByThisRun else {
+                throw AndroidBackupFolderError.failed("not_own_temp")
+            }
+            let target = url(name)
+            guard FileManager.default.fileExists(atPath: target.path) else {
+                runFileKeys.removeValue(forKey: name)
+                return
+            }
+            guard fileKey(at: target) == tracked.key else {
+                throw AndroidBackupFolderError.failed("foreign_file")
+            }
+            guard (try? PhoneBackupSave.fileDigest(at: target)) == expectedDigest else {
+                throw AndroidBackupFolderError.failed("digest_mismatch")
+            }
+            try FileManager.default.removeItem(at: target)
+            runFileKeys.removeValue(forKey: name)
         }
 
         func replace(_ name: String, with from: String, expecting digest: String) throws {
@@ -259,6 +309,10 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             let oldSize = (try? FileManager.default.attributesOfItem(atPath: dst.path)[.size] as? NSNumber)?.int64Value
             let setAsideURL = url(setAsideName)
             try FileManager.default.moveItem(at: dst, to: setAsideURL)
+            runFileKeys.removeValue(forKey: name)
+            if let stagedKey = fileKey(at: setAsideURL) {
+                runFileKeys[setAsideName] = TrackedEntry(key: stagedKey, createdByThisRun: false)
+            }
             if corruptSetAsideAfterStageFailInReplace {
                 corruptSetAsideAfterStageFailInReplace = false
                 var bytes = try Data(contentsOf: setAsideURL)
@@ -291,6 +345,10 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             }
             do {
                 try FileManager.default.moveItem(at: src, to: dst)
+                runFileKeys.removeValue(forKey: from)
+                if let newKey = fileKey(at: dst) {
+                    runFileKeys[name] = TrackedEntry(key: newKey, createdByThisRun: true)
+                }
                 if let mut = mutateNextReplaceTarget, mut == name {
                     mutateNextReplaceTarget = nil
                     var bytes = try Data(contentsOf: dst)
@@ -303,7 +361,14 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                     let liveDigest = try PhoneBackupSave.fileDigest(at: dst)
                     guard Int64(liveBytes.count) == expectedNewBytes, liveDigest == wantNewDigest else {
                         try? FileManager.default.removeItem(at: dst)
-                        try? FileManager.default.moveItem(at: setAsideURL, to: dst)
+                        runFileKeys.removeValue(forKey: name)
+                        if !FileManager.default.fileExists(atPath: dst.path) {
+                            try? FileManager.default.moveItem(at: setAsideURL, to: dst)
+                            if let backKey = fileKey(at: dst) {
+                                runFileKeys.removeValue(forKey: setAsideName)
+                                runFileKeys[name] = TrackedEntry(key: backKey, createdByThisRun: false)
+                            }
+                        }
                         if loseRollbackReplyInReplace {
                             loseRollbackReplyInReplace = false
                             throw AndroidBackupFolderError.failed("kept_as:\(setAsideName)")
@@ -315,6 +380,10 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 if !FileManager.default.fileExists(atPath: dst.path),
                    FileManager.default.fileExists(atPath: setAsideURL.path) {
                     try? FileManager.default.moveItem(at: setAsideURL, to: dst)
+                    if let backKey = fileKey(at: dst) {
+                        runFileKeys.removeValue(forKey: setAsideName)
+                        runFileKeys[name] = TrackedEntry(key: backKey, createdByThisRun: false)
+                    }
                 }
                 throw error
             }
@@ -325,6 +394,7 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             }
             if (try? PhoneBackupSave.fileDigest(at: setAsideURL)) == digest {
                 try? FileManager.default.removeItem(at: setAsideURL)
+                runFileKeys.removeValue(forKey: setAsideName)
             }
         }
 
@@ -335,9 +405,9 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             if let override = staleSizeOverride[name] {
                 return override
             }
-            let attrs = try FileManager.default.attributesOfItem(atPath: url(name).path)
-            guard let sz = attrs[.size] as? NSNumber else { throw AndroidBackupFolderError.failed("size") }
-            return sz.int64Value
+            // Round 4 A2/A6: Count bytes by reading the file directly rather than trusting metadata.
+            let data = try Data(contentsOf: url(name))
+            return Int64(data.count)
         }
 
         func digest(of name: String) throws -> String {
@@ -3050,11 +3120,11 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         // Addition 2 & 3 wording checks:
         XCTAssertEqual(
             AndroidWording.backupFooterOn,
-            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes nothing else in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
         )
         XCTAssertEqual(
             AndroidWording.backupRecordSaveFailed,
-            "Today's backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full; another backup today won't delete that copy."
+            "The backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full. Later backups won't delete that copy."
         )
 
         // Addition 1: Same readings and nights, but old copy has one extra battery reading (and sync run)
@@ -3424,6 +3494,9 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                     try inner.copyToLocalFile(name, toPath: destPath, maxBytes: maxBytes)
                 }
                 func moveOwnRenamedAside(_ name: String) throws { try inner.moveOwnRenamedAside(name) }
+                func deleteOwnTemp(_ name: String, expectedDigest: String) throws {
+                    try inner.deleteOwnTemp(name, expectedDigest: expectedDigest)
+                }
                 func list() throws -> [ListedBackup] { try bridge.list() }
                 func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead { bridge.readMarker(listed: listed) }
                 func create(_ name: String, contents: Data) throws { try bridge.create(name, contents: contents) }
@@ -3543,9 +3616,9 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         let todayName = "ring-phone-2026-11-16.db.gz"
         let setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
         let uncheckedSavedText =
-            "The new copy was saved. Raavu couldn't check the earlier backup, now named \(setAside1), so it may not open."
+            "The new copy was saved. Raavu tried to keep the earlier backup as \(setAside1) but couldn't check it, so it may not open."
         let uncheckedFailedText =
-            "The new backup couldn't be saved, and Raavu couldn't check today's earlier copy. Leave the files in your backups folder as they are."
+            "The new backup couldn't be saved, and Raavu couldn't check the earlier copy. Leave the files in your backups folder as they are."
 
         func setupOneBackup(_ label: String) throws -> (storage: URL, dbPath: String, folder: TestFolderAccess, uri: String) {
             let storage = tempDir.appendingPathComponent("r3-p3-\(label)", isDirectory: true)
@@ -3927,6 +4000,9 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 try current.copyToLocalFile(name, toPath: destPath, maxBytes: maxBytes)
             }
             func moveOwnRenamedAside(_ name: String) throws { try current.moveOwnRenamedAside(name) }
+            func deleteOwnTemp(_ name: String, expectedDigest: String) throws {
+                try current.deleteOwnTemp(name, expectedDigest: expectedDigest)
+            }
             func list() throws -> [ListedBackup] { try current.list() }
             func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead { current.readMarker(listed: listed) }
             func create(_ name: String, contents: Data) throws { try current.create(name, contents: contents) }
@@ -4125,5 +4201,1486 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         let afterSetAside = try snapshotAllTables(at: dbPath)
         XCTAssertEqual(afterSetAside, beforeSetAside, "Trial import on set-aside path must leave EVERY table in live DB identical")
         XCTAssertEqual(afterSetAside["phone_imports"]?.count ?? 0, 0, "Live DB must have 0 rows in phone_imports after set-aside")
+    }
+
+    // MARK: - Round 4 of 5 tests (comments 8222311594 & 8222161883)
+
+    /// Codex Blocker 2 + A1/A3: First backup where the rename succeeds on a working handle, while
+    /// the folder listing lags and keeps showing the `.tmp` name through verification — MUST save,
+    /// update Last backup, restore cleanly, and allow a second backup with new readings the same day!
+    func testRound4Codex2FirstBackupSucceedsWhenListingLagsThroughVerification() throws {
+        let storage = tempDir.appendingPathComponent("r4-codex2", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r4-codex2-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0xC1, count: 32)
+        let salt = Data(repeating: 0xC2, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let t2 = fixedDate("2026-11-16T15:31:00Z")
+        let folderUri = "content://test/r4-codex2"
+        let todayName = "ring-phone-2026-11-16.db.gz"
+
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+
+        // Wrap folder so after rename(tmp -> today), `list()` lags and still shows `.tmp` while
+        // `digest(of: today)` / `size(of: today)` behave as a handle-backed bridge (or listing-backed
+        // before the fix).
+        // Simulate Codex Blocker 2 directly: before A1, a listing-backed lookup for `todayName`
+        // missed the renamed file whenever `list()` lagged. Here we test that `TestFolderAccess`
+        // itself follows A1 (handle-first) AND that `NoSpaceTrackingFolderAccess.rename` never fails
+        // due to a lagging listing.
+        folder.freezeListingBeforeNextRename = true
+        let r1 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+            folderAccess: folder, sealer: sealer
+        )
+        folder.frozenListingSnapshot = nil
+        XCTAssertEqual(r1.data?.saved, true)
+
+        // Add 09:31 and back up again -> must succeed and replace in place!
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T09:31")!, value: 73)])
+        }
+        let r2 = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(r2.data?.saved, true)
+        XCTAssertEqual(r2.data?.replacedOwnCopy, true)
+        let rDir = tempDir.appendingPathComponent("r4-codex2-restore", isDirectory: true)
+        try FileManager.default.createDirectory(at: rDir, withIntermediateDirectories: true)
+        let rDB = rDir.appendingPathComponent("ring.db").path
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: rDir.path, dbPath: rDB,
+                sourcePath: folder.dir.appendingPathComponent(todayName).path,
+                timeZoneID: "America/Chicago", keyBytes: key, now: t2, sealer: sealer
+            ).data?.restored,
+            true
+        )
+        XCTAssertEqual(
+            try RingDatabase(path: rDB).connection.scalar("SELECT value FROM samples WHERE kind='hr' AND ts='2026-11-16T09:31'")?.double,
+            73
+        )
+    }
+
+    /// Codex Blocker 3 + Point B: Ten consecutive failed tries (e.g. rename refused 10 times) MUST
+    /// delete each run's own temporary file (only by its own handle & matching digest) so attempt 11
+    /// on a healthy drive saves cleanly instead of running out of the 10 temp names!
+    func testRound4Codex3AndPointBTenFailedTriesCleanOwnTempFilesSoAttempt11Saves() throws {
+        let storage = tempDir.appendingPathComponent("r4-codex3-ten", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r4-codex3-ten-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0xC3, count: 32)
+        let salt = Data(repeating: 0xC4, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let folderUri = "content://test/r4-codex3-ten"
+        let todayName = "ring-phone-2026-11-16.db.gz"
+
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+
+        // Seed an unrelated pre-existing .tmp file that must NEVER be touched!
+        let foreignTmp = folder.dir.appendingPathComponent(".foreign-keep.tmp")
+        try Data("do-not-delete-foreign-tmp".utf8).write(to: foreignTmp)
+
+        // Fail 10 consecutive backups at the final rename (after copyLocalFile wrote the temp file!).
+        for i in 0..<10 {
+            let refusingBridge = AndroidBackupFolderBridge(
+                list: { try folder.list() },
+                readMarker: { folder.readMarker(listed: $0) },
+                create: { try folder.create($0, contents: $1) },
+                copy: { try folder.copy(localFile: $0, to: $1) },
+                rename: { from, to in
+                    if to == todayName { throw AndroidBackupFolderError.failed("rename_refused") }
+                    try folder.rename(from, to: to)
+                },
+                replace: { try folder.replace($0, with: $1, expecting: $2) },
+                size: { try folder.size(of: $0) },
+                digest: { try folder.digest(of: $0) }
+            )
+            final class RefusingAccess: AndroidVerifiedReplaceFolderAccess {
+                let inner: TestFolderAccess
+                let bridge: AndroidBackupFolderBridge
+                init(_ inner: TestFolderAccess, _ bridge: AndroidBackupFolderBridge) {
+                    self.inner = inner; self.bridge = bridge
+                }
+                func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String]) {
+                    inner.setExpectedNewCopy(digest: digest, bytes: bytes, setAsideNames: setAsideNames)
+                }
+                func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws {
+                    try inner.copyToLocalFile(name, toPath: destPath, maxBytes: maxBytes)
+                }
+                func moveOwnRenamedAside(_ name: String) throws { try inner.moveOwnRenamedAside(name) }
+                func deleteOwnTemp(_ name: String, expectedDigest: String) throws {
+                    try inner.deleteOwnTemp(name, expectedDigest: expectedDigest)
+                }
+                func list() throws -> [ListedBackup] { try bridge.list() }
+                func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead { bridge.readMarker(listed: listed) }
+                func create(_ name: String, contents: Data) throws { try bridge.create(name, contents: contents) }
+                func copy(localFile path: String, to name: String) throws { try bridge.copy(localFile: path, to: name) }
+                func rename(_ from: String, to: String) throws { try bridge.rename(from, to: to) }
+                func replace(_ name: String, with from: String, expecting digest: String) throws {
+                    try bridge.replace(name, with: from, expecting: digest)
+                }
+                func size(of name: String) throws -> Int64 { try bridge.size(of: name) }
+                func digest(of name: String) throws -> String { try bridge.digest(of: name) }
+            }
+            let failed = AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1.addingTimeInterval(Double(i * 10)),
+                folderAccess: RefusingAccess(folder, refusingBridge), sealer: sealer
+            )
+            XCTAssertEqual(failed.data?.saved, false, "Try \(i + 1) should fail while rename is refused")
+        }
+
+        // Foreign .tmp must still exist untouched, and ZERO Raavu .ring-phone-*.tmp files should remain!
+        XCTAssertEqual(try Data(contentsOf: foreignTmp), Data("do-not-delete-foreign-tmp".utf8))
+        let remainingOwnTemps = try FileManager.default.contentsOfDirectory(atPath: folder.dir.path)
+            .filter { $0.hasPrefix(".ring-phone-") && $0.hasSuffix(".tmp") }
+        XCTAssertTrue(remainingOwnTemps.isEmpty, "Failed tries must leave no pile of own temp files: \(remainingOwnTemps)")
+
+        // Attempt 11 on a healthy drive MUST save cleanly!
+        let eleventh = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1.addingTimeInterval(200),
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(eleventh.data?.saved, true, "Attempt 11 on a healthy drive must save cleanly after 10 failed tries")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent(todayName).path))
+    }
+
+    /// Codex Blocker 4 + Point C (all four engine sentences) & Point B footer wording:
+    /// - Record write fails after an unchanged skip -> distinct message with NO promise about deleting.
+    /// - Record write fails after a newly written file -> "The backup was saved... Later backups won't delete that copy."
+    /// - backupFailedEarlierCopyUnchecked -> "the earlier copy" (never "today's earlier copy").
+    /// - backupSetAsideUncheckedMessage -> "Raavu tried to keep the earlier backup as ... but couldn't check it, so it may not open."
+    /// - backupFooterOn -> "Raavu deletes no other backup in this folder."
+    func testRound4Codex4AndPointCExactSentencesForSkipRecordFailNewWriteFailAndUnchecked() throws {
+        // Exact Point B footer & Point C wording assertions:
+        XCTAssertEqual(
+            AndroidWording.backupFooterOn,
+            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. If this folder belongs to an online drive, that drive's own app uploads the locked copies."
+        )
+        XCTAssertEqual(
+            AndroidWording.backupRecordSaveFailed,
+            "The backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full. Later backups won't delete that copy."
+        )
+        XCTAssertEqual(
+            AndroidWording.backupFailedEarlierCopyUnchecked,
+            "The new backup couldn't be saved, and Raavu couldn't check the earlier copy. Leave the files in your backups folder as they are."
+        )
+        XCTAssertEqual(
+            AndroidWording.backupSetAsideUncheckedMessage(setAsideName: "ring-phone-2026-11-16.set-aside-1.db.gz"),
+            "The new copy was saved. Raavu tried to keep the earlier backup as ring-phone-2026-11-16.set-aside-1.db.gz but couldn't check it, so it may not open."
+        )
+
+        let storage = tempDir.appendingPathComponent("r4-codex4-skip-rec", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try TestFolderAccess(tempDir.appendingPathComponent("r4-codex4-skip-rec-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key = Data(repeating: 0xC5, count: 32)
+        let salt = Data(repeating: 0xC6, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let t2 = fixedDate("2026-11-16T14:05:00Z")
+        let t3 = fixedDate("2026-11-16T14:10:00Z")
+        let folderUri = "content://test/r4-codex4"
+
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+
+        // 1. First backup (newly written file) where writing raavu-backups.json fails -> backupRecordSaveFailed!
+        var lockedPerms = false
+        defer {
+            if lockedPerms { chmod(storage.path, 0o755) }
+        }
+        let newWriteRecFail = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+            folderAccess: folder, sealer: sealer,
+            afterFolderSaveBeforeRecordUpdate: {
+                chmod(storage.path, 0o555)
+                lockedPerms = true
+            }
+        )
+        chmod(storage.path, 0o755)
+        lockedPerms = false
+        XCTAssertEqual(newWriteRecFail.data?.saved, false)
+        XCTAssertEqual(newWriteRecFail.data?.problemCode, "record_save_failed")
+        XCTAssertEqual(
+            newWriteRecFail.data?.problemMessage,
+            "The backup was saved in your folder, but Raavu couldn't record it on this phone. Free up space if storage is full. Later backups won't delete that copy."
+        )
+
+        // 2. Clean fresh folder -> save once, then back up again with UNCHANGED data while writing
+        //    raavu-backups.json fails -> MUST use the skipped wording with NO promise about deleting!
+        let storage2 = tempDir.appendingPathComponent("r4-codex4-skip-rec-2", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage2, withIntermediateDirectories: true)
+        let dbPath2 = storage2.appendingPathComponent("ring.db").path
+        let folder2 = try TestFolderAccess(tempDir.appendingPathComponent("r4-codex4-skip-rec-folder-2", isDirectory: true))
+        do {
+            let db = try RingDatabase(path: dbPath2)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage2.path, dbPath: dbPath2,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder2
+            ).data?.accepted,
+            true
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage2.path, dbPath: dbPath2, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key, saltBytes: salt, rounds: 600_000, now: t1,
+                folderAccess: folder2, sealer: sealer
+            ).data?.saved,
+            true
+        )
+        var lockedPerms2 = false
+        defer {
+            if lockedPerms2 { chmod(storage2.path, 0o755) }
+        }
+        let skipRecFail = AndroidBackupRuntime.runBackup(
+            storageDir: storage2.path, dbPath: dbPath2, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key, saltBytes: salt, rounds: 600_000, now: t2,
+            folderAccess: folder2, sealer: sealer,
+            afterFolderSaveBeforeRecordUpdate: {
+                chmod(storage2.path, 0o555)
+                lockedPerms2 = true
+            }
+        )
+        chmod(storage2.path, 0o755)
+        lockedPerms2 = false
+        XCTAssertEqual(skipRecFail.data?.saved, false)
+        XCTAssertEqual(skipRecFail.data?.problemCode, "record_save_failed")
+        XCTAssertEqual(
+            skipRecFail.data?.problemMessage,
+            "Your latest backup is already in your folder, but Raavu couldn't update its record on this phone. Free up space if storage is full."
+        )
+        XCTAssertFalse(skipRecFail.data?.problemMessage?.lowercased().contains("delete") == true)
+        _ = t3
+    }
+
+    /// Codex Rare Follow-up 1 + Point D: Identical history saved in Folder B with old key1 and in
+    /// Folder A with current key2. Switch contents behind A's URI to Folder B between trial and write:
+    /// shared unchanged skip MUST NOT fire on Folder B (which holds old key1); instead Folder B's
+    /// old-key copy is set aside and todayName gets a fresh key2 copy!
+    func testRound4PointDUnchangedSkipNeverSelectsAnotherFoldersOldKeyCopy() throws {
+        let storage = tempDir.appendingPathComponent("r4-pointd-skip", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folderA = try TestFolderAccess(tempDir.appendingPathComponent("r4-pointd-folderA", isDirectory: true))
+        let folderB = try TestFolderAccess(tempDir.appendingPathComponent("r4-pointd-folderB", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key1 = Data(repeating: 0xD1, count: 32)
+        let salt1 = Data(repeating: 0xD2, count: 16)
+        let key2 = Data(repeating: 0xD3, count: 32)
+        let salt2 = Data(repeating: 0xD4, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let t2 = fixedDate("2026-11-16T14:10:00Z")
+        let t3 = fixedDate("2026-11-16T14:20:00Z")
+        let todayName = "ring-phone-2026-11-16.db.gz"
+        let setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        let uriA = "content://test/r4-pointd-A"
+        let uriB = "content://test/r4-pointd-B"
+
+        // 1. Seed DB and back up to Folder B with old key1.
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: uriB, folderName: "FolderB",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folderB
+            ).data?.accepted,
+            true
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: uriB,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+                folderAccess: folderB, sealer: sealer
+            ).data?.saved,
+            true
+        )
+
+        // 2. Back up the EXACT SAME unchanged DB to Folder A with current key2.
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: uriA, folderName: "FolderA",
+                timeZoneID: "America/Chicago", now: t2, folderAccess: folderA
+            ).data?.accepted,
+            true
+        )
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: uriA,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t2,
+                folderAccess: folderA, sealer: sealer
+            ).data?.saved,
+            true
+        )
+
+        // 3. Back up again with key2 and unchanged DB; switch contents behind A's URI to Folder B
+        //    between trial (on Folder A) and write! Must NOT skip onto B's key1 copy!
+        final class SwitchAccess: AndroidVerifiedReplaceFolderAccess {
+            var current: TestFolderAccess
+            init(_ initial: TestFolderAccess) { self.current = initial }
+            func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String]) {
+                current.setExpectedNewCopy(digest: digest, bytes: bytes, setAsideNames: setAsideNames)
+            }
+            func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws {
+                try current.copyToLocalFile(name, toPath: destPath, maxBytes: maxBytes)
+            }
+            func moveOwnRenamedAside(_ name: String) throws { try current.moveOwnRenamedAside(name) }
+            func deleteOwnTemp(_ name: String, expectedDigest: String) throws {
+                try current.deleteOwnTemp(name, expectedDigest: expectedDigest)
+            }
+            func list() throws -> [ListedBackup] { try current.list() }
+            func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead { current.readMarker(listed: listed) }
+            func create(_ name: String, contents: Data) throws { try current.create(name, contents: contents) }
+            func copy(localFile path: String, to name: String) throws { try current.copy(localFile: path, to: name) }
+            func rename(_ from: String, to: String) throws { try current.rename(from, to: to) }
+            func replace(_ name: String, with from: String, expecting digest: String) throws {
+                try current.replace(name, with: from, expecting: digest)
+            }
+            func size(of name: String) throws -> Int64 { try current.size(of: name) }
+            func digest(of name: String) throws -> String { try current.digest(of: name) }
+        }
+        let switchable = SwitchAccess(folderA)
+        let res = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: uriA,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t3,
+            folderAccess: switchable, sealer: sealer,
+            beforeFolderWrite: {
+                switchable.current = folderB
+            }
+        )
+        XCTAssertEqual(res.data?.saved, true)
+        XCTAssertEqual(res.data?.skippedUnchanged, false, "Must NEVER skip unchanged onto another folder's old-key copy")
+        XCTAssertEqual(res.data?.setAsideName, setAside1)
+
+        // Today's file in Folder B MUST open with current key2, and set-aside-1 MUST still open with old key1!
+        let rNewDir = tempDir.appendingPathComponent("r4-pointd-restore-new", isDirectory: true)
+        try FileManager.default.createDirectory(at: rNewDir, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: rNewDir.path, dbPath: rNewDir.appendingPathComponent("ring.db").path,
+                sourcePath: folderB.dir.appendingPathComponent(todayName).path,
+                timeZoneID: "America/Chicago", keyBytes: key2, now: t3, sealer: sealer
+            ).data?.restored,
+            true,
+            "Today's file in Folder B must open with current key2"
+        )
+        let rOldDir = tempDir.appendingPathComponent("r4-pointd-restore-old", isDirectory: true)
+        try FileManager.default.createDirectory(at: rOldDir, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            AndroidBackupRuntime.restoreBackup(
+                storageDir: rOldDir.path, dbPath: rOldDir.appendingPathComponent("ring.db").path,
+                sourcePath: folderB.dir.appendingPathComponent(setAside1).path,
+                timeZoneID: "America/Chicago", keyBytes: key1, now: t3, sealer: sealer
+            ).data?.restored,
+            true,
+            "Earlier copy in Folder B must stay preserved under \(setAside1) and open with old key1"
+        )
+    }
+
+    // MARK: - Round 4 Swift Engine Fault-Matrix Table Test (All 9 Faults × Every Call × All 3 Ways × 2 Durations)
+
+    private enum SwiftTableWay: String, CaseIterable {
+        case firstCopy = "FIRST_COPY"
+        case replace = "REPLACE"
+        case setAside = "SET_ASIDE"
+    }
+
+    private enum SwiftTableFault: String, CaseIterable {
+        case oldListing = "OLD_LISTING"
+        case oldSize = "OLD_SIZE"
+        case sizeZero = "SIZE_ZERO"
+        case lateDisplayName = "LATE_DISPLAY_NAME"
+        case lostAnswerAfterWork = "LOST_ANSWER_AFTER_WORK"
+        case actionRefused = "ACTION_REFUSED"
+        case oneByteChanged = "ONE_BYTE_CHANGED"
+        case otherDocAtDest = "OTHER_DOC_AT_DEST"
+        case listingFails = "LISTING_FAILS"
+    }
+
+    private enum SwiftTableDuration: String, CaseIterable {
+        case singleCall = "SINGLE_CALL"
+        case untilEndOfRun = "UNTIL_END_OF_RUN"
+    }
+
+    private enum SwiftAgreedRetryException: String {
+        case foreignDocAtToday = "FOREIGN_DOC_AT_TODAY"
+        case foreignInEmptyFolder = "FOREIGN_IN_EMPTY_FOLDER"
+        case unrecordedOwnNewCopyAtToday = "UNRECORDED_OWN_NEW_COPY_AT_TODAY"
+        case unrecordedCorruptedFileAtToday = "UNRECORDED_CORRUPTED_FILE_AT_TODAY"
+    }
+
+    /// Fake cloud drive + Swift mirror of `SafBackupFolderBridge`'s A1–A5 + Point B handle-first
+    /// rules, running directly underneath the REAL `AndroidBackupRuntime.runBackup` +
+    /// `PhoneBackupSave.save` + `NoSpaceTrackingFolderAccess`.
+    private final class FaultySwiftDrive {
+        final class Doc {
+            let id: String
+            var name: String
+            var previousName: String?
+            var bytes: Data
+            var previousSize: Int64
+            init(id: String, name: String, bytes: Data) {
+                self.id = id
+                self.name = name
+                self.previousName = nil
+                self.bytes = bytes
+                self.previousSize = Int64(bytes.count)
+            }
+        }
+        struct ChildEntry {
+            let id: String
+            let name: String
+            let size: Int64?
+        }
+
+        let todayName: String
+        var docs: [String: Doc] = [:]
+        var docOrder: [String] = []
+        var protectedDocs: [String: (name: String, bytes: Data)] = [:]
+        private var nextId = 1
+        var callCount = 0
+        var fault: (kind: SwiftTableFault, triggerCall: Int, duration: SwiftTableDuration)?
+        private var frozenListing: [ChildEntry]?
+        private var foreignSeq = 0
+
+        init(todayName: String) {
+            self.todayName = todayName
+        }
+
+        func seedDoc(id: String, name: String, bytes: Data, protect: Bool) {
+            docs[id] = Doc(id: id, name: name, bytes: bytes)
+            if !docOrder.contains(id) { docOrder.append(id) }
+            if protect {
+                protectedDocs[id] = (name: name, bytes: bytes)
+            }
+        }
+
+        func clearFaults() {
+            fault = nil
+            frozenListing = nil
+        }
+
+        func snapshotCurrentListing() -> [ChildEntry] {
+            docOrder.compactMap { id in
+                guard let d = docs[id] else { return nil }
+                return ChildEntry(id: d.id, name: d.name, size: Int64(d.bytes.count))
+            }
+        }
+
+        private func nextFault() -> SwiftTableFault? {
+            callCount += 1
+            guard let cfg = fault else { return nil }
+            if callCount < cfg.triggerCall {
+                if cfg.kind == .oldListing {
+                    frozenListing = snapshotCurrentListing()
+                }
+                return nil
+            }
+            if cfg.duration == .singleCall {
+                return callCount == cfg.triggerCall ? cfg.kind : nil
+            }
+            if cfg.kind == .oldListing && frozenListing == nil {
+                frozenListing = snapshotCurrentListing()
+            }
+            return cfg.kind
+        }
+
+        private func insertForeign(at destName: String) {
+            if protectedDocs.values.contains(where: { $0.name == destName }) &&
+                docs.values.contains(where: { $0.name == destName && protectedDocs[$0.id] != nil }) {
+                return
+            }
+            foreignSeq += 1
+            let id = "doc-foreign-\(foreignSeq)"
+            let data = Data("FOREIGN-SWIFT-DOC-\(foreignSeq)-\(destName)".utf8)
+            seedDoc(id: id, name: destName, bytes: data, protect: true)
+        }
+
+        func queryChildren() -> [ChildEntry]? {
+            switch nextFault() {
+            case .listingFails:
+                return nil
+            case .oldListing:
+                if let snap = frozenListing { return snap }
+                let snap = snapshotCurrentListing()
+                frozenListing = snap
+                return snap
+            case .otherDocAtDest:
+                insertForeign(at: todayName)
+                return snapshotCurrentListing()
+            case .oldSize:
+                return docOrder.compactMap { id in
+                    guard let d = docs[id] else { return nil }
+                    let stale = (d.previousSize != Int64(d.bytes.count)) ? d.previousSize : (Int64(d.bytes.count) + 17)
+                    return ChildEntry(id: d.id, name: d.name, size: stale)
+                }
+            case .sizeZero:
+                return docOrder.compactMap { id in
+                    guard let d = docs[id] else { return nil }
+                    return ChildEntry(id: d.id, name: d.name, size: 0)
+                }
+            default:
+                return snapshotCurrentListing()
+            }
+        }
+
+        func queryDisplayName(_ id: String) -> String? {
+            let doc = docs[id]
+            switch nextFault() {
+            case .lateDisplayName: return doc?.previousName
+            case .actionRefused: return nil
+            default: return doc?.name
+            }
+        }
+
+        func createDocument(_ displayName: String) -> String? {
+            switch nextFault() {
+            case .actionRefused:
+                return nil
+            case .otherDocAtDest:
+                insertForeign(at: displayName)
+                return nil
+            case .lostAnswerAfterWork:
+                let id = "doc-gen-\(nextId)"
+                nextId += 1
+                docs[id] = Doc(id: id, name: displayName, bytes: Data())
+                docOrder.append(id)
+                return nil
+            default:
+                let id = "doc-gen-\(nextId)"
+                nextId += 1
+                docs[id] = Doc(id: id, name: displayName, bytes: Data())
+                docOrder.append(id)
+                return id
+            }
+        }
+
+        func writeDocument(_ id: String, bytes: Data) -> Bool {
+            let f = nextFault()
+            if f == .actionRefused { return false }
+            guard let doc = docs[id] else { return false }
+            doc.previousSize = Int64(doc.bytes.count)
+            var out = bytes
+            if f == .oneByteChanged && !out.isEmpty {
+                out[out.count - 1] ^= 0x3C
+            }
+            doc.bytes = out
+            return f != .lostAnswerAfterWork
+        }
+
+        func readDocument(_ id: String) -> Data? {
+            let f = nextFault()
+            if f == .actionRefused { return nil }
+            guard var out = docs[id]?.bytes else { return nil }
+            if f == .oneByteChanged && !out.isEmpty {
+                out[out.count - 1] ^= 0x29
+            }
+            return out
+        }
+
+        func renameDocument(_ id: String, to displayName: String) -> String? {
+            let f = nextFault()
+            guard let doc = docs[id] else { return nil }
+            switch f {
+            case .actionRefused:
+                return nil
+            case .otherDocAtDest:
+                insertForeign(at: displayName)
+                return nil
+            default:
+                // Simulate cloud provider that overwrites an existing document at displayName!
+                let collided = docs.values.filter { $0.id != id && $0.name == displayName }.map(\.id)
+                for cid in collided {
+                    docs.removeValue(forKey: cid)
+                    docOrder.removeAll(where: { $0 == cid })
+                }
+                doc.previousName = doc.name
+                doc.name = displayName
+                if f == .oneByteChanged && !doc.bytes.isEmpty {
+                    doc.bytes[doc.bytes.count - 1] ^= 0x5A
+                }
+                return f == .lostAnswerAfterWork ? nil : id
+            }
+        }
+
+        func deleteDocument(_ id: String) -> Bool {
+            switch nextFault() {
+            case .actionRefused:
+                return false
+            case .lostAnswerAfterWork:
+                docs.removeValue(forKey: id)
+                docOrder.removeAll(where: { $0 == id })
+                return false
+            default:
+                let existed = docs.removeValue(forKey: id) != nil
+                docOrder.removeAll(where: { $0 == id })
+                return existed
+            }
+        }
+    }
+
+    private final class FaultySwiftSafBridge: AndroidVerifiedReplaceFolderAccess {
+        private struct TrackedDoc {
+            let id: String
+            let createdByThisRun: Bool
+            let previousName: String?
+        }
+
+        let drive: FaultySwiftDrive
+        let scratchDir: URL
+        private var runHandles: [String: TrackedDoc] = [:]
+        private var lastRenamedTargetName: String?
+        private var lastRenamedDoc: TrackedDoc?
+        private var expectedNewDigest: String?
+        private var expectedNewBytes: Int64 = -1
+        private var setAsideCandidates: [String] = []
+
+        init(drive: FaultySwiftDrive, scratchDir: URL) {
+            self.drive = drive
+            self.scratchDir = scratchDir
+        }
+
+        func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String]) {
+            expectedNewDigest = digest
+            expectedNewBytes = bytes
+            setAsideCandidates = setAsideNames
+        }
+
+        private func sha256(_ data: Data) -> String {
+            #if canImport(CryptoKit)
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            #else
+            let u = scratchDir.appendingPathComponent("h-\(UUID().uuidString).bin")
+            defer { try? FileManager.default.removeItem(at: u) }
+            try? data.write(to: u)
+            return (try? PhoneBackupSave.fileDigest(at: u)) ?? ""
+            #endif
+        }
+
+        private struct SizeDigest: Equatable {
+            let size: Int64
+            let digest: String
+        }
+
+        private func streamSizeAndDigest(_ id: String) -> SizeDigest? {
+            guard let bytes = drive.readDocument(id) else { return nil }
+            let d = sha256(bytes)
+            guard !d.isEmpty else { return nil }
+            return SizeDigest(size: Int64(bytes.count), digest: d)
+        }
+
+        private func matchesBytes(_ id: String, size: Int64, digest: String) -> Bool {
+            streamSizeAndDigest(id) == SizeDigest(size: size, digest: digest)
+        }
+
+        private func isTrackedUnderAnotherName(_ entry: FaultySwiftDrive.ChildEntry, name: String) -> Bool {
+            runHandles.contains { trackedName, doc in
+                trackedName != name && doc.id == entry.id
+            }
+        }
+
+        private func hasOtherDocumentNamed(
+            _ children: [FaultySwiftDrive.ChildEntry],
+            name: String,
+            ownIds: Set<String> = []
+        ) -> Bool {
+            children.contains { $0.name == name && !ownIds.contains($0.id) }
+        }
+
+        private func resolveHandleForRead(_ name: String) -> String? {
+            if let tracked = runHandles[name] {
+                let dn = drive.queryDisplayName(tracked.id)
+                if dn == name { return tracked.id }
+                let fresh = drive.queryChildren()
+                if dn != nil {
+                    if let fresh, fresh.contains(where: { $0.name == name && $0.id == tracked.id }) {
+                        return tracked.id
+                    }
+                    runHandles.removeValue(forKey: name)
+                } else {
+                    if fresh == nil { return tracked.id }
+                    if fresh!.contains(where: { $0.name == name && $0.id == tracked.id }) {
+                        return tracked.id
+                    }
+                    let movedElsewhere = fresh!.contains(where: {
+                        $0.id == tracked.id && $0.name != name && $0.name != tracked.previousName
+                    })
+                    if movedElsewhere {
+                        runHandles.removeValue(forKey: name)
+                    } else {
+                        return tracked.id
+                    }
+                }
+            }
+            guard let children = drive.queryChildren() else { return nil }
+            let matches = children.filter { $0.name == name && !isTrackedUnderAnotherName($0, name: name) }
+            guard matches.count == 1 else { return nil }
+            return matches[0].id
+        }
+
+        func list() throws -> [ListedBackup] {
+            guard let children = drive.queryChildren() else {
+                throw AndroidBackupFolderError.failed("list_failed")
+            }
+            let visible = children.filter { !isTrackedUnderAnotherName($0, name: $0.name) }
+            var order: [String] = []
+            var grouped: [String: [FaultySwiftDrive.ChildEntry]] = [:]
+            for e in visible {
+                if grouped[e.name] == nil { order.append(e.name) }
+                grouped[e.name, default: []].append(e)
+            }
+            return order.map { name in
+                let entries = grouped[name]!
+                return ListedBackup(name: name, bytes: entries.count == 1 ? entries[0].size : nil)
+            }
+        }
+
+        func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead {
+            guard let children = drive.queryChildren() else { return .notDownloaded }
+            let matches = children.filter {
+                $0.name == PhoneBackupFolder.markerName && !isTrackedUnderAnotherName($0, name: $0.name)
+            }
+            if matches.isEmpty { return .absent }
+            if matches.count > 1 { return .notDownloaded }
+            guard let data = drive.readDocument(matches[0].id) else { return .notDownloaded }
+            return .bytes(data)
+        }
+
+        func create(_ name: String, contents: Data) throws {
+            guard let children = drive.queryChildren() else {
+                throw AndroidBackupFolderError.failed("list_failed")
+            }
+            if children.contains(where: { $0.name == name && !isTrackedUnderAnotherName($0, name: name) }) ||
+                runHandles[name] != nil {
+                throw AndroidBackupFolderError.failed("already_exists")
+            }
+            guard let id = drive.createDocument(name) else {
+                throw AndroidBackupFolderError.failed("create_failed")
+            }
+            let nameOk = drive.queryDisplayName(id) == name ||
+                (drive.queryChildren()?.contains(where: { $0.id == id && $0.name == name }) == true)
+            if !nameOk {
+                _ = drive.deleteDocument(id)
+                throw AndroidBackupFolderError.failed("provider_renamed")
+            }
+            guard drive.writeDocument(id, bytes: contents) else {
+                _ = drive.deleteDocument(id)
+                throw AndroidBackupFolderError.failed("write_failed")
+            }
+            runHandles[name] = TrackedDoc(id: id, createdByThisRun: true, previousName: nil)
+        }
+
+        func copy(localFile path: String, to name: String) throws {
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            try create(name, contents: data)
+        }
+
+        func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws {
+            guard let id = resolveHandleForRead(name), let data = drive.readDocument(id) else {
+                throw AndroidBackupFolderError.failed("source_missing")
+            }
+            guard Int64(data.count) <= maxBytes else {
+                throw AndroidBackupFolderError.failed("too_large")
+            }
+            try data.write(to: URL(fileURLWithPath: destPath), options: .atomic)
+        }
+
+        func rename(_ from: String, to: String) throws {
+            lastRenamedTargetName = nil
+            lastRenamedDoc = nil
+            let srcId: String
+            let srcCreated: Bool
+            if let tracked = runHandles[from] {
+                srcId = tracked.id
+                srcCreated = tracked.createdByThisRun
+            } else {
+                guard let children = drive.queryChildren() else {
+                    throw AndroidBackupFolderError.failed("list_failed")
+                }
+                let matches = children.filter { $0.name == from && !isTrackedUnderAnotherName($0, name: from) }
+                guard matches.count == 1 else {
+                    throw AndroidBackupFolderError.failed(matches.isEmpty ? "source_missing" : "ambiguous_source")
+                }
+                srcId = matches[0].id
+                srcCreated = false
+            }
+            if let existingDest = runHandles[to], existingDest.id != srcId {
+                throw AndroidBackupFolderError.failed("destination_exists")
+            }
+            guard let pre = drive.queryChildren() else {
+                throw AndroidBackupFolderError.failed("list_failed")
+            }
+            if hasOtherDocumentNamed(pre, name: to, ownIds: [srcId]) {
+                throw AndroidBackupFolderError.failed("destination_exists")
+            }
+            let renamed = drive.renameDocument(srcId, to: to)
+            let cand = renamed ?? srcId
+            let ok = drive.queryDisplayName(cand) == to ||
+                (drive.queryChildren()?.contains(where: { $0.name == to && ($0.id == cand || $0.id == srcId) }) == true)
+            guard ok else {
+                throw AndroidBackupFolderError.failed("rename_failed")
+            }
+            runHandles.removeValue(forKey: from)
+            let next = TrackedDoc(id: cand, createdByThisRun: srcCreated, previousName: from)
+            runHandles[to] = next
+            if srcCreated {
+                lastRenamedTargetName = to
+                lastRenamedDoc = next
+            }
+        }
+
+        func moveOwnRenamedAside(_ name: String) throws {
+            guard lastRenamedTargetName == name, let doc = lastRenamedDoc else {
+                throw AndroidBackupFolderError.failed("not_own_renamed")
+            }
+            lastRenamedTargetName = nil
+            lastRenamedDoc = nil
+            guard let cur = drive.queryChildren() else {
+                throw AndroidBackupFolderError.failed("list_failed")
+            }
+            let dn = drive.queryDisplayName(doc.id)
+            let listedHere = cur.contains(where: { $0.name == name && $0.id == doc.id })
+            if dn != name && !listedHere {
+                throw AndroidBackupFolderError.failed("foreign_or_missing")
+            }
+            if !listedHere && cur.contains(where: { $0.name == name && $0.id != doc.id }) {
+                throw AndroidBackupFolderError.failed("foreign_or_missing")
+            }
+            let curNames = Set(cur.map(\.name))
+            guard let aborted = (1...99).map({ ".\(name).aborted-\($0).tmp" })
+                .first(where: { !curNames.contains($0) && runHandles[$0] == nil }) else {
+                throw AndroidBackupFolderError.failed("no_aborted_name")
+            }
+            let moved = drive.renameDocument(doc.id, to: aborted)
+            let cand = moved ?? doc.id
+            let movedOk = drive.queryDisplayName(cand) == aborted ||
+                (drive.queryChildren()?.contains(where: { $0.name == aborted && $0.id == cand }) == true)
+            guard movedOk else { throw AndroidBackupFolderError.failed("aborted_move_failed") }
+            runHandles.removeValue(forKey: name)
+            runHandles[aborted] = TrackedDoc(id: cand, createdByThisRun: true, previousName: name)
+        }
+
+        func deleteOwnTemp(_ name: String, expectedDigest: String) throws {
+            guard !expectedDigest.isEmpty, name.hasPrefix("."), name.hasSuffix(".tmp"),
+                  let tracked = runHandles[name], tracked.createdByThisRun else {
+                throw AndroidBackupFolderError.failed("not_own_temp")
+            }
+            if let dn = drive.queryDisplayName(tracked.id), dn != name {
+                let listedHere = drive.queryChildren()?.contains(where: { $0.name == name && $0.id == tracked.id }) == true
+                if !listedHere { throw AndroidBackupFolderError.failed("name_changed") }
+            }
+            guard let check = streamSizeAndDigest(tracked.id), check.digest == expectedDigest else {
+                throw AndroidBackupFolderError.failed("digest_mismatch")
+            }
+            let deleted = drive.deleteDocument(tracked.id)
+            if deleted || streamSizeAndDigest(tracked.id) == nil {
+                runHandles.removeValue(forKey: name)
+                if lastRenamedTargetName == name {
+                    lastRenamedTargetName = nil
+                    lastRenamedDoc = nil
+                }
+            } else {
+                throw AndroidBackupFolderError.failed("delete_failed")
+            }
+        }
+
+        func replace(_ targetName: String, with fromName: String, expecting expectedOldDigest: String) throws {
+            guard !expectedOldDigest.isEmpty,
+                  let expectedNewDigest, !expectedNewDigest.isEmpty,
+                  expectedNewBytes > 0, !setAsideCandidates.isEmpty else {
+                throw AndroidBackupFolderError.failed("invalid_expected_copy")
+            }
+            let initList = drive.queryChildren()
+            let targetId: String
+            if let t = runHandles[targetName] {
+                targetId = t.id
+            } else {
+                guard let list = initList else { throw AndroidBackupFolderError.failed("list_failed") }
+                let m = list.filter { $0.name == targetName && !isTrackedUnderAnotherName($0, name: targetName) }
+                guard m.count == 1 else { throw AndroidBackupFolderError.failed("target_missing") }
+                targetId = m[0].id
+            }
+            let sourceId: String
+            if let s = runHandles[fromName] {
+                sourceId = s.id
+            } else {
+                guard let list = initList else { throw AndroidBackupFolderError.failed("list_failed") }
+                let m = list.filter { $0.name == fromName && !isTrackedUnderAnotherName($0, name: fromName) }
+                guard m.count == 1 else { throw AndroidBackupFolderError.failed("source_missing") }
+                sourceId = m[0].id
+            }
+            guard let oldCheck = streamSizeAndDigest(targetId) else {
+                throw AndroidBackupFolderError.failed("digest_failed")
+            }
+            guard oldCheck.digest == expectedOldDigest else { throw PhoneBackupFileChanged() }
+            let expectedOldBytes = oldCheck.size
+            guard let srcCheck = streamSizeAndDigest(sourceId),
+                  srcCheck.size == expectedNewBytes, srcCheck.digest == expectedNewDigest else {
+                throw AndroidBackupFolderError.failed("new_file_mismatch")
+            }
+            guard let preStage = drive.queryChildren() else {
+                throw AndroidBackupFolderError.failed("list_failed")
+            }
+            let preStageNames = Set(preStage.map(\.name))
+            guard let setAsideName = setAsideCandidates.first(where: { !preStageNames.contains($0) && runHandles[$0] == nil }) else {
+                throw AndroidBackupFolderError.failed("no_set_aside_name")
+            }
+            if hasOtherDocumentNamed(preStage, name: targetName, ownIds: [targetId]) {
+                throw AndroidBackupFolderError.failed("target_ambiguous")
+            }
+            let staged = drive.renameDocument(targetId, to: setAsideName)
+            let stageCand = staged ?? targetId
+            var confirmedOldId: String?
+            if drive.queryDisplayName(stageCand) == setAsideName,
+               matchesBytes(stageCand, size: expectedOldBytes, digest: expectedOldDigest) {
+                confirmedOldId = stageCand
+            }
+            if confirmedOldId == nil, let afterStage = drive.queryChildren() {
+                if let m = afterStage.first(where: { e in
+                    e.name == setAsideName && (e.id == stageCand || e.id == targetId || matchesBytes(e.id, size: expectedOldBytes, digest: expectedOldDigest))
+                }), matchesBytes(m.id, size: expectedOldBytes, digest: expectedOldDigest) {
+                    confirmedOldId = m.id
+                }
+            }
+            if staged == nil || confirmedOldId == nil {
+                if let oldId = confirmedOldId {
+                    runHandles.removeValue(forKey: targetName)
+                    runHandles[setAsideName] = TrackedDoc(id: oldId, createdByThisRun: false, previousName: targetName)
+                    let bytesOk = matchesBytes(oldId, size: expectedOldBytes, digest: expectedOldDigest)
+                    let preBack = bytesOk ? drive.queryChildren() : nil
+                    let occupied = preBack == nil || hasOtherDocumentNamed(preBack!, name: targetName, ownIds: [oldId])
+                    var movedBack = false
+                    if bytesOk && !occupied {
+                        let back = drive.renameDocument(oldId, to: targetName)
+                        let backCand = back ?? oldId
+                        let nameOk = drive.queryDisplayName(backCand) == targetName ||
+                            (drive.queryChildren()?.contains(where: { $0.name == targetName && $0.id == backCand }) == true)
+                        if nameOk, matchesBytes(backCand, size: expectedOldBytes, digest: expectedOldDigest) {
+                            movedBack = true
+                            runHandles.removeValue(forKey: setAsideName)
+                            runHandles[targetName] = TrackedDoc(id: backCand, createdByThisRun: false, previousName: setAsideName)
+                        }
+                    }
+                    if !movedBack {
+                        throw AndroidBackupFolderError.failed("kept_as:\(setAsideName)")
+                    }
+                }
+                throw AndroidBackupFolderError.failed("stage_rename_failed")
+            }
+            let stagedOldId = confirmedOldId!
+            runHandles.removeValue(forKey: targetName)
+            runHandles[setAsideName] = TrackedDoc(id: stagedOldId, createdByThisRun: false, previousName: targetName)
+
+            func rollback(swappedNewId: String?) -> Bool {
+                guard let cur = drive.queryChildren() else { return false }
+                let ownNewIds = Set([swappedNewId, sourceId].compactMap { $0 })
+                let atTarget = cur.filter { $0.name == targetName && $0.id != stagedOldId }
+                var toMove: [String] = []
+                for occ in atTarget {
+                    let isOurNew = ownNewIds.contains(occ.id) || matchesBytes(occ.id, size: expectedNewBytes, digest: expectedNewDigest)
+                    if !isOurNew { return false }
+                    if !toMove.contains(occ.id) { toMove.append(occ.id) }
+                }
+                if let swappedNewId, drive.queryDisplayName(swappedNewId) == targetName, !toMove.contains(swappedNewId) {
+                    toMove.append(swappedNewId)
+                }
+                if !toMove.isEmpty {
+                    var curNames = Set(cur.map(\.name))
+                    for ownH in toMove {
+                        let aborted = (1...99).map { ".\(targetName).aborted-\($0).tmp" }
+                            .first { !curNames.contains($0) && runHandles[$0] == nil }
+                        var cleared = false
+                        if let aborted {
+                            curNames.insert(aborted)
+                            let moved = drive.renameDocument(ownH, to: aborted)
+                            let cand = moved ?? ownH
+                            let ok = drive.queryDisplayName(cand) == aborted ||
+                                (drive.queryChildren()?.contains(where: { $0.name == aborted && $0.id == cand }) == true)
+                            if ok {
+                                cleared = true
+                                runHandles.removeValue(forKey: fromName)
+                                runHandles.removeValue(forKey: targetName)
+                                runHandles[aborted] = TrackedDoc(id: cand, createdByThisRun: true, previousName: targetName)
+                            }
+                        }
+                        if !cleared {
+                            guard matchesBytes(ownH, size: expectedNewBytes, digest: expectedNewDigest) else { return false }
+                            _ = drive.deleteDocument(ownH)
+                            if streamSizeAndDigest(ownH) != nil { return false }
+                            runHandles.removeValue(forKey: fromName)
+                            runHandles.removeValue(forKey: targetName)
+                        }
+                    }
+                }
+                guard matchesBytes(stagedOldId, size: expectedOldBytes, digest: expectedOldDigest) else { return false }
+                guard let preRestore = drive.queryChildren(),
+                      !hasOtherDocumentNamed(preRestore, name: targetName, ownIds: [stagedOldId]) else { return false }
+                let restored = drive.renameDocument(stagedOldId, to: targetName)
+                let restCand = restored ?? stagedOldId
+                let restOk = drive.queryDisplayName(restCand) == targetName ||
+                    (drive.queryChildren()?.contains(where: { $0.name == targetName && $0.id == restCand }) == true)
+                guard restOk, matchesBytes(restCand, size: expectedOldBytes, digest: expectedOldDigest) else { return false }
+                runHandles.removeValue(forKey: setAsideName)
+                runHandles[targetName] = TrackedDoc(id: restCand, createdByThisRun: false, previousName: setAsideName)
+                return true
+            }
+
+            let preSwap = drive.queryChildren()
+            if preSwap == nil || hasOtherDocumentNamed(preSwap!, name: targetName, ownIds: [stagedOldId]) {
+                let rolled = (preSwap == nil) ? rollback(swappedNewId: nil) : false
+                throw AndroidBackupFolderError.failed(rolled ? "swap_rename_failed" : "kept_as:\(setAsideName)")
+            }
+            let swapped = drive.renameDocument(sourceId, to: targetName)
+            let swapCand = swapped ?? sourceId
+            var finalId: String?
+            if drive.queryDisplayName(swapCand) == targetName,
+               matchesBytes(swapCand, size: expectedNewBytes, digest: expectedNewDigest) {
+                finalId = swapCand
+            }
+            if finalId == nil, let afterSwap = drive.queryChildren() {
+                if let m = afterSwap.first(where: { e in
+                    e.name == targetName && e.id != stagedOldId && (
+                        e.id == swapCand || e.id == sourceId || matchesBytes(e.id, size: expectedNewBytes, digest: expectedNewDigest)
+                    )
+                }), matchesBytes(m.id, size: expectedNewBytes, digest: expectedNewDigest) {
+                    finalId = m.id
+                }
+            }
+            guard let finalId else {
+                let rolled = rollback(swappedNewId: swapped)
+                throw AndroidBackupFolderError.failed(rolled ? "final_verify_failed" : "kept_as:\(setAsideName)")
+            }
+            let postSwap = drive.queryChildren()
+            let allOwn = Set([finalId, swapped, sourceId, stagedOldId].compactMap { $0 })
+            if postSwap == nil {
+                let rolled = rollback(swappedNewId: finalId)
+                throw AndroidBackupFolderError.failed(rolled ? "final_verify_failed" : "kept_as:\(setAsideName)")
+            }
+            if hasOtherDocumentNamed(postSwap!, name: targetName, ownIds: allOwn) {
+                let curNames = Set(postSwap!.map(\.name))
+                if let aborted = (1...99).map({ ".\(targetName).aborted-\($0).tmp" })
+                    .first(where: { !curNames.contains($0) && runHandles[$0] == nil }) {
+                    if let moved = drive.renameDocument(finalId, to: aborted),
+                       drive.queryDisplayName(moved) == aborted {
+                        runHandles.removeValue(forKey: fromName)
+                        runHandles[aborted] = TrackedDoc(id: moved, createdByThisRun: true, previousName: targetName)
+                    }
+                }
+                throw AndroidBackupFolderError.failed("kept_as:\(setAsideName)")
+            }
+            if stagedOldId != finalId, matchesBytes(stagedOldId, size: expectedOldBytes, digest: expectedOldDigest) {
+                _ = drive.deleteDocument(stagedOldId)
+            }
+            runHandles.removeValue(forKey: fromName)
+            runHandles.removeValue(forKey: setAsideName)
+            runHandles[targetName] = TrackedDoc(id: finalId, createdByThisRun: true, previousName: fromName)
+        }
+
+        func size(of name: String) throws -> Int64 {
+            guard let id = resolveHandleForRead(name), let chk = streamSizeAndDigest(id) else {
+                throw AndroidBackupFolderError.failed("size_failed")
+            }
+            return chk.size
+        }
+
+        func digest(of name: String) throws -> String {
+            guard let id = resolveHandleForRead(name), let chk = streamSizeAndDigest(id) else {
+                throw AndroidBackupFolderError.failed("digest_failed")
+            }
+            return chk.digest
+        }
+    }
+
+    /// Round 4 Swift Engine comprehensive fault-matrix table test: runs ALL 9 online-drive faults
+    /// at EVERY drive call across ALL 3 ways (first copy, replace, set aside) for both single-call
+    /// and sticky durations directly through the REAL `AndroidBackupRuntime.runBackup`,
+    /// `PhoneBackupSave.save`, `NoSpaceTrackingFolderAccess`, `RingDatabase`, `BackupLock`, and
+    /// `AndroidBackupRuntime.restoreBackup`, plus a conflict-rename check on Way 2.
+    func testRound4SwiftEngineFaultTableAcrossAllNineFaultsAllCallsAndAllThreeWays() throws {
+        let sealer = makeTestSealer()
+        let key1 = Data(repeating: 0x41, count: 32)
+        let salt1 = Data(repeating: 0x42, count: 16)
+        let key2 = Data(repeating: 0x51, count: 32)
+        let salt2 = Data(repeating: 0x52, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let t2 = fixedDate("2026-11-16T14:10:00Z")
+        let t3 = fixedDate("2026-11-16T14:20:00Z")
+        let todayName = "ring-phone-2026-11-16.db.gz"
+        let setAsideNames = Set(PhoneBackupName(day: RingDay(iso: "2026-11-16")!).setAsideNames)
+        let folderUri = "content://test/r4-swift-table"
+        let scratch = tempDir.appendingPathComponent("swift-table-scratch", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+
+        // 1. Create minimal template SQLite databases (empty, old -> new -> retry) once.
+        let emptyDBTemplate = scratch.appendingPathComponent("tpl-empty.db")
+        let oldDBTemplate = scratch.appendingPathComponent("tpl-old.db")
+        let newDBTemplate = scratch.appendingPathComponent("tpl-new.db")
+        let retryDBTemplate = scratch.appendingPathComponent("tpl-retry.db")
+        do {
+            _ = try RingDatabase(path: emptyDBTemplate.path)
+            let db = try RingDatabase(path: oldDBTemplate.path)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+            try db.upsertSleep([SleepSession(start: WallMinute(iso: "2026-11-15T23:00")!, end: WallMinute(iso: "2026-11-16T06:00")!, stages: [])])
+        }
+        try FileManager.default.copyItem(at: oldDBTemplate, to: newDBTemplate)
+        do {
+            let db = try RingDatabase(path: newDBTemplate.path)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T09:00")!, value: 72)])
+        }
+        try FileManager.default.copyItem(at: newDBTemplate, to: retryDBTemplate)
+        do {
+            let db = try RingDatabase(path: retryDBTemplate.path)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:00")!, value: 78)])
+        }
+
+        // 2. Seed initial marker, old locked backup, and saved AndroidBackupConfig snapshots once.
+        let seedStorage = scratch.appendingPathComponent("seed-storage", isDirectory: true)
+        try FileManager.default.createDirectory(at: seedStorage, withIntermediateDirectories: true)
+        let seedDrive = FaultySwiftDrive(todayName: todayName)
+        let seedBridge = FaultySwiftSafBridge(drive: seedDrive, scratchDir: scratch)
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: seedStorage.path, dbPath: oldDBTemplate.path,
+                folderUri: folderUri, folderName: "Backups",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: seedBridge
+            ).data?.accepted,
+            true
+        )
+        let firstCopyConfigBytes = try Data(contentsOf: AndroidBackupStore.fileURL(in: seedStorage.path))
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: seedStorage.path, dbPath: oldDBTemplate.path, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+                folderAccess: FaultySwiftSafBridge(drive: seedDrive, scratchDir: scratch), sealer: sealer
+            ).data?.saved,
+            true
+        )
+        let existingConfigBytes = try Data(contentsOf: AndroidBackupStore.fileURL(in: seedStorage.path))
+        let markerBytes = try XCTUnwrap(seedDrive.docs.values.first(where: { $0.name == PhoneBackupFolder.markerName })?.bytes)
+        let oldLockedBytes = try XCTUnwrap(seedDrive.docs.values.first(where: { $0.name == todayName })?.bytes)
+        let bystanderBytes = Data("bystander-notes-must-never-change".utf8)
+
+        // Helper: restore a backup blob via REAL AndroidBackupRuntime.restoreBackup and return restored HR values.
+        func restoreHRValues(from bytes: Data, key: Data) -> Set<Int>? {
+            let rDir = scratch.appendingPathComponent("rest-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: rDir) }
+            guard (try? FileManager.default.createDirectory(at: rDir, withIntermediateDirectories: true)) != nil else { return nil }
+            let src = rDir.appendingPathComponent("copy.db.gz")
+            guard (try? bytes.write(to: src)) != nil else { return nil }
+            let rDBURL = rDir.appendingPathComponent("ring.db")
+            guard (try? FileManager.default.copyItem(at: emptyDBTemplate, to: rDBURL)) != nil else { return nil }
+            let rDB = rDBURL.path
+            let res = AndroidBackupRuntime.restoreBackup(
+                storageDir: rDir.path, dbPath: rDB, sourcePath: src.path,
+                timeZoneID: "America/Chicago", keyBytes: key, now: t3, sealer: sealer
+            )
+            guard res.data?.restored == true else { return nil }
+            guard let db = try? RingDatabase(path: rDB) else { return nil }
+            let rows = (try? db.connection.query("SELECT value FROM samples WHERE kind='hr'")) ?? []
+            return Set(rows.compactMap { $0[0].int })
+        }
+
+        // Verify the seeded oldLockedBytes restores cleanly once up front.
+        XCTAssertEqual(restoreHRValues(from: oldLockedBytes, key: key1), Set([60]))
+
+        func makeCaseFixture(way: SwiftTableWay, caseStorage: URL) throws -> FaultySwiftDrive {
+            try FileManager.default.createDirectory(at: caseStorage, withIntermediateDirectories: true)
+            let cfgURL = AndroidBackupStore.fileURL(in: caseStorage.path)
+            try (way == .firstCopy ? firstCopyConfigBytes : existingConfigBytes).write(to: cfgURL)
+            let dbURL = caseStorage.appendingPathComponent("ring.db")
+            try FileManager.default.copyItem(at: newDBTemplate, to: dbURL)
+
+            let drive = FaultySwiftDrive(todayName: todayName)
+            drive.seedDoc(id: "doc-bystander", name: "notes-keep-me.txt", bytes: bystanderBytes, protect: true)
+            if way != .firstCopy {
+                drive.seedDoc(id: "doc-marker", name: PhoneBackupFolder.markerName, bytes: markerBytes, protect: true)
+                drive.seedDoc(id: "doc-old-today", name: todayName, bytes: oldLockedBytes, protect: false)
+            }
+            return drive
+        }
+
+        // 3. Measure exact baseline drive call count for each of the 3 ways.
+        var baselineCalls: [SwiftTableWay: Int] = [:]
+        for way in SwiftTableWay.allCases {
+            let dir = scratch.appendingPathComponent("base-\(way.rawValue)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let drive = try makeCaseFixture(way: way, caseStorage: dir)
+            let useKey = (way == .setAside) ? key2 : key1
+            let useSalt = (way == .setAside) ? salt2 : salt1
+            let out = AndroidBackupRuntime.runBackup(
+                storageDir: dir.path, dbPath: dir.appendingPathComponent("ring.db").path,
+                expectedFolderUri: folderUri, timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: useKey, saltBytes: useSalt, rounds: 600_000, now: t2,
+                folderAccess: FaultySwiftSafBridge(drive: drive, scratchDir: scratch), sealer: sealer
+            )
+            XCTAssertEqual(out.data?.saved, true, "Baseline \(way.rawValue) must save cleanly: \(String(describing: out))")
+            XCTAssertGreaterThan(drive.callCount, 0)
+            baselineCalls[way] = drive.callCount
+        }
+
+        // 4. Run full matrix: way × fault × duration × every drive call index!
+        var totalCases = 0
+        var exceptions: [SwiftAgreedRetryException: Int] = [:]
+        let caseDir = scratch.appendingPathComponent("active-case", isDirectory: true)
+
+        for way in SwiftTableWay.allCases {
+            let maxCalls = baselineCalls[way]!
+            let useKey = (way == .setAside) ? key2 : key1
+            let useSalt = (way == .setAside) ? salt2 : salt1
+            let expectedNewHR: Set<Int> = [60, 72]
+
+            for fault in SwiftTableFault.allCases {
+                for duration in SwiftTableDuration.allCases {
+                    for callIdx in 1...maxCalls {
+                        totalCases += 1
+                        let cid = "way=\(way.rawValue) fault=\(fault.rawValue) dur=\(duration.rawValue) call=\(callIdx)/\(maxCalls)"
+                        try? FileManager.default.removeItem(at: caseDir)
+                        let drive = try makeCaseFixture(way: way, caseStorage: caseDir)
+                        drive.fault = (kind: fault, triggerCall: callIdx, duration: duration)
+
+                        let env = AndroidBackupRuntime.runBackup(
+                            storageDir: caseDir.path, dbPath: caseDir.appendingPathComponent("ring.db").path,
+                            expectedFolderUri: folderUri, timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                            keyBytes: useKey, saltBytes: useSalt, rounds: 600_000, now: t2,
+                            folderAccess: FaultySwiftSafBridge(drive: drive, scratchDir: scratch), sealer: sealer
+                        )
+                        let payload = try XCTUnwrap(env.data, "\(cid): missing payload")
+                        drive.clearFaults()
+
+                        // INVARIANT 1: Every protected document (marker, bystander, injected foreign) is untouched!
+                        for (protId, want) in drive.protectedDocs {
+                            let live = drive.docs[protId]
+                            XCTAssertNotNil(live, "\(cid): protected \(protId) was deleted!")
+                            XCTAssertEqual(live?.name, want.name, "\(cid): protected \(protId) was renamed!")
+                            XCTAssertEqual(live?.bytes, want.bytes, "\(cid): protected \(protId) bytes changed!")
+                        }
+
+                        let visibleBackups = drive.docs.values.filter { $0.name == todayName || setAsideNames.contains($0.name) }
+                        let docsAtToday = drive.docs.values.filter { $0.name == todayName }
+
+                        var caseRestoreCache: [Data: Set<Int>?] = [:]
+                        func cachedRestoreHR(from bytes: Data, key: Data) -> Set<Int>? {
+                            let cacheKey = key + bytes
+                            if let hit = caseRestoreCache[cacheKey] { return hit }
+                            let res = restoreHRValues(from: bytes, key: key)
+                            caseRestoreCache[cacheKey] = res
+                            return res
+                        }
+
+                        // INVARIANT 2: A visible full copy restores (except when drive itself flipped a byte of the old copy during its move and the new copy didn't save).
+                        if way != .firstCopy {
+                            let hasExactOld = visibleBackups.contains { $0.bytes == oldLockedBytes }
+                            let hasRestorableNew = visibleBackups.contains {
+                                $0.bytes != oldLockedBytes && cachedRestoreHR(from: $0.bytes, key: useKey) == expectedNewHR
+                            }
+                            let oldCorruptedByDriveDuringMove = (fault == .oneByteChanged && !payload.saved)
+                            if !oldCorruptedByDriveDuringMove {
+                                XCTAssertTrue(
+                                    hasExactOld || hasRestorableNew,
+                                    "\(cid): no full visible restorable backup! visible=\(visibleBackups.map(\.name))"
+                                )
+                            }
+                        }
+
+                        // INVARIANT 3: If Raavu says saved, today's file uniquely exists and restores exact new readings!
+                        if payload.saved {
+                            XCTAssertEqual(docsAtToday.count, 1, "\(cid): saved=true must have exactly 1 doc at todayName")
+                            if let doc = docsAtToday.first {
+                                XCTAssertEqual(
+                                    cachedRestoreHR(from: doc.bytes, key: useKey),
+                                    expectedNewHR,
+                                    "\(cid): saved=true todayName must restore new HR readings"
+                                )
+                            }
+                        }
+
+                        // INVARIANT 4: Every sentence is strictly true for the real files on the drive!
+                        if let status = payload.statusMessage, status.hasPrefix("An earlier backup was kept as ") {
+                            let sa = try XCTUnwrap(payload.setAsideName, "\(cid): kept status must name setAsideName")
+                            let m = drive.docs.values.filter { $0.name == sa }
+                            XCTAssertEqual(m.count, 1, "\(cid): 'kept as \(sa)' requires \(sa) on drive")
+                            XCTAssertEqual(m.first?.bytes, oldLockedBytes, "\(cid): 'kept as \(sa)' must hold exact old backup")
+                        }
+                        if let prob = payload.problemMessage, prob.contains("still safe as ") {
+                            let sa = try XCTUnwrap(payload.setAsideName, "\(cid): still safe must name setAsideName")
+                            let m = drive.docs.values.filter { $0.name == sa }
+                            XCTAssertEqual(m.count, 1, "\(cid): 'still safe as \(sa)' requires \(sa) on drive")
+                            XCTAssertEqual(m.first?.bytes, oldLockedBytes, "\(cid): 'still safe as \(sa)' must hold exact old backup")
+                        }
+                        if !payload.saved && payload.problemMessage == AndroidWording.backupProblem(.notSaved) && way != .firstCopy {
+                            XCTAssertTrue(
+                                docsAtToday.contains(where: { $0.bytes == oldLockedBytes }),
+                                "\(cid): plain notSaved without warning requires old copy intact at todayName!"
+                            )
+                        }
+
+                        // INVARIANT 5: Healthy same-day retry saves cleanly (except explicitly agreed exceptions)!
+                        let dbURL = caseDir.appendingPathComponent("ring.db")
+                        try? FileManager.default.removeItem(at: dbURL)
+                        try FileManager.default.copyItem(at: retryDBTemplate, to: dbURL)
+                        let retryEnv = AndroidBackupRuntime.runBackup(
+                            storageDir: caseDir.path, dbPath: dbURL.path,
+                            expectedFolderUri: folderUri, timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t3,
+                            folderAccess: FaultySwiftSafBridge(drive: drive, scratchDir: scratch), sealer: sealer
+                        )
+                        let retry = try XCTUnwrap(retryEnv.data, "\(cid): retry missing payload")
+                        if retry.saved {
+                            let afterToday = drive.docs.values.filter { $0.name == todayName }
+                            XCTAssertEqual(afterToday.count, 1, "\(cid): retry saved must have 1 todayName")
+                            if let doc = afterToday.first {
+                                XCTAssertEqual(
+                                    restoreHRValues(from: doc.bytes, key: key2),
+                                    Set([60, 72, 78]),
+                                    "\(cid): retry saved todayName must restore retry readings"
+                                )
+                            }
+                        } else {
+                            let foreignAtToday = docsAtToday.contains { drive.protectedDocs[$0.id] != nil }
+                            let foreignMarker = drive.docs.values.contains {
+                                $0.name == PhoneBackupFolder.markerName && drive.protectedDocs[$0.id] != nil && $0.id != "doc-marker"
+                            }
+                            let ownUnrecordedNew = !payload.saved && docsAtToday.contains {
+                                $0.bytes != oldLockedBytes && cachedRestoreHR(from: $0.bytes, key: useKey) == expectedNewHR
+                            }
+                            let corruptedOwn = !payload.saved && fault == .oneByteChanged && !docsAtToday.isEmpty
+                            if way == .firstCopy && retry.problemCode == "other_owner" && (foreignAtToday || foreignMarker) {
+                                // Empty folder (no marker yet) received an injected foreign backup or foreign marker:
+                                // PhoneBackupFolder.verdict rightly refuses to claim another owner's folder!
+                                exceptions[.foreignInEmptyFolder, default: 0] += 1
+                            } else if retry.problemCode == "today_taken" && foreignAtToday {
+                                exceptions[.foreignDocAtToday, default: 0] += 1
+                            } else if retry.problemCode == "today_taken" && ownUnrecordedNew {
+                                exceptions[.unrecordedOwnNewCopyAtToday, default: 0] += 1
+                            } else if retry.problemCode == "today_taken" && corruptedOwn {
+                                exceptions[.unrecordedCorruptedFileAtToday, default: 0] += 1
+                            } else {
+                                XCTFail("\(cid): healthy retry failed outside agreed exceptions! first=\(payload) retry=\(retry)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let baseSummary = baselineCalls.map { "\($0.key.rawValue)=\($0.value)" }.sorted().joined(separator: ", ")
+        let excSummary = exceptions.map { "\($0.key.rawValue)=\($0.value)" }.sorted().joined(separator: ", ")
+        print("SWIFT_FAULT_TABLE_SUMMARY totalCases=\(totalCases) baselineCalls={\(baseSummary)} exceptions={\(excSummary)}")
+        XCTAssertGreaterThan(totalCases, 500)
+        XCTAssertEqual(exceptions[.unrecordedCorruptedFileAtToday] ?? 0, 0)
+
+        // 5. Conflict-rename check on Way 2: drive silently renames set-aside-1 -> "set-aside-1 (1)"
+        //    after rename -> engine MUST output backupSetAsideUncheckedMessage, NEVER "kept"!
+        try? FileManager.default.removeItem(at: caseDir)
+        let crDrive = try makeCaseFixture(way: .setAside, caseStorage: caseDir)
+        final class ConflictRenameAccess: AndroidVerifiedReplaceFolderAccess {
+            let inner: FaultySwiftSafBridge
+            let drive: FaultySwiftDrive
+            let setAside1: String
+            init(_ inner: FaultySwiftSafBridge, _ drive: FaultySwiftDrive, _ setAside1: String) {
+                self.inner = inner; self.drive = drive; self.setAside1 = setAside1
+            }
+            func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String]) {
+                inner.setExpectedNewCopy(digest: digest, bytes: bytes, setAsideNames: setAsideNames)
+            }
+            func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws {
+                try inner.copyToLocalFile(name, toPath: destPath, maxBytes: maxBytes)
+            }
+            func moveOwnRenamedAside(_ name: String) throws { try inner.moveOwnRenamedAside(name) }
+            func deleteOwnTemp(_ name: String, expectedDigest: String) throws {
+                try inner.deleteOwnTemp(name, expectedDigest: expectedDigest)
+            }
+            func list() throws -> [ListedBackup] { try inner.list() }
+            func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead { inner.readMarker(listed: listed) }
+            func create(_ name: String, contents: Data) throws { try inner.create(name, contents: contents) }
+            func copy(localFile path: String, to name: String) throws { try inner.copy(localFile: path, to: name) }
+            func rename(_ from: String, to: String) throws {
+                try inner.rename(from, to: to)
+                if to == setAside1, let old = drive.docs.values.first(where: { $0.name == setAside1 }) {
+                    old.previousName = setAside1
+                    old.name = "\(setAside1) (1)"
+                }
+            }
+            func replace(_ name: String, with from: String, expecting digest: String) throws {
+                try inner.replace(name, with: from, expecting: digest)
+            }
+            func size(of name: String) throws -> Int64 { try inner.size(of: name) }
+            func digest(of name: String) throws -> String { try inner.digest(of: name) }
+        }
+        let setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        let crRes = AndroidBackupRuntime.runBackup(
+            storageDir: caseDir.path, dbPath: caseDir.appendingPathComponent("ring.db").path,
+            expectedFolderUri: folderUri, timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t2,
+            folderAccess: ConflictRenameAccess(FaultySwiftSafBridge(drive: crDrive, scratchDir: scratch), crDrive, setAside1),
+            sealer: sealer
+        )
+        XCTAssertEqual(crRes.data?.saved, true)
+        XCTAssertEqual(
+            crRes.data?.statusMessage,
+            "The new copy was saved. Raavu tried to keep the earlier backup as \(setAside1) but couldn't check it, so it may not open."
+        )
     }
 }
