@@ -249,3 +249,52 @@ def test_a_later_sample_sync_carries_todays_steps_to_that_time(tmp_path):
         db.close()
         assert latest[11:16] <= (sync or M.SYNC_TIME).strftime("%H:%M")
     assert [v[11:16] for v in last.values()] == ["07:30", "14:00", "20:15"]
+
+
+# ---------------------------------------------------------------- --nights and --off-night
+def _today(path):
+    db = store.connect(str(path))
+    days = build_dashboard.build_data(db, DAY, link_csv=False, now=datetime.combine(DAY, time(9)))["days"]
+    db.close()
+    return len(days), days[-1]
+
+
+def test_someone_new_has_only_their_own_nights(tmp_path):
+    """For the pictures of the count of nights learned on Today (issue 240)."""
+    for nights, calibrating in ((3, True), (20, False)):
+        path = tmp_path / f"sample-{nights}.db"
+        M.phone_db(DAY, path, nights=nights)
+        days, today = _today(path)
+        first = (DAY - timedelta(days=nights - 1)).isoformat()
+        db = sqlite3.connect(path)
+        wake_day, start = db.execute("SELECT wake_day, start FROM sleep_sessions ORDER BY start").fetchone()
+        assert wake_day == first and db.execute("SELECT min(ts) FROM samples").fetchone()[0] >= start
+        db.close()
+        assert days == nights and today["readiness"]["score"] is not None
+        assert today["readiness"]["calibrating"] is calibrating
+        for kind in ("hrv", "resting_hr"):
+            status = today["readiness"]["ranges"][kind]
+            assert status["state"] == "learning" and status["recent_nights"] + status["baseline_nights"] == nights
+
+
+def test_an_off_night_under_a_high_score(tmp_path):
+    """For the picture of what held the score up (issue 241): a short night, a higher heart rate and a lower HRV, while
+    the 7-night averages stay in the usual range."""
+    path = tmp_path / "sample-off.db"
+    M.phone_db(DAY, path, off_night=True)
+    days, today = _today(path)
+    M.phone_db(DAY, tmp_path / "sample-usual.db")
+    asleep = {k: sum(m for stage, m in t["stage_totals"].items() if stage != "awake")
+              for k, t in (("off", today), ("usual", _today(tmp_path / "sample-usual.db")[1]))}
+    assert days == M.PHONE_DAYS and asleep["off"] <= asleep["usual"] - 45
+    rest, hrv = today["baseline"]["resting_hr"], today["baseline"]["hrv_night"]
+    assert today["metrics"]["resting_hr"] > rest["m"] + rest["sd"] and today["metrics"]["hrv_night"] < hrv["m"] - hrv["sd"]
+    assert today["readiness"]["score"] >= 85
+    assert {today["readiness"]["ranges"][k]["state"] for k in ("hrv", "resting_hr")} == {"within"}
+
+
+def test_the_pictures_use_these_nights():
+    script = (ROOT / "tools" / "ios_screenshots.sh").read_text(encoding="utf-8")
+    assert 'for sample in "first-days --nights 3" "third-week --nights 20" "off-night --off-night"; do' in script
+    assert 'DEMO_DB="$DATA/sample-$name.db" shot "02b-$name-$look"' in script
+    assert 'DEMO_DB="$DATA/sample-third-week.db" shot "02c-third-week-largest-$look"' in script

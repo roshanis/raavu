@@ -55,7 +55,7 @@ def test_the_number_is_hidden_only_while_something_flies_and_a_tap_shows_it():
     assert ".arrives(landing, arriving, number:" in lead
     # All the words that say how good the score is wait with it.
     words = lead[lead.index("bandLine(s)"):lead.index(".waits(landing, with: arriving)")]
-    assert "Text(line)" in words and "Text(AmbientLook.bestLine)" in words
+    assert "Text(line)" in words and "[lines.small, isBest ? AmbientLook.bestLine : nil]" in words
     tap = _body(CARDS, "private func tapped(")
     assert "arriving.hides(landing) { arriving.finish(landing) } else { explain(s) }" in tap
     # At accessibility text sizes the first score is a row without birds, so it never waits.

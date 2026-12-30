@@ -177,7 +177,7 @@ public struct UsualComparison: Equatable, Sendable {
             line = last.names == basis.names
                 ? "Scored in another way than before, so not compared" : "Different readings counted this time, so not compared"
         } else {
-            line = "Not compared yet: \(same.count) of \(minimumDays) days like this one"
+            line = "Not compared yet: \(same.count) of \(minimumDays) days scored alike"
         }
         let why = differences(basis, earlier).prefix(2) + ["That alone can move the score, so it is not compared with your usual."]
         return Unlike(line: line, detail: why.joined(separator: " "))
@@ -241,8 +241,18 @@ public struct UsualComparison: Equatable, Sendable {
     }
 }
 
-/// Words for the smaller scores at the top of Today.
+/// Words for the scores at the top of Today, and for the Activity card's header.
 public enum TodayHeroWording {
+    /// The line under the first score, and the small one below it. The comparison with the person's usual comes first. While
+    /// the usual range is being learned that is the only other thing said, so there is one count of nights and not three:
+    /// under the comparison, or in its place. Without it, why the score isn't compared (`UsualComparison.unlike`),
+    /// or how many of the 7 days a comparison needs are there.
+    public static func usualLines(compared: String?, learning: String?, notCompared: String?,
+                                  learningDays: String?) -> (line: String?, small: String?) {
+        if let compared { return (compared, learning) }
+        return (learning ?? notCompared ?? learningDays, nil)
+    }
+
     /// Under the step count shown in place of today's Activity score while the day is still in progress.
     public static let stepsSoFarCaption = "steps so far"
 

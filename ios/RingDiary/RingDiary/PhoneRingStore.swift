@@ -658,6 +658,7 @@ actor PhoneRingStore {
         let entry = try cachedEntry ?? store.dashboardDay(for: day)
         var page = DayPage(entry, intraday: try store.intraday(for: day))
         page.balance = try? store.sleepBalance(for: day, ownNeed: own)
+        page.learnedNights = try? store.learnedNights(entry.scores.readiness.ranges, on: day)
         page.corrections = store.correctionStamp(for: day)
         page.isCorrected = store.sleepTimes[day] != nil
         if page.isCorrected, let ring = try store.recordedNight(for: day), let night = page.night,

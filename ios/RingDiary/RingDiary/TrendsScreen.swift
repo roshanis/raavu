@@ -90,7 +90,7 @@ struct TrendsScreen: View {
                             LoadingCards(text: (dash.busy || ring.isSyncing) ? "Your ring is syncing…" : "Reading your ring data…")
                         } else {
                             DashCard(title: "Trends") {
-                                EmptyState("No trends yet. They fill in as the ring records more days.",
+                                EmptyState(DashboardWording.noTrendsYet,
                                            symbol: "chart.line.uptrend.xyaxis")
                             }
                         }
@@ -199,7 +199,7 @@ struct TrendsScreen: View {
             && $0.restingHR == nil }
         if noTrends {
             DashCard(title: "Trends") {
-                EmptyState("No trends yet. They fill in as the ring records more days.",
+                EmptyState(DashboardWording.noTrendsYet,
                            symbol: "chart.line.uptrend.xyaxis")
             }
         } else {

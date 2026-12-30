@@ -64,8 +64,8 @@ def test_large_text_shows_the_personal_best_sentence_too():
     column = _body(HERO, "private func column(_ s: HeroScore)")
     lead = _body(HERO, "private func leadColumn(_ s: HeroScore)")
     for body in (column, lead):
-        assert "Text(AmbientLook.bestLine)" in body
-    assert "if isLead, isBest {" in column
+        assert "isBest ? AmbientLook.bestLine : nil].compactMap { $0 }" in body
+    assert "isLead && isBest ? AmbientLook.bestLine : nil" in column
     core = _code(CORE / "AmbientLook.swift")
     for word in ["import SQLite", "RingKit", "FileManager", "URLSession", "SwiftUI"]:
         assert word not in core, word

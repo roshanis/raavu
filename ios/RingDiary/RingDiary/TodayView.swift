@@ -706,6 +706,7 @@ struct TodayView: View {
                           note: isToday && ring.phoneSummary?.note?.day == page.iso ? ring.phoneSummary?.note : nil,
                           vitals: page.stripVitals,
                           calibratingNights: page.calibrating ? page.nights : nil,
+                          learningLine: page.learningLine,
                           dayISO: page.iso,
                           trends: dash.index?.trends ?? [],
                           todayISO: today,
@@ -776,7 +777,8 @@ struct TodayView: View {
                     score: page.activity.score, label: activityLabel.text, inProgress: activityLabel.muted),
                          alwaysOpen: open) {
                     ScoreDetailCard(title: "Activity", block: page.activity, color: Metric.activity,
-                                    ink: Metric.activityInk, label: activityLabel.text, inProgress: activityLabel.muted)
+                                    ink: Metric.activityInk, label: activityLabel.text, inProgress: activityLabel.muted,
+                                    steps: page.steps)
                 }
                 .id("Activity")
             case .night:
@@ -891,7 +893,8 @@ struct TodayView: View {
                                     band: Self.heroBand(day.sleep)),
                           HeroScore(title: "Activity", score: day.activity, color: Metric.activity,
                                     band: activityLabel.muted ? activityLabel.text : Self.heroBand(day.activity),
-                                    inProgress: activityLabel.muted),
+                                    inProgress: activityLabel.muted,
+                                    stepsSoFar: activityLabel.muted ? day.steps : nil),
                       ],
                       note: s.note)
             ScoreCard(title: "Readiness", score: day.readiness, ink: Metric.readinessInk,
@@ -902,7 +905,8 @@ struct TodayView: View {
                       reason: day.insights.sleep, footnote: sleepLine(day))
                 .id("Sleep")
             ScoreCard(title: "Activity", score: day.activity, ink: Metric.activityInk, label: activityLabel.text,
-                      reason: DashboardWording.activityInsight(day.insights.activity), footnote: nil)
+                      reason: DashboardWording.activityInsight(day.insights.activity), footnote: nil,
+                      stepsSoFar: TodayHeroWording.stepsSoFar(inProgress: activityLabel.muted, steps: day.steps))
                 .id("Activity")
         } else if let note = s.note {
             NoteCard(note: note)
@@ -1130,10 +1134,11 @@ struct ScoreCard: View {
     let label: String
     let reason: String?
     let footnote: String?
+    var stepsSoFar: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            ScoreHeader(title: title, score: score, ink: ink, label: label)
+            ScoreHeader(title: title, score: score, ink: ink, label: label, stepsSoFar: stepsSoFar)
             if let r = reason {
                 Text(Wording.forScreen(r))   // arrives worded ("7h 05m"): the phone's own gap
                     .font(DashFont.body)

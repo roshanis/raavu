@@ -220,6 +220,12 @@ PY="${PYTHON:-$(command -v python || command -v python3)}"
 # A late night, so "Tonight's bedtime" shows on the Last night card too (as in moment_shots' evening).
 "$PY" tools/make_screenshot_data.py --day "$TODAY" --out "$DATA/sample-late-night.json" \
   --db "$DATA/sample-late-night.db" --night-end 07:42
+# Someone new: the third morning and the third week. And a night when everything was off, under a high Readiness.
+for sample in "first-days --nights 3" "third-week --nights 20" "off-night --off-night"; do
+  name="${sample%% *}"
+  # shellcheck disable=SC2086  # the options are words of their own
+  "$PY" tools/make_screenshot_data.py --day "$TODAY" --out "$DATA/sample-$name.json" --db "$DATA/sample-$name.db" ${sample#* }
+done
 DEMO="$DATA/sample-today.json"
 DEMO_DB="$DATA/sample-ring.db"
 
@@ -229,6 +235,10 @@ for look in light dark; do
   # Today tab
   shot "02a-new-in-raavu-$look" whats-new   # "New in Raavu", once after an update, over Today
   shot "02-today-$look"                     # the day header, the three score rings, the vitals strip and the morning note
+  # The nights learned so far, alone and under "Compared with you", and what held the score up on an off night.
+  for name in first-days third-week off-night; do
+    DEMO_DB="$DATA/sample-$name.db" shot "02b-$name-$look"
+  done
   shot "03-score-cards-$look" scores        # the Readiness, Sleep and Activity cards with their contributors
   shot "04-last-night-$look" night          # hypnogram, stage totals, overnight heart rate
   shot "04b-sleep-need-$look" sleep-need    # Sleep debt, Regularity and the last 14 nights picture
@@ -281,6 +291,7 @@ for look in light dark; do
   # The same at the largest text size: fewer dates, none touching another or the y axis numbers.
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
   shot "08e-trends-30-largest-$look" trends-30
+  DEMO_DB="$DATA/sample-third-week.db" shot "02c-third-week-largest-$look"
   shot "08e2-trends-scores-largest-$look" trends-scores
   shot "08h3-experiments-largest-$look" experiments
   shot "08g2-dream-diary-largest-$look" dream-diary
