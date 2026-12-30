@@ -8,6 +8,7 @@ import RingKit
 /// each change through `NSFileCoordinator`, off the main thread. There is no call that removes or
 /// overwrites a file in the folder: `create` and `copy` fail when the name exists, `rename` fails when
 /// the new name exists, and `replace` is used by `PhoneBackupSave` only for this install's own copy.
+/// `copyOut` reads the folder and writes into the backup's own temporary folder.
 final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
     struct Failed: Error {}
 
@@ -134,6 +135,20 @@ final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
         return digest
     }
 
+    func copyOut(_ name: String, toNewFileAt path: String) throws {
+        var failure: Error?
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: file(name), options: [], error: &coordinationError) { url in
+            do {
+                // copyItem stops when an item with that name exists.
+                try FileManager.default.copyItem(at: url, to: URL(fileURLWithPath: path))
+            } catch {
+                failure = error
+            }
+        }
+        if let error = coordinationError ?? failure { throw error }
+    }
+
     func size(of name: String) throws -> Int64 {
         guard let size = try file(name).resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw Failed() }
         return Int64(size)
@@ -208,14 +223,18 @@ enum PhoneBackupFiles {
         }
     }
 
-    /// Puts the snapshot into the folder (RingStore's `PhoneBackupSave.save`, which checks the folder again
-    /// first), then removes the snapshot's own temporary folder in any case.
-    static func save(_ copy: PhoneBackupCopy, day: RingDay, bookmark: Data, owner: String,
+    /// Puts the locked snapshot into the folder (RingStore's `PhoneBackupSave.save`, which checks the folder again
+    /// first), then removes the snapshot's own temporary folder in any case. `plain` is the snapshot before it was
+    /// locked: today's earlier copy is replaced only when it holds all of that one, opened with the keys on this phone.
+    static func save(_ copy: PhoneBackupCopy, plain: PhoneBackupCopy, day: RingDay, bookmark: Data, owner: String,
                      written: [WrittenCopy], damage: String) -> Outcome<PhoneBackupSaved> {
         defer { removeSnapshot(copy) }
+        let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(),
+                                               sealer: AESGCMBackupSealer(),
+                                               filesHeld: { SavedEntries.holdsAll(of: $0, in: $1) })
         return withFolder(bookmark) { folder in
             PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
-                                 newFolder: UUID().uuidString, damage: damage)
+                                 newFolder: UUID().uuidString, damage: damage, comparison: comparison)
         }
     }
 

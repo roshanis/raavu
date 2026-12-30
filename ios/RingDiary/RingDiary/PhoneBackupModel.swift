@@ -27,6 +27,9 @@ final class PhoneBackupModel: ObservableObject {
     /// The line shown while iCloud reports an upload error for this install's last copy
     /// (`PhoneBackupWording.notUploaded`); it never stops a backup.
     @Published private(set) var uploadNotice: String?
+    /// The line after a backup that left today's earlier copy beside the new one (`PhoneBackupWording.kept`), until the
+    /// next backup.
+    @Published private(set) var keptNotice: String?
 
     private enum Key {
         static let bookmark = "phoneBackups.folderBookmark"
@@ -147,6 +150,7 @@ final class PhoneBackupModel: ObservableObject {
             defaults.set(name, forKey: Key.folderName)
             folderName = name
             uploadNotice = nil
+            keptNotice = nil
             keep(state.recordingChosen(at: Date()))
             if case .failure(let p) = checked.result {
                 problem = Self.text(p, folderInUse: true)
@@ -167,6 +171,7 @@ final class PhoneBackupModel: ObservableObject {
         folderName = nil
         problem = nil
         uploadNotice = nil
+        keptNotice = nil
     }
 
     // MARK: the last copy in iCloud
@@ -230,6 +235,7 @@ final class PhoneBackupModel: ObservableObject {
         let day = Self.day(Date())
         isSaving = true
         problem = nil
+        keptNotice = nil
         Task {
             // 1. The folder check, before any snapshot is made.
             let checked = await SummaryModel.runBlockingIO {
@@ -267,6 +273,14 @@ final class PhoneBackupModel: ObservableObject {
                 finish(failed: .notSaved)
                 return
             }
+            // What counts is what the snapshot holds, not `hasData`, which was read before: a copy of an empty
+            // history is no backup, and it could take the place of a full one.
+            guard copy.hasReadings else {
+                PhoneBackupFiles.removeSnapshot(copy)
+                problem = PhoneBackupWording.problem(.noData)
+                isSaving = false
+                return
+            }
             // 3. Locked on the phone (#128): only the locked copy is ever put into the folder. Without a
             // key nothing is saved; the snapshot's temporary folder is removed in any case.
             let locked: PhoneBackupCopy? = await SummaryModel.runBlockingIO {
@@ -283,7 +297,8 @@ final class PhoneBackupModel: ObservableObject {
             // 4. Into the folder; the snapshot's temporary folder is removed in any case.
             let bookmarkNow = defaults.data(forKey: Key.bookmark) ?? bookmark
             let saved = await SummaryModel.runBlockingIO {
-                PhoneBackupFiles.save(locked, day: day, bookmark: bookmarkNow, owner: owner, written: written, damage: damage)
+                PhoneBackupFiles.save(locked, plain: copy, day: day, bookmark: bookmarkNow, owner: owner,
+                                      written: written, damage: damage)
             }
             refresh(saved.freshBookmark, replacing: bookmarkNow)
             switch saved.result {
@@ -292,6 +307,7 @@ final class PhoneBackupModel: ObservableObject {
                                                   bytes: s.written.bytes, contentSHA256: s.written.contentSHA256,
                                                   fileSHA256: s.written.fileSHA256, damage: s.written.damage)
                 keep(state.recordingSuccess(at: Date(), day: s.written.day, copy: entry))
+                keptNotice = s.setAsideName.map(PhoneBackupWording.kept)
                 isSaving = false
             case .failure(let p):
                 finish(failed: p)

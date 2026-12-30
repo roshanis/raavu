@@ -221,6 +221,97 @@ final class SavedEntriesTests: XCTestCase {
         }
     }
 
+    // MARK: - Two backups of one day (issue 282)
+
+    private func whole() -> [String: Data] {
+        ["day-tags.json": tags(["2026-12-01": ["alcohol"], "2026-12-02": ["travel"]]),
+         "morning-checkins.json": checkIns(["2026-12-01": .good, "2026-12-02": .low]),
+         "experiments.json": experiments([alcohol("2026-12-01"), alcohol("2026-11-01")])]
+    }
+
+    func testABackupHoldsAnEarlierOneWithTheSameDaysAndMore() {
+        let earlier = whole()
+        XCTAssertTrue(SavedEntries.holdsAll(of: [:], in: [:]))
+        XCTAssertTrue(SavedEntries.holdsAll(of: [:], in: earlier))
+        XCTAssertTrue(SavedEntries.holdsAll(of: earlier, in: earlier))
+        // New days and a new experiment beside the same ones.
+        let newer = ["day-tags.json": tags(["2026-12-01": ["alcohol"], "2026-12-02": ["travel"], "2026-12-03": ["travel"]]),
+                     "morning-checkins.json": checkIns(["2026-12-01": .good, "2026-12-02": .low, "2026-12-03": .good]),
+                     "experiments.json": experiments([alcohol("2026-12-03"), alcohol("2026-12-01"), alcohol("2026-11-01")])]
+        XCTAssertTrue(SavedEntries.holdsAll(of: earlier, in: newer))
+        XCTAssertFalse(SavedEntries.holdsAll(of: newer, in: earlier))
+    }
+
+    /// Two answers for the same day: after a restore the new backup can have the older one, so neither holds the other.
+    func test_D3_anotherAnswerForTheSameDayIsNotHeld() {
+        let other: [(SavedEntries.Kind, Data)] = [
+            (.tags, tags(["2026-12-01": ["nothing"], "2026-12-02": ["travel"]])),
+            (.tags, tags(["2026-12-01": ["alcohol", "travel"], "2026-12-02": ["travel"]])),
+            (.checkIns, checkIns(["2026-12-01": .great, "2026-12-02": .low])),
+            (.experiments, experiments([alcohol("2026-12-01", ended: "2026-12-03"), alcohol("2026-11-01")])),
+        ]
+        for (kind, data) in other {
+            var changed = whole()
+            changed[kind.fileName] = data
+            XCTAssertFalse(SavedEntries.holdsAll(of: whole(), in: changed), kind.rawValue)
+            XCTAssertFalse(SavedEntries.holdsAll(of: changed, in: whole()), kind.rawValue)
+        }
+        // The same answer, with whether it came before or after the score: that has to be there too.
+        func ordered(_ order: String) -> [String: Data] {
+            let days = #"{"2026-12-01":"good","2026-12-02":"low"}"#
+            let text = #"{"days":\#(days),"kind":"ring-diary-morning-checkins","order":{"2026-12-01":"\#(order)"},"schema":1}"#
+            return whole().merging(["morning-checkins.json": Data(text.utf8)]) { $1 }
+        }
+        XCTAssertTrue(SavedEntries.holdsAll(of: whole(), in: ordered("before")))
+        XCTAssertFalse(SavedEntries.holdsAll(of: ordered("before"), in: whole()))
+        XCTAssertFalse(SavedEntries.holdsAll(of: ordered("before"), in: ordered("after")))
+    }
+
+    /// The history of the finding: the newer answer is only in today's copy, the phone has the older one from a restore.
+    func test_D3_anOlderAnswerFromARestoreDoesntHoldTheNewerOne() throws {
+        XCTAssertEqual(SavedEntries.restore(whole(), to: folder).count, 3)
+        let newer = ["experiments.json": experiments([alcohol("2026-12-01", ended: "2026-12-03"), alcohol("2026-11-01")])]
+        XCTAssertFalse(SavedEntries.holdsAll(of: newer, in: try SavedEntries.files(in: folder)))
+        // Restoring today's copy keeps this phone's own answer, so the two still differ.
+        XCTAssertEqual(SavedEntries.restore(newer, to: folder).first?.outcome, .added(AddedEntries(new: 0, same: 1, kept: 1, unread: 0)))
+        XCTAssertFalse(SavedEntries.holdsAll(of: newer, in: try SavedEntries.files(in: folder)))
+    }
+
+    /// A file that is there and can be read, with a day or an experiment less than before.
+    func test_D3_aBackupWithoutAnEarlierDayDoesntHoldThatOne() {
+        let less = ["day-tags.json": tags(["2026-12-02": ["travel"]]), "morning-checkins.json": checkIns(["2026-12-01": .good]),
+                    "experiments.json": experiments([alcohol("2026-11-01")])]
+        for kind in SavedEntries.Kind.allCases {
+            var new = whole()
+            new[kind.fileName] = less[kind.fileName]
+            XCTAssertFalse(SavedEntries.holdsAll(of: whole(), in: new), kind.rawValue)
+            XCTAssertTrue(SavedEntries.holdsAll(of: new, in: whole()), kind.rawValue)
+            new[kind.fileName] = nil
+            XCTAssertFalse(SavedEntries.holdsAll(of: whole(), in: new), kind.rawValue)
+        }
+    }
+
+    /// What can't be read may be a loss, so it isn't held, unless it is there byte for byte.
+    func test_D3_aFileThatCantBeReadIsHeldOnlyByTheSameOne() {
+        let broken: [(SavedEntries.Kind, String)] = [
+            (.tags, "{"), (.checkIns, "{"), (.experiments, "{"),
+            (.tags, #"{"days":{"2026-12-01":["alcohol"],"2026-12-02":3},"kind":"ring-diary-tags","schema":1}"#),
+            (.checkIns, #"{"days":{"2026-12-01":"good","2026-12-02":"fine"},"kind":"ring-diary-morning-checkins","schema":1}"#),
+            (.checkIns, #"{"days":{"2026-12-01":"good"},"kind":"ring-diary-morning-checkins","order":{"2026-12-01":"bef0re"},"schema":1}"#),
+            (.experiments, #"{"experiments":[{"id":"x"}],"kind":"ring-diary-experiments","schema":1}"#),
+        ]
+        for (kind, text) in broken {
+            var earlier = whole()
+            earlier[kind.fileName] = Data(text.utf8)
+            XCTAssertTrue(SavedEntries.holdsAll(of: earlier, in: earlier), text)
+            XCTAssertFalse(SavedEntries.holdsAll(of: earlier, in: whole()), text)
+        }
+        XCTAssertFalse(SavedEntries.holdsAll(of: whole(), in: whole().merging(["day-tags.json": Data("{".utf8)]) { $1 }))
+        let other = ["other.json": Data("a".utf8)]
+        XCTAssertTrue(SavedEntries.holdsAll(of: other, in: other))
+        XCTAssertFalse(SavedEntries.holdsAll(of: other, in: ["other.json": Data("b".utf8)]))
+    }
+
     func testASaveThatFailsIsSaid() throws {
         let gone = folder.appendingPathComponent("missing", isDirectory: true)
         let restored = SavedEntries.restore(["day-tags.json": tags(["2026-12-01": ["travel"]])], to: gone)

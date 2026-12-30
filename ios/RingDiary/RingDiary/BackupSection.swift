@@ -29,6 +29,7 @@ struct BackupSection: View {
                          value: PhoneBackupWording.lastBackup(backups.lastBackupAt, now: Date()))
                 problemRow
                 uploadRow
+                keptRow
                 savingRow
                 Button {
                     ring.backUpNow()
@@ -105,6 +106,17 @@ struct BackupSection: View {
                 Text(notice).font(.footnote).foregroundStyle(Ink.secondary)
             } icon: {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(Ink.secondary)
+            }
+        }
+    }
+
+    /// Today's earlier copy was kept beside the new one. Nothing went wrong, so it has no warning symbol.
+    @ViewBuilder private var keptRow: some View {
+        if let notice = backups.keptNotice {
+            Label {
+                Text(notice).font(.footnote).foregroundStyle(Ink.secondary)
+            } icon: {
+                Image(systemName: "info.circle").foregroundStyle(Ink.secondary)
             }
         }
     }

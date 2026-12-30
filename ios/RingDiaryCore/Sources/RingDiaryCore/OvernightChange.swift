@@ -1,10 +1,11 @@
 import Foundation
 
-/// One natural sentence or two on what changed overnight, next to the person's own usual, for the top of
+/// One to four short sentences on what changed overnight, next to the person's own usual, for the top of
 /// Today: "You slept 32 minutes longer than your usual. Your resting heart rate was on the lower side of
 /// your usual range." It reads numbers the app already shows (time asleep on the 28 days before, and the
 /// usual ranges of the readings) and changes no score. General wellness wording only: it says where a
-/// reading sits in the person's usual range and never what that means for their health.
+/// reading sits in the person's usual range, and, when resting heart rate and HRV are both outside it,
+/// which direction is usually the better one for each. It never says what that means for their health.
 public enum OvernightChange {
     /// A reading and the person's usual range for it (the page's own range), both optional.
     public struct Reading: Equatable, Sendable {
@@ -85,27 +86,18 @@ public enum OvernightChange {
         return words.joined(separator: " ")
     }
 
-    /// The readings worth a sentence: every one outside its usual range first (resting heart rate, HRV,
-    /// skin temperature, in that order; those above and those below are both named), then a resting heart
-    /// rate or HRV on one side of its range, else that all were in their usual range. Nil when no reading
-    /// has a range yet.
+    /// The readings worth a sentence: every one outside its usual range first (resting heart rate and HRV,
+    /// then skin temperature), then a resting heart rate or HRV on one side of its range, else that all
+    /// were in their usual range. Nil when no reading has a range yet.
     static func readingLine(restingHR: Reading, hrv: Reading, temperature: Reading) -> String? {
         let all: [(name: String, place: Reading.Place?)] = [
             ("resting heart rate", restingHR.place), ("HRV", hrv.place), ("skin temperature", temperature.place),
         ]
         let known = all.filter { $0.place != nil }
         guard !known.isEmpty else { return nil }
-        let above = known.filter { $0.place == .above }.map(\.name)
-        let below = known.filter { $0.place == .below }.map(\.name)
-        switch (above.isEmpty, below.isEmpty) {
-        case (false, true): return "Your \(list(above)) \(verb(above)) above your usual range."
-        case (true, false): return "Your \(list(below)) \(verb(below)) below your usual range."
-        case (false, false):
-            // Both directions on one night: name both, so the line never tells half of it.
-            return "Your \(list(above)) \(verb(above)) above your usual range and your \(list(below)) "
-                + "\(verb(below)) below it."
-        case (true, true): break
-        }
+        let outside = [heartLine(restingHR: restingHR.place, hrv: hrv.place),
+                       outsideLine("skin temperature", temperature.place)].compactMap { $0 }
+        if !outside.isEmpty { return outside.joined(separator: " ") }
         if let side = known.first(where: { $0.name != "skin temperature" && ($0.place == .lowSide || $0.place == .highSide) }) {
             return "Your \(side.name) was on the \(side.place == .lowSide ? "lower" : "higher") side of your usual range."
         }
@@ -113,11 +105,34 @@ public enum OvernightChange {
                                 : "Your overnight readings were in your usual range."
     }
 
-    /// "HRV", "resting heart rate and HRV", "resting heart rate, HRV and skin temperature".
-    static func list(_ names: [String]) -> String {
-        guard names.count > 2 else { return names.joined(separator: " and ") }
-        return names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+    /// Resting heart rate and HRV outside their usual ranges; nil when neither is. A lower resting heart rate
+    /// and a higher HRV are usually the better direction, so one "above" or "below" for the two would join
+    /// a good change and a less good one. With both outside, the line says which direction each took.
+    static func heartLine(restingHR: Reading.Place?, hrv: Reading.Place?) -> String? {
+        switch (restingHR, hrv) {
+        case (.above, .above):
+            return "Your HRV was above your usual range, usually the better direction. "
+                + "Your resting heart rate was above it too, usually the less good direction."
+        case (.below, .below):
+            return "Your resting heart rate was below your usual range, usually the better direction. "
+                + "Your HRV was below it too, usually the less good direction."
+        case (.below, .above):
+            return "Your resting heart rate was below your usual range and your HRV was above it. "
+                + "Both are usually the better direction."
+        case (.above, .below):
+            return "Your resting heart rate was above your usual range and your HRV was below it. "
+                + "Both are usually the less good direction."
+        default:
+            return outsideLine("resting heart rate", restingHR) ?? outsideLine("HRV", hrv)
+        }
     }
 
-    private static func verb(_ names: [String]) -> String { names.count == 1 ? "was" : "were" }
+    /// "Your HRV was above your usual range."; nil for a reading inside its range or without one.
+    static func outsideLine(_ name: String, _ place: Reading.Place?) -> String? {
+        switch place {
+        case .above: return "Your \(name) was above your usual range."
+        case .below: return "Your \(name) was below your usual range."
+        default: return nil
+        }
+    }
 }

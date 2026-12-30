@@ -12,12 +12,12 @@ import RingSync
 ///
 /// Every call except `sync` runs start to finish without waiting, so it cannot interleave with another.
 /// `sync` waits while the engine works on the same history, so while it runs the other calls refuse
-/// (`busy`) instead of touching the history at the same time; the app asks again afterwards. Four reads
-/// are the exception (`night`, `snapshot`, `dashboardIndex`, `dayPage`): during a sync they read a
+/// (`busy`) instead of touching the history at the same time; the app asks again afterwards. Five reads
+/// are the exception (`night`, `snapshot`, `dashboardIndex`, `dayPage`, `newestBattery`): during a sync they read a
 /// second, read-only connection to the same file (`reader`), held at the moment the sync started, so
 /// the screens keep the data as it was and never show a sync half written. That needs the file in WAL
 /// mode, where a held read never stops a write; when WAL could not be turned on there is no reader, and
-/// those four refuse during a sync too.
+/// those five refuse during a sync too.
 actor PhoneRingStore {
     enum StoreError: Error {
         case busy
@@ -119,7 +119,7 @@ actor PhoneRingStore {
         dataChanged()
     }
 
-    /// Where the four reads that work during a sync read: `history` when no sync runs, as every other
+    /// Where the five reads that work during a sync read: `history` when no sync runs, as every other
     /// call does; during a sync, `reader`, held at the moment the sync started. During a sync without a
     /// held reader they refuse (`busy`), as before. SQLite ends a read itself after an I/O or memory
     /// error; then the reader is no longer held, and the rest of the sync refuses too, rather than read
@@ -184,7 +184,7 @@ actor PhoneRingStore {
         guard !syncing else { return nil }
         syncing = true
         defer { syncing = false }
-        // The four reads that work during a sync see the data as it is now, never a sync half written.
+        // The five reads that work during a sync see the data as it is now, never a sync half written.
         if let reader {
             readerHeld = (try? reader.database.connection.beginReadSnapshot()) != nil
         }
@@ -363,6 +363,12 @@ actor PhoneRingStore {
     static func wallNow() -> WallSecond { phoneNow().wall }
 
     // MARK: reading
+
+    /// The ring's newest battery reading, for the line after a sync that stopped early (`BatteryStats.isLow`).
+    func newestBattery() throws -> RingBatteryReading? {
+        let store = try readHistory()
+        return try store.newestBattery(now: PhoneRingStore.wallNow().minute, ringSince: PhoneRingStore.batterySince)
+    }
 
     /// What the phone holds of last night right now: the same look the snapshot takes, without working
     /// out any scores, so a sync can take it just before it decides whether to read the night again

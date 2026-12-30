@@ -245,9 +245,31 @@ final class FirstSetupTests: XCTestCase {
         // An answer is missing, but not necessarily one with history.
         let partial = try XCTUnwrap(FirstSetup.problemText(.partial))
         for word in ["gap", "data didn't come"] { XCTAssertFalse(partial.contains(word), word) }
-        for problem in [nil, .notFound, .interrupted, .bluetoothOff] as [SyncProblem?] {
+        for problem in [nil, .notFound, .bluetoothOff] as [SyncProblem?] {
             XCTAssertEqual(FirstSetup.problemText(problem), RingWording.text(for: problem))
         }
+    }
+
+    /// Setup's button is "Sync again", and the screen says the step once: above the line or in it.
+    func testASyncThatStoppedEarlySaysOnceToTapSyncAgain() throws {
+        XCTAssertEqual(FirstSetup.problemText(.interrupted),
+                       "The sync stopped early. What arrived is saved. Keep the ring close to the phone and tap Sync again.")
+        XCTAssertEqual(FirstSetup.problemText(.interrupted, batteryIsLow: true),
+                       "The sync stopped early. What arrived is saved. The ring's battery is low, so charge it. Then keep it close to the phone and tap Sync again.")
+        for problem in SyncProblem.allCases where problem != .interrupted {
+            XCTAssertEqual(FirstSetup.problemText(problem, batteryIsLow: true), FirstSetup.problemText(problem), "\(problem)")
+        }
+        let open = sync(whole: false, logging: nil, time: false)
+        XCTAssertTrue(open.offersSync)
+        XCTAssertNil(open.unfinishedLine(problem: .interrupted, message: nil))
+        // Another line stands there, without that step.
+        XCTAssertEqual(open.unfinishedLine(problem: .interrupted, message: "a line"), FirstSetup.FirstSync.unfinished)
+        for problem in [nil] + SyncProblem.allCases.filter({ $0 != .interrupted }) {
+            XCTAssertEqual(open.unfinishedLine(problem: problem, message: nil), FirstSetup.FirstSync.unfinished)
+        }
+        let done = sync(whole: true, logging: true, time: true)
+        XCTAssertNil(done.unfinishedLine(problem: nil, message: nil))
+        XCTAssertNil(done.unfinishedLine(problem: .notFound, message: "a line"))
     }
 
     func testARingThatIsNotKnownToBeAnR09IsMarked() {

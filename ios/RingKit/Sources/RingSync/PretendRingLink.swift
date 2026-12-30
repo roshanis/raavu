@@ -81,6 +81,7 @@ public final class PretendRingLink: RingSignalReading, @unchecked Sendable {
     /// A pretend ring never comes into range by itself.
     public var onRingConnected: (@Sendable () -> Void)?
     public var onBluetoothReady: (@Sendable () -> Void)?
+    public var onBluetoothUnavailable: (@Sendable () -> Void)?
     public func waitForBackgroundReady(timeout: Duration = .seconds(5)) async {}
     public func flushQueue() async {}
     public func armPendingConnect() {}

@@ -157,7 +157,7 @@ extension BackupLock {
         // contentSHA256 stays the database snapshot's, so an unchanged database is still seen as unchanged
         // (PhoneBackupSave) although every locked file differs (a new random nonce each time).
         return PhoneBackupCopy(path: path, bytes: Int64(locked.count), sha256: RingSHA256.hex(locked),
-                               contentSHA256: copy.contentSHA256)
+                               contentSHA256: copy.contentSHA256, hasReadings: copy.hasReadings)
     }
 
     /// The key among `keys` that opens `file` (the one whose key id is in its header), or nil.

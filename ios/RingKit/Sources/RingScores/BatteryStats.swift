@@ -51,6 +51,11 @@ public enum BatteryStats {
     public static let minPercent = 10
     /// A pair starting this soon after a charging reading is left out.
     public static let afterChargeSeconds = 30 * 60
+    /// A sync pulls the level down for a while, and afterwards it comes back. This is longer than a sync
+    /// takes: a fall over more time is battery used, not a dip.
+    public static let dipSeconds = 20 * 60
+    /// A rise later than this after the dip is a charge. Both times are choices, not measured on a ring.
+    public static let recoverySeconds = 3 * 3600
     /// The projection uses intervals whose midpoint is at most this old.
     public static let windowSeconds = 48 * 3600
     /// Fewer hours of valid intervals than this give no estimate: a sync reads the level twice, and one
@@ -60,6 +65,8 @@ public enum BatteryStats {
     public static let warnPercent = 25
     /// ...or with fewer than this many hours left.
     public static let warnHours = 12.0
+    /// A reading older than this says nothing about the level now (`isLow`). A choice, not something measured.
+    public static let lowMaxAgeSeconds = 12 * 3600
     /// The link logger's interval.
     public static let sampleMinutes = 5
 
@@ -69,24 +76,55 @@ public enum BatteryStats {
         var hours: Double
     }
 
-    /// `_intervals`: (midpoint, % used, hours) between valid consecutive readings.
-    static func intervals(_ readings: [BatteryReading]) -> [Interval] {
-        var out: [Interval] = []
+    /// A reading of a stretch: seconds since 1970 of the naive clock, and the level.
+    private typealias Level = (seconds: Int, percent: Int)
+
+    /// `_stretches`: the valid readings between two charges, as one list per stretch, without the readings
+    /// of a dip that is over: the level fell to its lowest within `dipSeconds`, is back within
+    /// `recoverySeconds` of that, and isn't higher than before. Any other rise is a charge between two syncs. A
+    /// dip that isn't over counts as use. In a stretch the time goes up and the level never does.
+    private static func stretches(_ readings: [BatteryReading]) -> [[Level]] {
+        var out: [[Level]] = []
+        var stretch: [Level] = []
         var lastCharge: Int?
-        let rs = Py.stableSorted(readings, by: \.second)
-        guard rs.count >= 2 else { return out }
-        for k in 0..<(rs.count - 1) {
-            let a = rs[k], b = rs[k + 1]
-            let c0 = a.charging == true, c1 = b.charging == true
-            let t0 = Int(a.second.secondsSince1970), t1 = Int(b.second.secondsSince1970)
-            if c0 { lastCharge = t0 }
-            guard !c0, !c1, let p0 = a.percent, let p1 = b.percent, p0 >= minPercent, p1 >= minPercent else { continue }
-            if let lc = lastCharge, t0 - lc < afterChargeSeconds { continue }
-            let hours = Double(t1 - t0) / 3600
-            if hours <= 0 || p1 > p0 { continue }
-            out.append(Interval(midSeconds: t0 + Py.floorDiv(t1 - t0, 2), used: p0 - p1, hours: hours))
+        for r in Py.stableSorted(readings, by: \.second) {
+            let t = Int(r.second.secondsSince1970)
+            var valid: Int?
+            if r.charging == true {
+                lastCharge = t
+            } else if let p = r.percent, p >= minPercent, lastCharge.map({ t - $0 >= afterChargeSeconds }) ?? true {
+                valid = p
+            }
+            if let last = stretch.last, valid == nil || t == last.seconds {
+                out.append(stretch)
+                stretch = []
+            }
+            guard let percent = valid else { continue }
+            if let lowest = stretch.last?.percent, percent > lowest {
+                // The last reading as high as this one, and the first at the lowest level since.
+                if let before = stretch.lastIndex(where: { $0.percent >= percent }),
+                   let low = stretch.first(where: { $0.percent == lowest })?.seconds,
+                   low - stretch[before].seconds <= dipSeconds, t - low <= recoverySeconds {
+                    stretch.removeSubrange((before + 1)...)
+                } else {
+                    out.append(stretch)
+                    stretch = []
+                }
+            }
+            stretch.append((seconds: t, percent: percent))
         }
+        if !stretch.isEmpty { out.append(stretch) }
         return out
+    }
+
+    /// `_intervals`: (midpoint, % used, hours) between the consecutive readings of each stretch.
+    static func intervals(_ readings: [BatteryReading]) -> [Interval] {
+        stretches(readings).flatMap { stretch in
+            zip(stretch, stretch.dropFirst()).map { a, b in
+                Interval(midSeconds: a.seconds + Py.floorDiv(b.seconds - a.seconds, 2), used: a.percent - b.percent,
+                         hours: Double(b.seconds - a.seconds) / 3600)
+            }
+        }
     }
 
     /// The reading the projection and "Charge soon" go by: max(readings, key=time), the first of the latest
@@ -106,11 +144,10 @@ public enum BatteryStats {
         let recent = intervals(known).filter { nowSeconds - $0.midSeconds <= windowSeconds }
         let last = newest(known)
         let hours = Py.sum(recent.map(\.hours))
-        guard Py.round(hours, 6) >= projectionMinHours, let lastPercent = last?.percent else {
-            // No estimate, but a low last reading still says "Charge soon".
-            return BatteryProjection(ratePercentPerHour: nil, hoursLeft: nil, daysLeft: nil,
+        // No estimate, but a low last reading still says "Charge soon".
+        let none = BatteryProjection(ratePercentPerHour: nil, hoursLeft: nil, daysLeft: nil,
                                      warn: shouldWarn(last, hoursLeft: nil))
-        }
+        guard Py.round(hours, 6) >= projectionMinHours, let lastPercent = last?.percent else { return none }
         let used = Py.sum(recent.map(\.used)).double
         let rate = Py.round(used / hours, 2)
         let left: Double? = rate > 0 ? Py.round(Double(lastPercent) / rate, 1) : nil
@@ -124,6 +161,16 @@ public enum BatteryStats {
     public static func shouldWarn(_ last: BatteryReading?, hoursLeft: Double?) -> Bool {
         guard let percent = last?.percent else { return false }
         return percent <= warnPercent || (hoursLeft.map { $0 < warnHours } ?? false)
+    }
+
+    /// Whether the ring should be charged before the next try, for the line after a sync that stopped early: `newest`, the newest
+    /// reading of the ring in use, is at `warnPercent` or below, wasn't taken on the charger and is at most `lowMaxAgeSeconds` old.
+    /// False without a level, and for a reading later than `now` (the phone's clock was set back since). The phone's own rule, not in
+    /// `battery_stats.py`.
+    public static func isLow(_ newest: BatteryReading?, now: WallSecond) -> Bool {
+        guard let newest, let percent = newest.percent, newest.charging != true else { return false }
+        let age = now.secondsSince1970 - newest.second.secondsSince1970
+        return percent <= warnPercent && (0...Int64(lowMaxAgeSeconds)).contains(age)
     }
 
     /// `battery_stats.level_label`: "unknown", "very low" (5% or less) or "55%".

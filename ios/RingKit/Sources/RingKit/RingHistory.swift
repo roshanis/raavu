@@ -382,6 +382,13 @@ public final class RingHistory {
         return BatteryOverview.compute(readings: readings, since: since, now: now, fallback: fallback)
     }
 
+    /// The newest battery reading of the ring in use from the day before `now` on; nil without one. `ringSince` as in
+    /// `batteryOverview`.
+    public func newestBattery(now: WallMinute, ringSince: WallMinute? = nil) throws -> RingBatteryReading? {
+        let dayBefore = now.adding(minutes: -WallMinute.perDay) ?? now
+        return try batteryReadings(since: max(dayBefore, ringSince ?? dayBefore)).last
+    }
+
     /// The battery readings stored for one minute.
     public func batteryReadings(at minute: WallMinute) throws -> [RingScores.BatteryReading] {
         try batteryReadings(since: minute).filter { $0.time == minute }

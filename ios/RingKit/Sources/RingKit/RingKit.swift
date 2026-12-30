@@ -8,3 +8,6 @@
 @_exported import RingScores
 @_exported import RingStore
 @_exported import RingTime
+
+/// A battery reading as the battery rules take it, by a name the app can use: RingStore's stored row is a `BatteryReading` too.
+public typealias RingBatteryReading = RingScores.BatteryReading

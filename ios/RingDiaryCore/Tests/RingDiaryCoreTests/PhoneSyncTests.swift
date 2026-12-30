@@ -1563,6 +1563,20 @@ final class TodaySourceTests: XCTestCase {
             XCTAssertFalse(other.isOver(allowed: true, on: true))
         }
 
+        // On the screen after a sync has ended (issue 263): what is true now, whichever of the two it was, and nothing once
+        // Bluetooth is there. While iOS can't tell, the line stays.
+        for left in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] {
+            XCTAssertNil(left.lineNow(allowed: true, on: true))
+            XCTAssertEqual(left.lineNow(allowed: true, on: false), .bluetoothOff)
+            for on in [true, false, nil] { XCTAssertEqual(left.lineNow(allowed: false, on: on), .bluetoothNotAllowed) }
+            XCTAssertEqual(left.lineNow(allowed: true, on: nil), left)
+        }
+        for other in SyncProblem.allCases where other != .bluetoothOff && other != .bluetoothNotAllowed {
+            for allowed in [true, false] {
+                for on in [true, false, nil] { XCTAssertEqual(other.lineNow(allowed: allowed, on: on), other) }
+            }
+        }
+
         for failed in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] {
             // Still off, still refused, or allowed meanwhile but off: that is said.
             XCTAssertEqual(failed.atTheEnd(bluetooth: .bluetoothOff), .bluetoothOff)
@@ -1572,6 +1586,28 @@ final class TodaySourceTests: XCTestCase {
         }
         for other in SyncProblem.allCases where other != .bluetoothOff && other != .bluetoothNotAllowed {
             for now in [nil, SyncProblem.bluetoothOff, .bluetoothNotAllowed] { XCTAssertEqual(other.atTheEnd(bluetooth: now), other) }
+        }
+    }
+
+    /// The same for Choose my ring's line (issue 263).
+    func testTheLineOfASearchKeepsUpWithBluetooth() {
+        let off = RingWording.bluetoothOff, refused = RingWording.bluetoothNotAllowed
+        for left in [off, refused] {
+            XCTAssertNil(RingWording.choiceLine(left, allowed: true, on: true))
+            XCTAssertEqual(RingWording.choiceLine(left, allowed: true, on: false), off)
+            XCTAssertEqual(RingWording.choiceLine(left, allowed: true, on: nil), left)
+            for on in [true, false, nil] { XCTAssertEqual(RingWording.choiceLine(left, allowed: false, on: on), refused) }
+        }
+        // The search gave up while iOS's question was still open. A refusal, or Bluetooth being off, then says why; an Allow
+        // leaves the line, because the search did stop early.
+        XCTAssertEqual(RingWording.choiceLine(RingWording.searchStopped, allowed: false, on: nil), refused)
+        XCTAssertEqual(RingWording.choiceLine(RingWording.searchStopped, allowed: true, on: false), off)
+        for on in [true, nil] { XCTAssertEqual(RingWording.choiceLine(RingWording.searchStopped, allowed: true, on: on), RingWording.searchStopped) }
+        // Every other line is about something else, and no line stays no line.
+        for other in [nil, RingWording.severalRingsMatch(["R09 one", "R09 two"]), RingWording.couldNotConnect(to: "R09 one", keeping: nil)] {
+            for allowed in [true, false] {
+                for on in [true, false, nil] { XCTAssertEqual(RingWording.choiceLine(other, allowed: allowed, on: on), other) }
+            }
         }
     }
 
@@ -1677,9 +1713,24 @@ final class TodaySourceTests: XCTestCase {
             XCTAssertNotNil(RingWording.text(for: problem))
             XCTAssertNil(RingWording.settingsNotRead(after: problem), "\(problem)")
         }
-        for problem: SyncProblem? in [nil, .partial, .interrupted] {
+        for problem: SyncProblem? in [nil, .partial] {
             XCTAssertTrue(RingWording.settingsNotRead(after: problem)?.contains("try again") == true)
         }
+        // The line above it says to keep the ring close and sync again, or to charge it first.
+        XCTAssertEqual(RingWording.settingsNotRead(after: .interrupted), "Raavu couldn't read the ring's settings.")
+    }
+
+    /// It shows on Today and Trends as well, and the button is on the Ring tab.
+    func testASyncThatStoppedEarlySaysWhatToDoNext() {
+        let usual = "The sync stopped early. What arrived is saved. Keep the ring close to the phone and tap Sync now on the Ring tab."
+        XCTAssertEqual(RingWording.text(for: .interrupted), usual)
+        XCTAssertEqual(RingWording.interrupted, usual)
+        XCTAssertEqual(RingWording.text(for: .interrupted, batteryIsLow: true),
+                       "The sync stopped early. What arrived is saved. The ring's battery is low, so charge it. Then keep it close to the phone and tap Sync now on the Ring tab.")
+        for problem in SyncProblem.allCases where problem != .interrupted {
+            XCTAssertEqual(RingWording.text(for: problem, batteryIsLow: true), RingWording.text(for: problem), "\(problem)")
+        }
+        XCTAssertNil(RingWording.text(for: nil, batteryIsLow: true))
     }
 
     func testDataFromANewerVersionSaysUpdateAndNothingChanged() {

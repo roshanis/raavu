@@ -220,6 +220,8 @@ final class RingSyncModel: ObservableObject {
     /// The last read of the phone's summary that worked (`refreshPhoneSummary`), for the home screen widget's
     /// file; nil until one has worked since launch.
     private var lastPhoneSnapshot: PhoneRingStore.Snapshot?
+    /// The ring's newest battery reading once a sync had failed, for that sync's line (`batteryIsLow`).
+    private var batteryAfterFailure: RingBatteryReading?
     private var started = false
     /// The first start's work (the summary read, the pairing check and the sync plan), which a background
     /// refresh waits for after a launch.
@@ -384,13 +386,14 @@ final class RingSyncModel: ObservableObject {
         SyncProblem.bluetooth(allowed: !PhoneLink.bluetoothNotAllowed, on: link?.bluetoothIsPoweredOn)
     }
 
-    /// Once Bluetooth is on again, or allowed, the line that asks for it goes, whether a search or a sync left it.
+    /// The line that asks for Bluetooth, whether a search or a sync left it, goes once Bluetooth is there again, and says the other
+    /// reason when that one is left: allowed now, but off. It starts nothing.
     private func recheckBluetooth() {
         let allowed = !PhoneLink.bluetoothNotAllowed, on = link?.bluetoothIsPoweredOn
-        for problem in [SyncProblem.bluetoothOff, .bluetoothNotAllowed] where problem.isOver(allowed: allowed, on: on) {
-            if choiceMessage == RingWording.text(for: problem) { choiceMessage = nil }
-            if syncProblem == problem { syncProblem = nil }
-        }
+        let line = RingWording.choiceLine(choiceMessage, allowed: allowed, on: on)
+        if line != choiceMessage { choiceMessage = line }
+        let problem = syncProblem?.lineNow(allowed: allowed, on: on)
+        if problem != syncProblem { syncProblem = problem }
     }
 
     /// Asks the link whether iOS has the chosen ring paired to this phone, for the Ring section. While the
@@ -443,6 +446,10 @@ final class RingSyncModel: ObservableObject {
                 RingSyncModel.shared.recheckBluetooth()
                 RingSyncModel.shared.refreshPairing()
             }
+        }
+        // Turned off or refused only after a search or a sync had ended.
+        made.onBluetoothUnavailable = {
+            Task { @MainActor in RingSyncModel.shared.recheckBluetooth() }
         }
         link = made
         return made
@@ -818,6 +825,7 @@ final class RingSyncModel: ObservableObject {
         log = PhoneSyncLog()
         saveLog()
         lastSync = nil
+        batteryAfterFailure = nil
         stepsReadAt = nil
         loggingSummary = nil
         loggingIsOn = nil
@@ -1039,6 +1047,8 @@ final class RingSyncModel: ObservableObject {
                                           profile: stepsOnly ? nil : writeProfile, trigger: trigger) { progress in
                 Task { @MainActor in RingSyncModel.shared.show(progress) }
             }
+            // Looked up once the sync has stored what it read, and before its line shows: a level it read itself counts.
+            if result?.failure != nil { self.batteryAfterFailure = (try? await store.newestBattery()) ?? nil }
             self.finish(result, scope: scope, stepsOnly: stepsOnly, openedEarly: openedEarly, startedAt: startedAt,
                         nightBefore: nightBefore, rereadNight: rereadNight, logging: logging,
                         loggingAsked: profile != nil && !stepsOnly)
@@ -1685,7 +1695,10 @@ final class RingSyncModel: ObservableObject {
 
     /// Why the last sync did not finish: a card under the header of Today and of Trends, and a line in the
     /// Ring tab's settings. So a pull down that could not reach the ring says why on each of the three tabs.
-    var syncProblemText: String? { RingWording.text(for: syncProblem) }
+    var syncProblemText: String? { RingWording.text(for: syncProblem, batteryIsLow: batteryIsLow) }
+
+    /// Whether the line of a sync that stopped early says to charge the ring first. Worked out each time it shows: the reading ages.
+    var batteryIsLow: Bool { BatteryStats.isLow(batteryAfterFailure, now: PhoneRingStore.wallNow()) }
 
     /// A sync runs, or a Sync now waits for a page to let the ring go.
     var isSyncing: Bool { syncFraction != nil || syncNowAsked }

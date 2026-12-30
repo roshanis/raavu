@@ -94,6 +94,17 @@ final class DirectoryFolder: PhoneBackupFolderAccess {
         return try PhoneBackupSave.fileDigest(at: file(name))
     }
 
+    /// When true, the folder's files can't be copied out (a full disk, a file that is still in iCloud).
+    var refusesCopyOut = false
+    /// How often a file was copied out to be looked into.
+    private(set) var copiesOut = 0
+
+    func copyOut(_ name: String, toNewFileAt path: String) throws {
+        guard !refusesCopyOut else { throw Refused() }
+        copiesOut += 1
+        try FileManager.default.copyItem(at: file(name), to: URL(fileURLWithPath: path))
+    }
+
     func size(of name: String) throws -> Int64 {
         guard let n = try FileManager.default.attributesOfItem(atPath: file(name).path)[.size] as? NSNumber else {
             throw Refused()

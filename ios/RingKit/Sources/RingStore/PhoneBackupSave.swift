@@ -12,11 +12,14 @@
 //   the digest this install recorded for it, checked again inside the same exclusive access as the
 //   swap. An own copy without that proof (no digest on record, a different digest, or a file that
 //   changed while the new copy was being written) is kept under a set-aside name and the fresh copy
-//   takes today's name. Any other file of that day (compressed or legacy ".db"), or only its iCloud
-//   stand-in, is left as it is and nothing is written ("today taken").
+//   takes today's name. With a `PhoneBackupComparison`, so is an own copy that holds anything the new one
+//   doesn't: a history that was lost and partly synced again never takes the place of the full one. Any
+//   other file of that day (compressed or legacy ".db"), or only its iCloud stand-in, is left as it is and
+//   nothing is written ("today taken").
 // - When the folder already has this install's newest backup with the exact same verified database
 //   SHA-256 (`contentSHA256`) and verified file digest, no duplicate file is written
-//   (`skippedUnchanged = true`).
+//   (`skippedUnchanged = true`). With a `PhoneBackupComparison`, only when it is locked with the same key
+//   too: a copy whose key is gone is no backup.
 // - The copy is written under a temporary name (".ring-phone-YYYY-MM-DD.db.gz.tmp", or the next free
 //   one of `PhoneBackupName.tempNames`), its size and digest are checked, and only then is it renamed into place
 //   (or swapped with this install's own file of that day). A cut-off write leaves only the temporary
@@ -52,6 +55,17 @@ public protocol PhoneBackupFolderAccess {
     func size(of name: String) throws -> Int64
     /// Re-read the file from the chosen folder. A listing alone cannot detect changed bytes.
     func digest(of name: String) throws -> String
+    /// Copies the folder's file `name` to the new local file `path`, to look into it. Changes nothing in the
+    /// folder.
+    func copyOut(_ name: String, toNewFileAt path: String) throws
+}
+
+/// The folder can't hand out its files.
+struct PhoneBackupCannotCopyOut: Error {}
+
+extension PhoneBackupFolderAccess {
+    /// For a folder whose caller compares the copies itself and gives `save` no `PhoneBackupComparison`.
+    public func copyOut(_ name: String, toNewFileAt path: String) throws { throw PhoneBackupCannotCopyOut() }
 }
 
 /// Thrown by `PhoneBackupFolderAccess.replace` when the file to be replaced no longer has the expected
@@ -110,8 +124,8 @@ public struct PhoneBackupSaved: Hashable, Sendable {
     /// duplicate file was written.
     public var skippedUnchanged: Bool
     /// The name today's earlier file was kept under, when it was no longer the file this install wrote
-    /// (a different file of the same size, or the copy after damage), or when the app's own files were damaged since; nil
-    /// otherwise.
+    /// (a different file of the same size, or the copy after damage), when the app's own files were damaged since, or when
+    /// it holds something the new copy doesn't; nil otherwise.
     public var setAsideName: String?
 
     public init(written: WrittenCopy, wroteMarker: Bool, replacedOwnCopy: Bool, skippedUnchanged: Bool = false,
@@ -187,9 +201,11 @@ public enum PhoneBackupSave {
     /// holds this install's newest backup with the exact same `contentSHA256` and verified file digest, no
     /// duplicate copy is written. `damage` is the mark of what damage the app's own files have seen so far. When today's earlier
     /// copy has another one, that copy may be the only one with what was lost: it is set aside, not replaced.
+    /// `comparison` looks into the earlier copies: today's is then replaced only when the new one holds all of it, and an
+    /// unchanged backup is skipped only when it has the same key. Without it, the caller has to see to both.
     public static func save(_ copy: PhoneBackupCopy, day: RingDay, into access: PhoneBackupFolderAccess,
                             owner: String, written: [WrittenCopy],
-                            newFolder: String, damage: String = "",
+                            newFolder: String, damage: String = "", comparison: PhoneBackupComparison? = nil,
                             skipIfUnchanged: Bool = true) -> Result<PhoneBackupSaved, PhoneBackupProblem> {
         let listing: [ListedBackup]
         do { listing = try access.list() } catch { return .failure(.noAccess) }
@@ -210,7 +226,8 @@ public enum PhoneBackupSave {
             let latestName = PhoneBackupName(day: latestDay, compressed: true)
             if PhoneBackupRetention.isOwnCopy(name: latestName, listing: listing, written: written,
                                               folder: plan.folder),
-               (try? access.digest(of: latestName.fileName)) == digest {
+               (try? access.digest(of: latestName.fileName)) == digest,
+               comparison?.isLockedAlike(latestName.fileName, digest: digest, as: copy, in: access) ?? true {
                 return .success(PhoneBackupSaved(written: latest, wroteMarker: false,
                                                  replacedOwnCopy: false, skippedUnchanged: true))
             }
@@ -221,7 +238,8 @@ public enum PhoneBackupSave {
         // this install's own copy after it was damaged. So the file must have the digest this install
         // recorded for it. Without that proof (no digest on record, as for copies made before digests
         // were kept, or a different digest) the file is kept under a set-aside name and the fresh copy
-        // takes today's name. A file that cannot be read is left alone and nothing is written.
+        // takes today's name. A file that cannot be read is left alone and nothing is written. A proven own
+        // copy still stays when it holds something that the new one lacks.
         var setAside: String?
         var expected: String?
         if plan.replacesOwnCopy {
@@ -232,7 +250,8 @@ public enum PhoneBackupSave {
             var proven = false
             if !known.isEmpty {
                 guard let inFolder = try? access.digest(of: plan.name.fileName) else { return .failure(.notSaved) }
-                if let own = known.first(where: { $0.fileSHA256 == inFolder }), damage == own.damage ?? damage {
+                if let own = known.first(where: { $0.fileSHA256 == inFolder }), damage == own.damage ?? damage,
+                   comparison?.newCopyHoldsAll(of: plan.name.fileName, digest: inFolder, in: access) ?? true {
                     proven = true
                     expected = inFolder
                 }

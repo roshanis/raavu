@@ -237,10 +237,11 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertEqual(PhoneBackupWording.stopConfirm, "Stop backups")
         XCTAssertEqual(PhoneBackupWording.stopCancel, "Cancel")
         XCTAssertEqual(PhoneBackupWording.footerOn,
-                       "Raavu saves a copy of this phone's ring history, with your tags, morning check-ins and "
-                       + "experiments, in this folder each time you tap Back up now, "
-                       + "one file per day. Another backup on the same day takes the place of that day's copy, and only if "
-                       + "this phone made it. Raavu never deletes anything in this folder. The copies are locked: only "
+                       "Each time you tap Back up now, Raavu saves a copy of this phone's ring history, with your tags, morning "
+                       + "check-ins and experiments, in this folder, unless nothing has changed since the last one. "
+                       + "A second copy on the same day takes the place of the first only if this phone made that one and "
+                       + "the new one has everything in it, your answers unchanged. Otherwise the first one stays. "
+                       + "Raavu never deletes anything in this folder. The copies are locked: only "
                        + "Raavu, with the key in your iCloud Keychain, can open them.")
         XCTAssertEqual(PhoneBackupWording.problem(.noAccess),
                        "Raavu can't reach your backups folder. Tap Choose another folder and pick it again.")
@@ -250,6 +251,8 @@ final class PhoneBackupsTests: XCTestCase {
                        "There's nothing to back up yet. Back up now works after this phone's first ring sync.")
         XCTAssertEqual(PhoneBackupWording.notUploaded,
                        "The last copy hasn't reached iCloud yet. Check that iCloud Drive is on and has space.")
+        XCTAssertEqual(PhoneBackupWording.kept("ring-phone-2026-12-30.set-aside-1.db.gz"),
+                       "An earlier backup was kept as ring-phone-2026-12-30.set-aside-1.db.gz, and the new copy was saved.")
         XCTAssertEqual(PhoneBackupWording.problem(.notSaved),
                        "The last backup couldn't be saved. Check that iCloud Drive is on and has space, then tap Back up "
                        + "now again.")
@@ -291,7 +294,7 @@ final class PhoneBackupsTests: XCTestCase {
             PhoneBackupWording.saving, PhoneBackupWording.backUpNow, PhoneBackupWording.chooseAnother,
             PhoneBackupWording.stop, PhoneBackupWording.stopTitle, PhoneBackupWording.stopMessage,
             PhoneBackupWording.stopConfirm, PhoneBackupWording.stopCancel, PhoneBackupWording.footerOn,
-            PhoneBackupWording.aboutInternet, PhoneBackupWording.notUploaded,
+            PhoneBackupWording.aboutInternet, PhoneBackupWording.notUploaded, PhoneBackupWording.kept("a copy"),
             PhoneBackupWording.lastBackup(date("2026-11-19T07:45:00Z"), now: now, calendar: london, locale: gb),
             PhoneBackupWording.lastBackup(date("2026-11-10T07:45:00Z"), now: now, calendar: london, locale: gb),
         ]

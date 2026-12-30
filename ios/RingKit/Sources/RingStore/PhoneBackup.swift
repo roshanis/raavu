@@ -25,12 +25,16 @@ public struct PhoneBackupCopy: Hashable, Sendable {
     public let bytes: Int64
     public let sha256: String
     public let contentSHA256: String
+    /// Whether the finished copy was seen to hold a reading or a night. False only for a snapshot of an empty
+    /// history, which is no backup, whatever was remembered about the history before.
+    public let hasReadings: Bool
 
-    public init(path: String, bytes: Int64, sha256: String, contentSHA256: String? = nil) {
+    public init(path: String, bytes: Int64, sha256: String, contentSHA256: String? = nil, hasReadings: Bool = true) {
         self.path = path
         self.bytes = bytes
         self.sha256 = sha256
         self.contentSHA256 = contentSHA256 ?? sha256
+        self.hasReadings = hasReadings
     }
 }
 
@@ -79,16 +83,19 @@ extension RingDatabase {
             throw PhoneBackupError.copyFailed(String(describing: error))
         }
         do {
+            let hasReadings: Bool
             do {
                 let copy = try SQLiteConnection.openReadOnly(path: sqlitePath)
                 _ = try HistoryImport.checkSource(copy)
                 guard try BackupFiles.read(copy) == files else { throw PhoneBackupError.copyDamaged("the app's files") }
+                hasReadings = try Self.hasReadings(copy)
             }
             let rawSize = (try fm.attributesOfItem(atPath: sqlitePath)[.size] as? NSNumber)?.int64Value ?? -1
             guard rawSize > 0 else { throw PhoneBackupError.copyFailed("the copy is empty") }
             let contentSHA = try RingSHA256.hex(fileAtPath: sqlitePath)
             if !compress {
-                return PhoneBackupCopy(path: path, bytes: rawSize, sha256: contentSHA, contentSHA256: contentSHA)
+                return PhoneBackupCopy(path: path, bytes: rawSize, sha256: contentSHA, contentSHA256: contentSHA,
+                                       hasReadings: hasReadings)
             }
             try BackupGzip.compress(from: sqlitePath, to: path)
             let verifiedSHA = try BackupGzip.verify(gzipAtPath: path)
@@ -98,7 +105,7 @@ extension RingDatabase {
             let gzSize = (try fm.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? -1
             guard gzSize > 0 else { throw PhoneBackupError.copyFailed("the compressed copy is empty") }
             let gzSHA = try RingSHA256.hex(fileAtPath: path)
-            return PhoneBackupCopy(path: path, bytes: gzSize, sha256: gzSHA, contentSHA256: contentSHA)
+            return PhoneBackupCopy(path: path, bytes: gzSize, sha256: gzSHA, contentSHA256: contentSHA, hasReadings: hasReadings)
         } catch {
             Self.removeMadeFile(path)
             switch error {

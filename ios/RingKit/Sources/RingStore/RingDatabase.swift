@@ -464,7 +464,10 @@ public final class RingDatabase {
     }
 
     /// Whether any sample or sleep session is stored.
-    public func hasReadings() throws -> Bool {
+    public func hasReadings() throws -> Bool { try Self.hasReadings(connection) }
+
+    /// The same for any connection to a ring database, such as a finished backup.
+    static func hasReadings(_ connection: SQLiteConnection) throws -> Bool {
         try connection.scalar("""
             SELECT EXISTS(SELECT 1 FROM samples) OR EXISTS(SELECT 1 FROM sleep_sessions)
             """)?.int == 1

@@ -668,6 +668,15 @@ public enum SyncProblem: Equatable, Sendable, CaseIterable {
         }
     }
 
+    /// What a line on the screen that asks for Bluetooth has to say now: nil once Bluetooth is there again, and the other of the two
+    /// lines when that is what keeps Raavu from it by now. While iOS can't tell, the line stays: the link says when it can. A problem
+    /// that isn't about Bluetooth stays as it is.
+    public func lineNow(allowed: Bool, on: Bool?) -> SyncProblem? {
+        guard self == .bluetoothOff || self == .bluetoothNotAllowed else { return self }
+        if allowed, on == nil { return self }
+        return Self.bluetooth(allowed: allowed, on: on)
+    }
+
     /// The reason a try failed, as it is by the time the try has ended. A failed connection is known for up to 5 seconds before that,
     /// long enough to turn Bluetooth on: then the sync only stopped early.
     public func atTheEnd(bluetooth now: SyncProblem?) -> SyncProblem {
@@ -785,11 +794,14 @@ extension RingWording {
 
     /// After "Apply logging settings to ring", when the ring's settings did not come back. Nil when the ring
     /// was not reached: the sync problem's own line is on the same card and says what to do, and a second
-    /// line would give other advice.
+    /// line would give other advice. After a sync that stopped early that line says what to do as well, so this
+    /// one says only what is missing.
     public static func settingsNotRead(after problem: SyncProblem?) -> String? {
         switch problem {
-        case nil, .partial?, .interrupted?:
+        case nil, .partial?:
             return "Raavu couldn't read the ring's settings. Keep the ring close to the phone and try again."
+        case .interrupted?:
+            return "Raavu couldn't read the ring's settings."
         case .notFound?, .ringNotRecognised?, .anotherRingPaired?, .bluetoothOff?, .bluetoothNotAllowed?,
              .noRingChosen?, .cannotOpenData?, .dataFromNewerVersion?:
             return nil
@@ -804,13 +816,25 @@ extension RingWording {
         "Raavu isn't allowed to use Bluetooth. Turn on Raavu in iPhone Settings > Privacy & Security > Bluetooth."
     public static let noRingChosen = "Choose your ring first: tap Choose my ring."
     public static let partial = "Some readings are missing. The rest are saved. The next sync may recover more."
-    public static let interrupted = "The sync stopped early. What arrived is saved."
+    /// After a sync that reached the ring and then stopped: what to do next. It shows on Today and Trends too, so it names the tab
+    /// that has the button; the first setup has its own (`FirstSetup.problemText`).
+    public static let interrupted = interrupted(batteryIsLow: false, then: syncNowOnRingTab)
+    static let syncNowOnRingTab = "tap Sync now on the Ring tab."
+
+    /// `batteryIsLow`: charging comes first (RingKit's `BatteryStats.isLow`). The line doesn't say that this stopped the sync: the
+    /// app can't know that.
+    static func interrupted(batteryIsLow: Bool, then next: String) -> String {
+        "The sync stopped early. What arrived is saved. "
+            + (batteryIsLow ? "The ring's battery is low, so charge it. Then keep it close to the phone and \(next)"
+                            : "Keep the ring close to the phone and \(next)")
+    }
     public static let cannotOpenData = "Raavu couldn't open its ring data on this phone."
     public static let dataFromNewerVersion =
         "Your ring history was saved by a newer version of Raavu. Update Raavu to open it. Nothing was changed."
 
-    /// The line for a sync that did not finish, or nil when there is nothing to say.
-    public static func text(for problem: SyncProblem?) -> String? {
+    /// The line for a sync that did not finish, or nil when there is nothing to say. `batteryIsLow` changes only the line of a sync
+    /// that stopped early.
+    public static func text(for problem: SyncProblem?, batteryIsLow: Bool = false) -> String? {
         switch problem {
         case nil: return nil
         case .notFound?: return notFound
@@ -820,13 +844,21 @@ extension RingWording {
         case .bluetoothNotAllowed?: return bluetoothNotAllowed
         case .noRingChosen?: return noRingChosen
         case .partial?: return partial
-        case .interrupted?: return interrupted
+        case .interrupted?: return interrupted(batteryIsLow: batteryIsLow, then: syncNowOnRingTab)
         case .cannotOpenData?: return cannotOpenData
         case .dataFromNewerVersion?: return dataFromNewerVersion
         }
     }
     /// A search that Bluetooth stopped, when Bluetooth is there again by its end.
     public static let searchStopped = "The search stopped early. Try again."
+    /// Choose my ring's line, kept up with Bluetooth after the search or the try has ended (`SyncProblem.lineNow`). A search that
+    /// stopped before iOS could say why, as while its permission question was still open, says it once iOS does.
+    public static func choiceLine(_ line: String?, allowed: Bool, on: Bool?) -> String? {
+        if line == searchStopped { return text(for: SyncProblem.bluetooth(allowed: allowed, on: on)) ?? line }
+        let both: [SyncProblem] = [.bluetoothOff, .bluetoothNotAllowed]
+        guard let asked = both.first(where: { text(for: $0) == line }) else { return line }
+        return text(for: asked.lineNow(allowed: allowed, on: on))
+    }
     public static let nothingFound =
         "No ring showed up. Keep your ring close to the phone, and charge it if the battery may be empty. If it's connected to another phone or computer, disconnect it there. Then try again."
 

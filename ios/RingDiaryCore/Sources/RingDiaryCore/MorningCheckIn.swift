@@ -152,7 +152,7 @@ public enum MorningCheckInFile {
     }
 
     /// `whole`: whether everything in `order` could be read too. What couldn't is not known, and its answer stays.
-    private static func parts(_ data: Data) -> (log: MorningCheckInLog, skipped: Int, whole: Bool)? {
+    static func parts(_ data: Data) -> (log: MorningCheckInLog, skipped: Int, whole: Bool)? {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["kind"] as? String == kind, object["schema"] as? Int == schema,
               let raw = object["days"] as? [String: Any] else { return nil }

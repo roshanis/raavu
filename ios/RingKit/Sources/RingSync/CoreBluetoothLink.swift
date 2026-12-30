@@ -75,6 +75,7 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     private var connectedByItself = false
     private var ringConnectedHandler: (@Sendable () -> Void)?
     private var bluetoothReadyHandler: (@Sendable () -> Void)?
+    private var bluetoothUnavailableHandler: (@Sendable () -> Void)?
     /// When this app's own connection to the ring last ended (the system may list it a little longer).
     private var ownLinkEndedAt: ContinuousClock.Instant?
     /// The last `connect` reached the pinned ring (by a scan, a pending connect, restoration, or the
@@ -163,15 +164,16 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
         }
     }
 
-    /// Whether Bluetooth is on, for Ring nearby's "connected now" line: true when it is on, nil while it is
-    /// starting or resetting (can't tell yet), false otherwise (off, not allowed, not supported). It only
-    /// asks iOS's own state; no connection is made for it.
+    /// Whether Bluetooth is on, for Ring nearby's "connected now" line and the lines that ask for Bluetooth:
+    /// true when it is on, false only when iOS says that it is off, nil otherwise: starting or resetting
+    /// (can't tell yet), not allowed (`bluetoothNotAllowed` says that) or not supported. It only asks iOS's
+    /// own state; no connection is made for it.
     public var bluetoothIsPoweredOn: Bool? {
         waits.sync { () -> Bool? in
             switch central.state {
             case .poweredOn: return true
-            case .unknown, .resetting: return nil
-            default: return false
+            case .poweredOff: return false
+            default: return nil
             }
         }
     }
@@ -187,6 +189,13 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
                 if let newValue, self.central.state == .poweredOn { newValue() }
             }
         }
+    }
+
+    /// Called on the link's queue each time iOS says that Bluetooth can't be used: off, not allowed or not
+    /// supported. The app then corrects a line about Bluetooth that a search or a sync left on the screen.
+    public var onBluetoothUnavailable: (@Sendable () -> Void)? {
+        get { waits.sync { bluetoothUnavailableHandler } }
+        set { queue.async { self.bluetoothUnavailableHandler = newValue } }
     }
 
     /// Whether this app has been told it may not use Bluetooth (Settings > the app > Bluetooth is off,
@@ -781,6 +790,7 @@ extension CoreBluetoothLink: CBCentralManagerDelegate {
         default:
             handleBluetoothUnavailable()
             resume(.power, .failure(stateError()))
+            bluetoothUnavailableHandler?()
         }
     }
 

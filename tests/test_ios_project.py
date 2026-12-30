@@ -579,16 +579,16 @@ def test_the_store_empties_the_wal_file_after_each_write_and_reads_only_a_held_s
     assert "if reader?.database.connection.inTransaction != true { try? history.database.checkpointWAL() }" in restored
     assert restored.index("checkpointWAL()") < restored.index("dataChanged()") < restored.index("importPhoneBackup(")
     assert store.count("checkpointWAL()") == 3
-    # During a sync the four reads use the reader only while its read is still open (SQLite ends it itself
+    # During a sync the five reads use the reader only while its read is still open (SQLite ends it itself
     # after an I/O or memory error); otherwise they refuse, as without WAL.
     reads = _body(store, "private func readHistory() throws -> RingHistory")
     lines = [ln.strip() for ln in reads.strip("{}").splitlines() if ln.strip()]
     assert lines == ["guard syncing else { return history }", "guard readerHeld, let reader else { throw StoreError.busy }",
                      "guard reader.database.connection.inTransaction else {", "readerHeld = false",
                      "throw StoreError.busy", "}", "return reader"]
-    for name in ("func night(now: Date)", "func snapshot(now: Date", "func dashboardIndex(", "func dayPage("):
+    for name in ("func night(now: Date)", "func snapshot(now: Date", "func dashboardIndex(", "func dayPage(", "func newestBattery("):
         assert "let store = try readHistory()" in _body(store, name), name
-    assert store.count("try readHistory()") == 4
+    assert store.count("try readHistory()") == 5
 
 def test_the_debug_widget_file_and_gallery_are_simulator_only():
     model = _code(APP / "RingSyncModel.swift")
@@ -1156,6 +1156,11 @@ def test_trends_says_why_a_sync_did_not_finish():
             "let problem = ring.syncProblemText {" in " ".join(_code(APP / "RingSettingsSection.swift").split()))
     model = " ".join(_code(APP / "RingSyncModel.swift").split())
     assert "syncProblem = nil searched = false message = nil syncTask = Task {" in model
+    # A sync that stopped early goes by the ring's newest level, looked up once that sync has stored its own.
+    looked = "if result?.failure != nil { self.batteryAfterFailure = (try? await store.newestBattery()) ?? nil }"
+    assert model.index("let result = await store.sync(") < model.index(looked) < model.index("self.finish(result,")
+    assert "RingWording.text(for: syncProblem, batteryIsLow: batteryIsLow)" in model
+    assert "BatteryStats.isLow(batteryAfterFailure, now: PhoneRingStore.wallNow())" in model
     # The first setup has its own words where the usual ones point to the Ring tab, which it doesn't show.
     assert "FirstSetup.problemText(ring.syncProblem" in _code(APP / "SetupView.swift")
 
@@ -1508,6 +1513,11 @@ def test_backup_code_changes_files_only_through_its_rules():
     # name, a rename never goes over an existing name, the swap is only `replace` (which RingStore calls
     # for this install's own copy only), and the only removal is the snapshot's own temporary folder.
     code = _code(APP / "PhoneBackupFiles.swift")
+    # Reading a copy back out of the folder is no change to it: a coordinated read, to a local path.
+    out = _function(code, "copyOut")
+    assert "coordinate(readingItemAt: file(name)" in out and "writingItemAt" not in out
+    assert out.count("copyItem(") == 1 and "copyItem(at: url, to: URL(fileURLWithPath: path))" in out
+    code = code.replace(out, "")
     for call, owner in (("contents.write(", "create"), ("copyItem(", "copy"), ("moveItem(", "rename"),
                         ("replaceItemAt(", "replace"), ("removeItem(", "removeSnapshot")):
         assert len(re.findall(r"(?<!\w)" + re.escape(call), code)) == 1, call
@@ -1533,6 +1543,31 @@ def test_backup_code_changes_files_only_through_its_rules():
     assert swap.index("fileDigest(at: destination) == digest") < swap.index("replaceItemAt(")
     assert "throw PhoneBackupFileChanged()" in swap
     assert "isOwnCopy" in _function(save, "plan")
+
+
+def test_a_backup_never_takes_the_place_of_a_fuller_one():
+    # Issue 282: the snapshot's own readings decide whether there is anything to save, before a key is asked for and
+    # before the folder is touched, and an empty one is removed without counting as a failed or a good backup.
+    model = _code(APP / "PhoneBackupModel.swift")
+    backup = _function(model, "backUpNow")
+    empty = backup[backup.index("guard copy.hasReadings else {"):]
+    empty = empty[:empty.index("return")]
+    assert "PhoneBackupFiles.removeSnapshot(copy)" in empty and "PhoneBackupWording.problem(.noData)" in empty
+    assert "isSaving = false" in empty and "keep(" not in empty
+    assert (backup.index("store.writeBackup(") < backup.index("guard copy.hasReadings") < backup.index("BackupKeychain.current()")
+            < backup.index("PhoneBackupFiles.save(locked, plain: copy,"))
+    # The save looks into the earlier copy, with the unlocked snapshot and every key this phone holds.
+    save = _function(_code(APP / "PhoneBackupFiles.swift"), "save")
+    assert "PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all()" in save
+    assert "comparison: comparison)" in save
+    # The unlocked snapshot is still there then: only the save's own end removes it.
+    assert save.index("defer { removeSnapshot(copy) }") < save.index("PhoneBackupComparison(")
+    # A copy that was kept is named once under "Last backup", until the next backup starts.
+    assert "keptNotice = s.setAsideName.map(PhoneBackupWording.kept)" in backup
+    assert backup.index("keptNotice = nil") < backup.index("Task {")
+    assert "keptNotice = nil" in _function(model, "stop") and "keptNotice = nil" in _function(model, "chooseFolder")
+    section = _code(APP / "BackupSection.swift")
+    assert section.count("keptRow") == 2 and "if let notice = backups.keptNotice {" in section
 
 
 def test_backup_is_never_a_plain_file_copy():
