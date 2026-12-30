@@ -428,6 +428,12 @@ public protocol AndroidVerifiedReplaceFolderAccess: PhoneBackupFolderAccess {
 }
 
 private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAccess {
+    enum FailureEarlierCopyVerdict {
+        case keptAt(String)
+        case backAtToday
+        case unconfirmed
+    }
+
     private let base: any PhoneBackupFolderAccess
     private let lock = NSLock()
     private var _sawNoSpace = false
@@ -435,14 +441,18 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
     private var expectedOldDigest: String?
     private var expectedNewDigest: String?
     private var expectedNewBytes: Int64 = -1
+    private var setAsideOrdered: [String] = []
     private var setAsideCandidates: Set<String> = []
+    private var owner: String = ""
+    private var activeFolder: String = ""
+    private var recordedDigestsByFolder: [String: Set<String>] = [:]
+    private var hasCapturedInitialSetAsides = false
+    private var initialListedSetAsideNames: Set<String> = []
     private var movedOldToSetAside: String?
-    private var movedOldDigest: String?
-    private var movedOldBytes: Int64?
-    private var _keptSetAsideOnFailure: String?
+    private var _attemptedMoveOrReplaceOldCopy = false
 
     var sawNoSpace: Bool { lock.withLock { _sawNoSpace } }
-    var keptSetAsideOnFailure: String? { lock.withLock { _keptSetAsideOnFailure } }
+    var attemptedMoveOrReplaceOldCopy: Bool { lock.withLock { _attemptedMoveOrReplaceOldCopy } }
 
     init(_ base: any PhoneBackupFolderAccess) {
         self.base = base
@@ -453,18 +463,25 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         oldDigest: String?,
         newDigest: String,
         newBytes: Int64,
-        setAsideNames: [String]
+        setAsideNames: [String],
+        owner: String,
+        initialFolder: String,
+        recordedTodayDigestsByFolder: [String: Set<String>]
     ) {
         lock.withLock {
             expectedTargetName = targetName
             expectedOldDigest = oldDigest
             expectedNewDigest = newDigest
             expectedNewBytes = newBytes
+            setAsideOrdered = setAsideNames
             setAsideCandidates = Set(setAsideNames)
+            self.owner = owner
+            activeFolder = initialFolder
+            recordedDigestsByFolder = recordedTodayDigestsByFolder
+            hasCapturedInitialSetAsides = false
+            initialListedSetAsideNames = []
             movedOldToSetAside = nil
-            movedOldDigest = nil
-            movedOldBytes = nil
-            _keptSetAsideOnFailure = nil
+            _attemptedMoveOrReplaceOldCopy = false
         }
         (base as? AndroidVerifiedReplaceFolderAccess)?.setExpectedNewCopy(
             digest: newDigest,
@@ -477,6 +494,7 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         lock.withLock {
             expectedNewDigest = digest
             expectedNewBytes = bytes
+            setAsideOrdered = setAsideNames
             setAsideCandidates = Set(setAsideNames)
         }
         (base as? AndroidVerifiedReplaceFolderAccess)?.setExpectedNewCopy(
@@ -517,9 +535,30 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
     }
 
     func list() throws -> [ListedBackup] {
-        do { return try base.list() } catch { recordIfNoSpace(error); throw error }
+        do {
+            let items = try base.list()
+            lock.withLock {
+                if !hasCapturedInitialSetAsides {
+                    hasCapturedInitialSetAsides = true
+                    initialListedSetAsideNames = Set(items.map(\.name)).intersection(setAsideCandidates)
+                }
+            }
+            return items
+        } catch {
+            recordIfNoSpace(error)
+            throw error
+        }
     }
-    func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead { base.readMarker(listed: listed) }
+    func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead {
+        let marker = base.readMarker(listed: listed)
+        let own = lock.withLock { owner }
+        if !own.isEmpty,
+           case .ready(writeMarker: false, let folderNum) = PhoneBackupFolder.verdict(names: listed, marker: marker, owner: own),
+           let folderNum, !folderNum.isEmpty {
+            lock.withLock { activeFolder = folderNum }
+        }
+        return marker
+    }
     func create(_ name: String, contents: Data) throws {
         do { try base.create(name, contents: contents) } catch { recordIfNoSpace(error); throw error }
     }
@@ -530,33 +569,26 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         let cfg = lock.withLock {
             (
                 targetName: expectedTargetName,
-                oldDigest: expectedOldDigest,
                 newDigest: expectedNewDigest,
                 newBytes: expectedNewBytes,
                 setAsides: setAsideCandidates,
                 movedSetAside: movedOldToSetAside,
-                movedDigest: movedOldDigest,
-                movedBytes: movedOldBytes
+                recordedDigests: recordedDigestsByFolder[activeFolder] ?? []
             )
         }
         // Moving today's old copy out to a visible set-aside name on the set-aside path:
         if let target = cfg.targetName, from == target, cfg.setAsides.contains(to) {
+            lock.withLock { _attemptedMoveOrReplaceOldCopy = true }
             do {
                 try base.rename(from, to: to)
-                let movedDig = try? base.digest(of: to)
-                let movedSz = try? base.size(of: to)
-                lock.withLock {
-                    movedOldToSetAside = to
-                    movedOldDigest = movedDig
-                    movedOldBytes = movedSz
-                }
+                lock.withLock { movedOldToSetAside = to }
                 return
             } catch {
                 recordIfNoSpace(error)
                 throw error
             }
         }
-        // Final rename into today's name on first-copy or set-aside path (Round 2 A3 + A4):
+        // Final rename into today's name on first-copy or set-aside path (Round 2 A3 + Round 3 Points 2–3):
         if let target = cfg.targetName, to == target, let wantDigest = cfg.newDigest, cfg.newBytes > 0 {
             var renameSucceeded = false
             do {
@@ -565,50 +597,32 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
             } catch {
                 recordIfNoSpace(error)
             }
-            let verified: Bool
-            if renameSucceeded {
-                let afterList = try? base.list()
-                let listedPresent = afterList?.contains(where: { $0.name == to }) == true
-                let liveSize = try? base.size(of: to)
-                let liveDigest = try? base.digest(of: to)
-                verified = listedPresent && liveSize == cfg.newBytes && liveDigest == wantDigest
-            } else {
-                verified = false
-            }
+            // Round 3 Point 2: Let the SHA-256 of the bytes read back decide — do NOT also ask the
+            // provider for size(of:), because a matching digest proves exact length and bytes while a
+            // late or failing size query would falsely fail a good save. Checking digest even after a
+            // thrown rename also recovers cleanly if the provider moved our unique-nonce copy and lost
+            // its reply or returned a stale display name.
+            let verified = (try? base.digest(of: to)) == wantDigest
             if verified {
                 return
             }
-            // Point 1 (8207379006): Only when this run's own last rename succeeded and the final
-            // check failed, ask the bridge to move THAT exact just-renamed handle to a free hidden
-            // `.aborted-N.tmp` name (the bridge refuses unless `to` is still its own handle).
-            // When the rename itself failed, or `to` is not provably ours, touch nothing.
+            // Only when this run's own last rename succeeded and the final digest check failed, ask the
+            // bridge to move THAT exact just-renamed handle to a free hidden `.aborted-N.tmp` name
+            // (the bridge refuses unless `to` is still its own handle).
             if renameSucceeded {
                 try? (base as? AndroidVerifiedReplaceFolderAccess)?.moveOwnRenamedAside(to)
             }
-            // A4 + B: If the set-aside path already moved the old copy out to `setAside` and the
-            // final rename failed, try to give the old copy its name back ONLY if `to` is vacant
-            // and `setAside` still matches the exact digest & size we moved there (never touching
-            // a foreign or mutated file). If that fails, leave it visibly at `setAside` and record
-            // `setAside` so the error message names it.
+            // If the set-aside path already moved today's old copy out to `setAside`, try to move it
+            // back ONLY when `to` is vacant and `setAside`'s live digest matches a recorded digest for
+            // today (never trusting a post-move digest or touching a foreign/damaged file). Post-failure
+            // verification independently lists and checks digests before choosing the final message.
             if let setAside = cfg.movedSetAside {
                 let liveNames = (try? base.list()).map { Set($0.map(\.name)) }
-                var restored = false
                 if let liveNames, !liveNames.contains(to) {
-                    let wantOldDigest = cfg.oldDigest ?? cfg.movedDigest
                     let liveOldDigest = try? base.digest(of: setAside)
-                    let liveOldBytes = try? base.size(of: setAside)
-                    let oldMatches = wantOldDigest != nil
-                        && liveOldDigest == wantOldDigest
-                        && (cfg.movedBytes == nil || liveOldBytes == cfg.movedBytes)
-                    if oldMatches, (try? base.rename(setAside, to: to)) != nil {
-                        let afterRestore = (try? base.list()).map { Set($0.map(\.name)) }
-                        if let afterRestore, afterRestore.contains(to), !afterRestore.contains(setAside) {
-                            restored = true
-                        }
+                    if let liveOldDigest, cfg.recordedDigests.contains(liveOldDigest) {
+                        _ = try? base.rename(setAside, to: to)
                     }
-                }
-                if !restored {
-                    lock.withLock { _keptSetAsideOnFailure = setAside }
                 }
             }
             throw AndroidBackupFolderError.failed("final_verify_failed")
@@ -616,25 +630,59 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         do { try base.rename(from, to: to) } catch { recordIfNoSpace(error); throw error }
     }
     func replace(_ name: String, with from: String, expecting digest: String) throws {
+        // Round 3 Point 4: Replace ONLY the exact file digest proven in Step 2c's trial import.
+        let verifiedOld = lock.withLock { expectedOldDigest }
+        guard let verifiedOld, !verifiedOld.isEmpty, digest == verifiedOld else {
+            throw PhoneBackupFileChanged()
+        }
+        lock.withLock { _attemptedMoveOrReplaceOldCopy = true }
         do {
             try base.replace(name, with: from, expecting: digest)
-        } catch AndroidBackupFolderError.failed(let code) where code.hasPrefix("kept_as:") {
-            let setAside = String(code.dropFirst("kept_as:".count))
-            lock.withLock { _keptSetAsideOnFailure = setAside }
-            throw AndroidBackupFolderError.failed(code)
         } catch {
             recordIfNoSpace(error)
             throw error
         }
-        // A3 belt-and-suspenders verification of final file size & digest after replace returns.
-        let (wantDigest, wantBytes) = lock.withLock { (expectedNewDigest, expectedNewBytes) }
-        if let wantDigest, wantBytes > 0 {
-            let liveSize = try? base.size(of: name)
-            let liveDigest = try? base.digest(of: name)
-            guard liveSize == wantBytes, liveDigest == wantDigest else {
-                throw AndroidBackupFolderError.failed("final_verify_failed")
+        // Round 3 Point 2: Nothing may fail the save after `base.replace` deletes the old copy; the
+        // bridge has already streamed and verified the final bytes before deleting anything.
+    }
+
+    func verifyEarlierCopyAfterFailure() -> FailureEarlierCopyVerdict {
+        let state = lock.withLock {
+            (
+                targetName: expectedTargetName,
+                setAsidesOrdered: setAsideOrdered,
+                initialSetAsides: initialListedSetAsideNames,
+                recordedDigests: recordedDigestsByFolder[activeFolder] ?? []
+            )
+        }
+        guard !state.recordedDigests.isEmpty else {
+            return .unconfirmed
+        }
+        guard let afterListing = try? base.list() else {
+            return .unconfirmed
+        }
+        let listedNames = Set(afterListing.map(\.name))
+        // Round 3 Point 3 + Addition (8209721768): Don't depend on the bridge's error code. Check
+        // every new set-aside name for today in the fresh listing and confirm its bytes against the
+        // recorded digests before ever saying "still safe as <name>".
+        for candidate in state.setAsidesOrdered {
+            guard listedNames.contains(candidate), !state.initialSetAsides.contains(candidate) else {
+                continue
+            }
+            if let liveDigest = try? base.digest(of: candidate),
+               state.recordedDigests.contains(liveDigest) {
+                return .keptAt(candidate)
             }
         }
+        // If a recorded digest is confirmed back under today's name instead (e.g. rollback moved it
+        // back even with a lost reply), return normal failure wording without a set-aside name.
+        if let target = state.targetName,
+           listedNames.contains(target),
+           let liveTodayDigest = try? base.digest(of: target),
+           state.recordedDigests.contains(liveTodayDigest) {
+            return .backAtToday
+        }
+        return .unconfirmed
     }
     func size(of name: String) throws -> Int64 {
         do { return try base.size(of: name) } catch { recordIfNoSpace(error); throw error }
@@ -1490,6 +1538,12 @@ public enum AndroidBackupRuntime {
             && !mustSetAsideToday
             && verifiedOldDigest != nil
 
+        var recordedTodayDigestsByFolder: [String: Set<String>] = [:]
+        for existing in initialConfig.writtenCopies where existing.day == today.iso {
+            if let sha = existing.fileSHA256, !sha.isEmpty {
+                recordedTodayDigestsByFolder[existing.folder, default: []].insert(sha)
+            }
+        }
         let trackedAccess = NoSpaceTrackingFolderAccess(folderAccess)
         let setAsideNames = PhoneBackupName(day: today).setAsideNames
         trackedAccess.configureExpectedWrite(
@@ -1497,7 +1551,10 @@ public enum AndroidBackupRuntime {
             oldDigest: verifiedOldDigest,
             newDigest: lockedCopy.sha256,
             newBytes: lockedCopy.bytes,
-            setAsideNames: setAsideNames
+            setAsideNames: setAsideNames,
+            owner: initialConfig.owner,
+            initialFolder: checkPlan.folder,
+            recordedTodayDigestsByFolder: recordedTodayDigestsByFolder
         )
         let saveResult = PhoneBackupSave.save(
             lockedCopy,
@@ -1564,7 +1621,19 @@ public enum AndroidBackupRuntime {
                 use24HourClock: use24HourClock,
                 locale: locale
             )
-            let noteMessage = saved.setAsideName.map { AndroidWording.backupSetAsideMessage(setAsideName: $0) }
+            // Round 3 Point 3: Before saying "kept", read the set-aside file once and confirm its
+            // digest matches a digest recorded for today in this folder. The new copy is still saved
+            // even if the moved earlier copy was damaged or unreadable.
+            var noteMessage: String? = nil
+            if let setAsideName = saved.setAsideName {
+                let recordedDigests = recordedTodayDigestsByFolder[saved.written.folder] ?? []
+                let liveSetAsideDigest = try? trackedAccess.digest(of: setAsideName)
+                if let liveSetAsideDigest, recordedDigests.contains(liveSetAsideDigest) {
+                    noteMessage = AndroidWording.backupSetAsideMessage(setAsideName: setAsideName)
+                } else {
+                    noteMessage = AndroidWording.backupSetAsideUncheckedMessage(setAsideName: setAsideName)
+                }
+            }
             return .success(BackupRunPayload(
                 saved: true,
                 skippedUnchanged: saved.skippedUnchanged,
@@ -1577,16 +1646,50 @@ public enum AndroidBackupRuntime {
             ))
         case .failure(let problem):
             recordFailure(storageDir: trimmedStorage, at: now)
-            if let kept = trackedAccess.keptSetAsideOnFailure {
-                return .success(BackupRunPayload(
-                    saved: false,
-                    skippedUnchanged: false,
-                    replacedOwnCopy: false,
-                    setAsideName: kept,
-                    lastBackupText: currentLastText,
-                    problemCode: "not_saved",
-                    problemMessage: AndroidWording.backupFailedKeptAs(kept)
-                ))
+            if problem == .notSaved && trackedAccess.attemptedMoveOrReplaceOldCopy {
+                switch trackedAccess.verifyEarlierCopyAfterFailure() {
+                case .keptAt(let confirmedSetAside):
+                    return .success(BackupRunPayload(
+                        saved: false,
+                        skippedUnchanged: false,
+                        replacedOwnCopy: false,
+                        setAsideName: confirmedSetAside,
+                        lastBackupText: currentLastText,
+                        problemCode: "not_saved",
+                        problemMessage: AndroidWording.backupFailedKeptAs(confirmedSetAside)
+                    ))
+                case .backAtToday:
+                    if trackedAccess.sawNoSpace {
+                        return .success(BackupRunPayload(
+                            saved: false,
+                            skippedUnchanged: false,
+                            replacedOwnCopy: false,
+                            setAsideName: nil,
+                            lastBackupText: currentLastText,
+                            problemCode: "no_space_folder",
+                            problemMessage: AndroidWording.backupNoSpaceInFolder
+                        ))
+                    }
+                    return .success(BackupRunPayload(
+                        saved: false,
+                        skippedUnchanged: false,
+                        replacedOwnCopy: false,
+                        setAsideName: nil,
+                        lastBackupText: currentLastText,
+                        problemCode: "not_saved",
+                        problemMessage: AndroidWording.backupProblem(.notSaved)
+                    ))
+                case .unconfirmed:
+                    return .success(BackupRunPayload(
+                        saved: false,
+                        skippedUnchanged: false,
+                        replacedOwnCopy: false,
+                        setAsideName: nil,
+                        lastBackupText: currentLastText,
+                        problemCode: "not_saved",
+                        problemMessage: AndroidWording.backupFailedEarlierCopyUnchecked
+                    ))
+                }
             }
             if problem == .notSaved && trackedAccess.sawNoSpace {
                 return .success(BackupRunPayload(
@@ -2113,9 +2216,11 @@ public enum AndroidBackupRuntime {
                 kind: HistoryImport.phoneBackupKind
             )
             let nightsConflicts = report.tables["sleep_sessions"]?.conflicts ?? 0
+            let stagesConflicts = report.tables["sleep_stages"]?.conflicts ?? 0
             let canReplace = !report.alreadyImported
                 && report.rowsAdded == 0
                 && nightsConflicts == 0
+                && stagesConflicts == 0
             return (canReplace, canReplace ? oldDigest : nil)
         } catch {
             return (false, nil)

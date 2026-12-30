@@ -280,9 +280,14 @@ public enum AndroidWording {
     public static func backupSetAsideMessage(setAsideName: String) -> String {
         "An earlier backup was kept as \(setAsideName), and the new copy was saved."
     }
+    public static func backupSetAsideUncheckedMessage(setAsideName: String) -> String {
+        "The new copy was saved. Raavu couldn't check the earlier backup, now named \(setAsideName), so it may not open."
+    }
     public static func backupFailedKeptAs(_ setAsideName: String) -> String {
         "The new backup couldn't be saved. Your earlier backup is still safe as \(setAsideName) in your backups folder."
     }
+    public static let backupFailedEarlierCopyUnchecked =
+        "The new backup couldn't be saved, and Raavu couldn't check today's earlier copy. Leave the files in your backups folder as they are."
     public static let backupConfigNewerVersion =
         "Your backup settings were saved by a newer version of Raavu, so this version can't read or change them. Update Raavu to use your backups again."
     public static let backupConfigUnreadable =

@@ -638,11 +638,12 @@ class SafBackupFolderBridge internal constructor(
                 val cur = queryChildren() ?: return false
                 val occupant = cur.firstOrNull { it.name == targetName }
                 if (occupant != null) {
-                    val occupantIsOurNewCopy =
+                    val occupantMatchesNewBytes =
+                        streamSizeAndDigest(occupant.handle) == (expectedNewBytes to expectedNewDigest)
+                    val occupantMatchesNewHandle =
                         (swappedNewHandle != null && occupant.handle == swappedNewHandle) ||
-                            occupant.documentId == newDocId ||
-                            streamSizeAndDigest(occupant.handle) == (expectedNewBytes to expectedNewDigest)
-                    if (!occupantIsOurNewCopy) {
+                            occupant.documentId == newDocId
+                    if (!occupantMatchesNewHandle && !occupantMatchesNewBytes) {
                         return false
                     }
                     val curNames = cur.mapTo(HashSet()) { it.name }
@@ -660,7 +661,11 @@ class SafBackupFolderBridge internal constructor(
                         false
                     }
                     if (!movedAside) {
-                        // Safe because occupant was positively verified as this run's own new copy.
+                        // Round 3 Point 5: Never delete by address/handle alone! Delete ONLY when
+                        // streamed size and digest match this run's new copy right before deletion.
+                        if (streamSizeAndDigest(occupant.handle) != (expectedNewBytes to expectedNewDigest)) {
+                            return false
+                        }
                         deleteQuietly(occupant.handle)
                     }
                     val afterClear = queryChildren() ?: return false
@@ -695,12 +700,10 @@ class SafBackupFolderBridge internal constructor(
             } catch (_: Throwable) {
                 null
             }
-            if (swappedUri == null || queryDisplayName(swappedUri) != targetName) {
-                val rolledBack = rollbackOldFromSetAside(swappedNewHandle = swappedUri)
-                return if (rolledBack) "swap_rename_failed" else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
-            }
 
-            // R6 (A2 + A3): Freshly list and verify final targetName size & digest BEFORE deleting old copy!
+            // R6 (A2 + A3 + Round 3 Point 2): Freshly list and stream-verify final targetName
+            // bytes BEFORE deleting the old copy (never relying on cached COLUMN_SIZE or a late
+            // queryDisplayName answer if the provider already placed our exact new bytes there).
             val afterSwap = queryChildren()
             val finalTarget = afterSwap?.firstOrNull {
                 it.name == targetName && it.documentId != confirmedOldDocId
@@ -712,10 +715,12 @@ class SafBackupFolderBridge internal constructor(
                 finalCheck.second != expectedNewDigest
             ) {
                 val rolledBack = rollbackOldFromSetAside(swappedNewHandle = swappedUri)
-                return if (rolledBack) "final_verify_failed" else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
+                val code = if (swappedUri == null || finalTarget == null) "swap_rename_failed" else "final_verify_failed"
+                return if (rolledBack) code else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
             }
 
-            // R7 (A2 + B): Re-verify the old copy at setAsideName by handle + size + digest BEFORE deleting!
+            // R7 (A2 + B + Round 3 Point 2): Re-verify the old copy at setAsideName by handle +
+            // size + digest BEFORE deleting! After the delete attempt, ONLY `null` may be returned.
             val stagedForDelete = afterSwap.firstOrNull {
                 it.name == setAsideName &&
                     (it.handle == confirmedOldHandle || it.documentId == confirmedOldDocId)
@@ -968,6 +973,7 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
     }
 
     internal var onAfterStageForTest: ((String) -> Unit)? = null
+    internal var onAfterSwapForTest: (() -> Unit)? = null
     internal var onBeforeDeleteOldForTest: ((String) -> Unit)? = null
 
     override fun replace(
@@ -1025,24 +1031,29 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
 
             onAfterStageForTest?.invoke(setAsideName)
 
-            // Points A4 & B: Never move or delete any file at targetName unless positively verified
-            // to be this run's own new copy (matching fileKey or exact size + digest).
+            // Points A4, B & Round 3 Point 5: Never delete by fileKey/address alone! Moving our own
+            // file aside by fileKey can stay, but `target.delete()` may run ONLY when streamed size
+            // and digest match this run's new copy right before deletion.
             fun rollback(): Boolean {
                 if (target.exists()) {
-                    val occupantIsOurNewCopy =
-                        (newFileKey != null && fileKeyOf(target) == newFileKey) ||
-                            streamSizeAndDigest(target) == (expectedNewBytes to expectedNewDigest)
-                    if (!occupantIsOurNewCopy) {
+                    val occupantMatchesNewBytes =
+                        streamSizeAndDigest(target) == (expectedNewBytes to expectedNewDigest)
+                    val occupantMatchesNewKey =
+                        newFileKey != null && fileKeyOf(target) == newFileKey
+                    if (!occupantMatchesNewKey && !occupantMatchesNewBytes) {
                         return false
                     }
                     val aborted = (1..99)
                         .map { child(".$targetName.aborted-$it.tmp") }
                         .firstOrNull { !it.exists() }
-                    val cleared = if (aborted != null && target.renameTo(aborted)) {
+                    val movedAside = aborted != null && target.renameTo(aborted)
+                    val cleared = if (movedAside) {
                         true
                     } else {
-                        // Safe because target was positively verified as this run's own new copy.
-                        (newFileKey == null || fileKeyOf(target) == newFileKey) && target.delete()
+                        if (streamSizeAndDigest(target) != (expectedNewBytes to expectedNewDigest)) {
+                            return false
+                        }
+                        target.delete()
                     }
                     if (!cleared || target.exists()) {
                         return false
@@ -1067,6 +1078,7 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
                 val rolledBack = rollback()
                 return if (rolledBack) "swap_rename_failed" else "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAsideName"
             }
+            onAfterSwapForTest?.invoke()
             val finalCheck = streamSizeAndDigest(target)
             if (finalCheck == null ||
                 finalCheck.first != expectedNewBytes ||
@@ -1077,12 +1089,16 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
             }
 
             onBeforeDeleteOldForTest?.invoke(setAsideName)
-            // A2 + B: Re-verify old copy's identity and digest right before deleting it.
+            // A2 + B + Round 3 Point 2: Re-verify old copy's identity and digest right before
+            // deleting it. After the delete attempt, ONLY `null` may be returned.
             val oldStillOurs = staging.isFile &&
                 (oldFileKey == null || fileKeyOf(staging) == oldFileKey) &&
                 streamSizeAndDigest(staging) == (expectedOldBytes to expectedOldDigest)
             if (oldStillOurs) {
-                staging.delete()
+                try {
+                    staging.delete()
+                } catch (_: Throwable) {
+                }
             }
             ownedFileKeys.remove(fromName)
             null

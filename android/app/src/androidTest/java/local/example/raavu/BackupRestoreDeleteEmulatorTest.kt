@@ -2222,4 +2222,125 @@ class BackupRestoreDeleteEmulatorTest {
             )
         }
     }
+
+    @Test
+    fun round3NewUncheckedEarlierCopySentencesShownInSettingsOnAndroid() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val backupDir = newExternalTempDir(context, "ext-r3-unchecked-wording")
+        val seededDb = seedRealSyncDatabase(context, SAMPLE_DAY)
+        markSetupCompleteAndFeaturesSeen(context)
+
+        val t1Unix = unixSeconds(2026, 11, 16, 9, 0, TIME_ZONE_CHICAGO)
+        var currentClock = t1Unix
+        TodayTestOverrides.timeZoneIdOverride = TIME_ZONE_CHICAGO
+        TodayTestOverrides.clockUnixSecondsProvider = { currentClock }
+        TodayTestOverrides.use24HourClockOverride = true
+        TodayTestOverrides.allowLocalBackupFileUris = true
+        TodayTestOverrides.pickedBackupFolderUriOverride = { Uri.fromFile(backupDir) }
+        TodayTestOverrides.deviceSecureOverride = false
+
+        val prevFactory = BackupAndRestoreHost.folderBridgeFactory
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                openSettingsFromMainTabs()
+
+                // 1. Choose folder and save the first backup cleanly.
+                composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo().performClick()
+                composeRule.waitUntil(5_000L) {
+                    composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_folder_alert_confirm").performClick()
+                composeRule.waitUntil(15_000L) {
+                    composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_password_first_input").performTextInput(MADE_UP_PASS_BACKUP)
+                composeRule.onNodeWithTag("backup_password_second_input").performTextInput(MADE_UP_PASS_BACKUP)
+                composeRule.onNodeWithTag("backup_password_create_confirm").performClick()
+                composeRule.waitUntil(35_000L) {
+                    !BackupAndRestoreHost.currentState().backupBusy &&
+                        composeRule.onAllNodesWithTag("backup_password_create_dialog").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty() &&
+                        backupDir.listFiles().orEmpty().any {
+                            it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") && !it.name.contains(".set-aside-")
+                        }
+                }
+                val todayFile = backupDir.listFiles()!!.first {
+                    it.name.startsWith("ring-phone-") && it.name.endsWith(".db.gz") && !it.name.contains(".set-aside-")
+                }
+                val dayPrefix = todayFile.name.removeSuffix(".db.gz")
+                val setAside1 = "$dayPrefix.set-aside-1.db.gz"
+                val setAside2 = "$dayPrefix.set-aside-2.db.gz"
+
+                // 2. Round 3 Point 3 Case 2: Flip 1 byte of today's copy in place (same byte count so
+                //    isOwnCopy passes, digest no longer matches recorded copies), then tap Back up now ->
+                //    new copy is STILL saved and Settings shows the exact unchecked earlier-copy warning!
+                val bytes = todayFile.readBytes()
+                bytes[bytes.size - 1] = (bytes[bytes.size - 1].toInt() xor 0x5A).toByte()
+                todayFile.writeBytes(bytes)
+                composeRule.onNodeWithTag("backup_now_button").performScrollTo().performClick()
+                composeRule.waitUntil(35_000L) {
+                    !BackupAndRestoreHost.currentState().backupBusy &&
+                        composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_note_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_note_row").performScrollTo()
+                    .assertTextContains(
+                        "The new copy was saved. Raavu couldn't check the earlier backup, now named $setAside1, so it may not open.",
+                        substring = false
+                    )
+                assertTrue(
+                    "Expected no backup_problem_row when new copy succeeded",
+                    composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isEmpty()
+                )
+
+                // 3. Round 3 Point 3 Case 5: Add a new reading so replace runs, simulate provider moving
+                //    today's copy to set-aside-2 and corrupting 1 byte on a failed replace -> Settings
+                //    shows the exact unconfirmed failure sentence (never "still safe")!
+                android.database.sqlite.SQLiteDatabase.openDatabase(
+                    seededDb.absolutePath,
+                    null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+                ).use { sqlDb ->
+                    sqlDb.execSQL(
+                        "INSERT OR REPLACE INTO samples (kind, ts, value) VALUES ('hr', '2026-11-16T10:30', 71.0)"
+                    )
+                }
+                val realLocal = LocalDirBackupFolderBridge(backupDir)
+                BackupAndRestoreHost.folderBridgeFactory = { _, _, _ ->
+                    object : BackupFolderCallbacks by realLocal {
+                        override fun replace(
+                            targetName: String,
+                            fromName: String,
+                            expectedOldDigest: String,
+                            expectedNewDigest: String,
+                            expectedNewBytes: Long,
+                            setAsideCandidates: Array<String>
+                        ): String {
+                            val srcFile = File(backupDir, targetName)
+                            val dstFile = File(backupDir, setAside2)
+                            assertTrue(srcFile.renameTo(dstFile))
+                            val corrupted = dstFile.readBytes()
+                            corrupted[corrupted.size - 1] = (corrupted[corrupted.size - 1].toInt() xor 0x33).toByte()
+                            dstFile.writeBytes(corrupted)
+                            return "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAside2"
+                        }
+                    }
+                }
+                composeRule.onNodeWithTag("backup_now_button").performScrollTo().performClick()
+                composeRule.waitUntil(35_000L) {
+                    !BackupAndRestoreHost.currentState().backupBusy &&
+                        composeRule.onAllNodesWithTag("backup_saving_row").fetchSemanticsNodes().isEmpty() &&
+                        composeRule.onAllNodesWithTag("backup_problem_row").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
+                    .assertTextContains(
+                        "The new backup couldn't be saved, and Raavu couldn't check today's earlier copy. Leave the files in your backups folder as they are.",
+                        substring = false
+                    )
+            }
+        } finally {
+            BackupAndRestoreHost.folderBridgeFactory = prevFactory
+        }
+    }
 }

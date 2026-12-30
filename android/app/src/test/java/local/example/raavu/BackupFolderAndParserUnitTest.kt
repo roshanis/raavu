@@ -1583,4 +1583,160 @@ class BackupFolderAndParserUnitTest {
         assertNotNull(local.moveOwnRenamedAside(todayName))
         assertArrayEquals(foreignBytes, File(dir, todayName).readBytes())
     }
+
+    @Test
+    fun round3Point5RollbackNeverDeletesDifferentFileAtSameAddressWhenMoveIsRefused() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val oldBytes = "original-backup-before-replace".toByteArray(StandardCharsets.UTF_8)
+        val newBytes = "new-backup-being-swapped-in".toByteArray(StandardCharsets.UTF_8)
+        val foreignBytes = "different-file-reusing-same-address".toByteArray(StandardCharsets.UTF_8)
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val oldDigest = sha256(oldBytes)
+        val newDigest = sha256(newBytes)
+        val setAsideCandidates = arrayOf(setAside1, "ring-phone-2026-11-16.set-aside-2.db.gz")
+
+        // 1. SafBackupFolderBridge: fake provider uses display name as documentId/handle (reuses address!).
+        //    Right after tmp renames to todayName, a different file replaces todayName at the EXACT SAME
+        //    documentId/handle, and the provider refuses the aborted move -> rollback MUST NOT delete it!
+        val pathDocs = LinkedHashMap<String, ByteArray>()
+        pathDocs[todayName] = oldBytes.copyOf()
+        pathDocs[tmpName] = newBytes.copyOf()
+        var deleteCalledOnToday = false
+        val pathOps = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> =
+                pathDocs.entries.map { (name, bytes) ->
+                    SafChildEntry(name, name, name, "application/octet-stream", bytes.size.toLong())
+                }
+            override fun queryDisplayName(handle: Any): String? =
+                if (pathDocs.containsKey(handle as String)) handle else null
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val from = handle as String
+                if (from == todayName && displayName.contains(".aborted-")) {
+                    // Provider refuses moving occupant aside!
+                    return null
+                }
+                val bytes = pathDocs.remove(from) ?: return null
+                if (from == tmpName && displayName == todayName) {
+                    // Different file takes the EXACT same address/handle immediately after swap!
+                    pathDocs[displayName] = foreignBytes.copyOf()
+                } else {
+                    pathDocs[displayName] = bytes
+                }
+                return displayName
+            }
+            override fun deleteDocument(handle: Any): Boolean {
+                val name = handle as String
+                if (name == todayName) deleteCalledOnToday = true
+                return pathDocs.remove(name) != null
+            }
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                pathDocs[handle as String]?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = pathDocs[handle as String]?.size?.toLong()
+        }
+        val saf = SafBackupFolderBridge(pathOps)
+        val safErr = saf.replace(
+            targetName = todayName,
+            fromName = tmpName,
+            expectedOldDigest = oldDigest,
+            expectedNewDigest = newDigest,
+            expectedNewBytes = newBytes.size.toLong(),
+            setAsideCandidates = setAsideCandidates
+        )
+        assertEquals("${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAside1", safErr)
+        assertFalse("SAF rollback must NEVER delete a file at todayName whose bytes don't match new copy", deleteCalledOnToday)
+        assertTrue("Different file at reused address must still exist", pathDocs.containsKey(todayName))
+        assertArrayEquals("Different file bytes must stay intact", foreignBytes, pathDocs[todayName])
+        assertArrayEquals("Earlier backup must stay visibly at set-aside-1", oldBytes, pathDocs[setAside1])
+
+        // 2. LocalDirBackupFolderBridge: all 99 .aborted-N.tmp names already exist (so move-aside cannot run),
+        //    and after swap target keeps the EXACT SAME inode/fileKey while holding different bytes ->
+        //    rollback MUST NOT call target.delete(); the file stays intact and old copy stays at set-aside-1!
+        val dir = tempFolder.newFolder("r3-p5-local-same-key")
+        for (i in 1..99) {
+            File(dir, ".$todayName.aborted-$i.tmp").writeBytes("taken".toByteArray())
+        }
+        val local = LocalDirBackupFolderBridge(dir)
+        assertNull(local.create(todayName, oldBytes))
+        assertNull(local.create(tmpName, newBytes))
+        local.onAfterSwapForTest = {
+            // Overwrite in place so inode/fileKey stays identical while bytes change!
+            java.io.RandomAccessFile(File(dir, todayName), "rw").use { raf ->
+                raf.setLength(0L)
+                raf.write(foreignBytes)
+            }
+        }
+        val localErr = local.replace(
+            targetName = todayName,
+            fromName = tmpName,
+            expectedOldDigest = oldDigest,
+            expectedNewDigest = newDigest,
+            expectedNewBytes = newBytes.size.toLong(),
+            setAsideCandidates = setAsideCandidates
+        )
+        assertEquals("${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$setAside1", localErr)
+        assertTrue("LocalDir rollback must NEVER delete a file by inode/fileKey alone", File(dir, todayName).isFile)
+        assertArrayEquals(foreignBytes, File(dir, todayName).readBytes())
+        assertArrayEquals(oldBytes, File(dir, setAside1).readBytes())
+    }
+
+    @Test
+    fun round3Point2SafReplaceSucceedsWithStaleColumnSizeAndRecoversFromLateDisplayNameAfterSwap() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val oldBytes = "old-backup-14b".toByteArray(StandardCharsets.UTF_8)
+        val newBytes = "new-10byte".toByteArray(StandardCharsets.UTF_8)
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val oldDigest = sha256(oldBytes)
+        val newDigest = sha256(newBytes)
+        val setAsideCandidates = arrayOf(setAside1)
+
+        // Stale COLUMN_SIZE (returns 14 for a 10-byte file) AND late queryDisplayName on swap -> still succeeds!
+        val docs = LinkedHashMap<String, Pair<String, ByteArray>>()
+        docs["doc-old"] = todayName to oldBytes.copyOf()
+        docs["doc-tmp"] = tmpName to newBytes.copyOf()
+        val ops = object : SafDocumentOps {
+            override fun queryChildren(): List<SafChildEntry> =
+                docs.entries.map { (id, pair) ->
+                    // Intentionally report stale oldBytes.size (14) for todayName!
+                    val reportedSize = if (pair.first == todayName) oldBytes.size.toLong() else pair.second.size.toLong()
+                    SafChildEntry(id, id, pair.first, "application/octet-stream", reportedSize)
+                }
+            override fun queryDisplayName(handle: Any): String? =
+                if (handle == "doc-tmp") tmpName else docs[handle as String]?.first
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val id = handle as String
+                val existing = docs[id] ?: return null
+                docs[id] = displayName to existing.second
+                return id
+            }
+            override fun deleteDocument(handle: Any): Boolean = docs.remove(handle as String) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                docs[handle as String]?.second?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = null
+        }
+        val saf = SafBackupFolderBridge(ops)
+        assertNull(
+            "SafBackupFolderBridge.replace must stream real bytes and succeed despite stale COLUMN_SIZE and late queryDisplayName",
+            saf.replace(
+                targetName = todayName,
+                fromName = tmpName,
+                expectedOldDigest = oldDigest,
+                expectedNewDigest = newDigest,
+                expectedNewBytes = newBytes.size.toLong(),
+                setAsideCandidates = setAsideCandidates
+            )
+        )
+        assertFalse("Old copy should be deleted after verified swap", docs.containsKey("doc-old"))
+        assertEquals(todayName, docs["doc-tmp"]?.first)
+        assertArrayEquals(newBytes, docs["doc-tmp"]?.second)
+    }
 }
