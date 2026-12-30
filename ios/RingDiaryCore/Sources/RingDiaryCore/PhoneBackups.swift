@@ -205,7 +205,7 @@ public enum PhoneBackupWording {
     public static let stopConfirm = "Stop backups"
     public static let stopCancel = "Cancel"
     public static let footerOn =
-        "Raavu saves a copy of this phone's ring history, with your tags, morning check-ins and experiments, in this folder each time you tap Back up now, one file per day. Another backup on the same day takes the place of that day's copy, and only if this phone made it and the new copy holds everything in it. Raavu never deletes anything in this folder. The copies are locked: only Raavu, with the key in your iCloud Keychain, can open them."
+        "Raavu saves a copy of this phone's ring history, with your tags, morning check-ins and experiments, in this folder each time you tap Back up now. A second backup on the same day takes the place of the first only if this phone made that one and the new copy has everything in it. Otherwise the first one stays. Raavu never deletes anything in this folder. The copies are locked: only Raavu, with the key in your iCloud Keychain, can open them."
 
     /// "Not yet"; "Today 07:45"; "Yesterday 07:45"; otherwise "17 Nov 07:45" (the day in the order of
     /// `locale`, the time as `ClockText` shows it). Days are those of `calendar`.

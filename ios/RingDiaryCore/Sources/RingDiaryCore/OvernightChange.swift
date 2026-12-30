@@ -1,6 +1,6 @@
 import Foundation
 
-/// One natural sentence or two on what changed overnight, next to the person's own usual, for the top of
+/// One to four short sentences on what changed overnight, next to the person's own usual, for the top of
 /// Today: "You slept 32 minutes longer than your usual. Your resting heart rate was on the lower side of
 /// your usual range." It reads numbers the app already shows (time asleep on the 28 days before, and the
 /// usual ranges of the readings) and changes no score. General wellness wording only: it says where a
