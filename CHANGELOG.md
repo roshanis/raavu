@@ -4,6 +4,15 @@ All notable changes to this project are recorded in this file. The layout follow
 
 ## Unreleased
 
+### Changed
+
+- **Good morning from 05:00.** Today's "Good morning" page now starts at 05:00, not at the wake-up time in Settings, 07:30 unless you changed it. Until then the page said "Good night". It still ends at 11:00. The starlings can come from 05:00 on too. The automatic syncs, the reminders, the widget, the Daily tags, the dream question and tonight's bedtime still go by your wake-up time.
+
+### Fixed
+
+- **Yesterday's scores for a moment in the morning.** Raavu open in the evening and opened again the next morning showed yesterday's scores as today's until it had read the new day. Now yesterday's page is dimmed until today's is there.
+- **"No sleep recorded" while the ring is still being read.** In the morning the Last night card says that the ring is syncing until the sync is over.
+
 ## 0.7.4 - 2026-12-29
 
 The fifteenth tagged release, a small one: what flies on Today can be seen again. Hold your finger on the number and choose "Fly again". No score changes, and no new request is sent to the ring.

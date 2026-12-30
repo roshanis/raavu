@@ -1209,7 +1209,8 @@ final class TodayPageTests: XCTestCase {
         let dbPath = tempDir.appendingPathComponent("sample-clock.db").path
         XCTAssertTrue(SampleDatabase.seed(atPath: dbPath, throughDay: "2026-11-17").ok)
 
-        let instantUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 23, minute: 30, timeZoneID: "UTC")
+        // 16:30 in Chicago and 04:00 the next day in Kolkata.
+        let instantUnix = try unixSeconds(year: 2026, month: 11, day: 16, hour: 22, minute: 30, timeZoneID: "UTC")
 
         let chicago = try XCTUnwrap(TodayPageBuilder.build(
             storageDir: tempDir.path, dbPath: dbPath, dayISO: "", timeZoneID: "America/Chicago",
@@ -1227,6 +1228,17 @@ final class TodayPageTests: XCTestCase {
         XCTAssertEqual(kolkata.todayIso, "2026-11-17")
         XCTAssertEqual(kolkata.moment, "night")
         XCTAssertTrue(kolkata.nightPageDefault)
+
+        // An hour later it is 05:00 in Kolkata: the morning starts, before the 07:30 wake-up time.
+        let fiveInKolkata = instantUnix + 3600
+        let kolkataMorning = try XCTUnwrap(TodayPageBuilder.build(
+            storageDir: tempDir.path, dbPath: dbPath, dayISO: "", timeZoneID: "Asia/Kolkata",
+            nowUnixSeconds: fiveInKolkata, momentNowUnixSeconds: fiveInKolkata,
+            use24HourClock: true, useImperialUnits: false, alwaysOpen: false
+        ).data)
+        XCTAssertEqual(kolkataMorning.todayIso, "2026-11-17")
+        XCTAssertEqual(kolkataMorning.moment, "morning")
+        XCTAssertFalse(kolkataMorning.nightPageDefault)
 
         let beforeMidnight = try unixSeconds(year: 2026, month: 11, day: 16, hour: 23, minute: 55, timeZoneID: "America/Chicago")
         let afterMidnight = try unixSeconds(year: 2026, month: 11, day: 17, hour: 0, minute: 5, timeZoneID: "America/Chicago")

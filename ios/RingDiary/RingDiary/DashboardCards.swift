@@ -874,6 +874,8 @@ struct LastNightCard: View {
     /// The wake-up time from Ring tab > Settings on today's page, nil on any other day: "Tonight's bedtime" shows only
     /// with it.
     var wakeMinute: Int? = nil
+    /// The ring is being read and may still bring this night, so without one the card doesn't ask to wear the ring yet.
+    var syncing = false
     /// The day this evening belongs to, with "Same order all day" on: that page has no Tonight card, so "Before you go
     /// to bed" opens from here.
     var evening: String? = nil
@@ -972,7 +974,8 @@ struct LastNightCard: View {
                     SleepTimesRow(day: page.iso, recorded: page.recordedNight)
                 }
             } else {
-                EmptyState("No sleep recorded for this night. Wear the ring to bed and sync in the morning.",
+                EmptyState(syncing ? "No sleep from this night yet. Your ring is syncing…"
+                               : "No sleep recorded for this night. Wear the ring to bed and sync in the morning.",
                            symbol: "moon.zzz")
             }
             if let balance = page.balance { sleepBalance(balance) }

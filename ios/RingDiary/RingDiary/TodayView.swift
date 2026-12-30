@@ -185,8 +185,29 @@ struct TodayView: View {
         var waiting = false
     }
 
+    /// Whether today's page is still the day before's: the app came back on a new day and the day list isn't read yet
+    /// (`TodayMoment.isOver`). By the clock that the moment is read from, so a page that stays open keeps its day.
+    private var todayIsOver: Bool {
+        guard !ring.isDemo, let today = dash.index?.today, dash.selected == today,
+              let clockDay = DashboardDates.wallDay(momentClock) else { return false }
+        return TodayMoment.isOver(today: today, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(momentClock))
+    }
+
+    /// The chosen day's page. Nil while it is read, and while today's is still the day before's.
+    private var currentPage: DayPage? { todayIsOver ? nil : dash.shownPage }
+
+    /// The new day is being read: neither did that fail, nor does a sync keep the data to itself.
+    private var readingNewDay: Bool { todayIsOver && !dash.failed && !dash.busy }
+
+    /// Coming back to the app reads the day list again (`refreshPhoneSummary` raises `phoneDataVersion`). A page that was in
+    /// front past midnight has no such read.
+    private func readNewDay() {
+        guard todayIsOver else { return }
+        dash.reload(store: ring.dashboardStore, data: PageData(version: ring.phoneDataVersion, stepsReadAt: ring.stepsReadAt))
+    }
+
     func shownMoment(now: Date) -> ShownMoment {
-        guard source == .ring, let index = dash.index, let page = dash.shownPage else { return ShownMoment() }
+        guard source == .ring, let index = dash.index, let page = currentPage else { return ShownMoment() }
         let isToday = page.iso == index.today
         let waiting = checkInWaits(day: page.iso, isToday: isToday,
                                    demoCheckIn: ring.isDemo && model.demoScreen == "checkin-first")
@@ -201,7 +222,7 @@ struct TodayView: View {
     /// mode, the night page, a page still loading, or today's check-in wait. Ask reads every night through
     /// today whichever day is shown, so the wait is today's own, not the shown page's.
     func askOffered(_ shown: ShownMoment) -> Bool {
-        guard source == .ring, let index = dash.index, dash.shownPage != nil, !privacyMode, !shown.nightPage
+        guard source == .ring, let index = dash.index, currentPage != nil, !privacyMode, !shown.nightPage
         else { return false }
         return !checkInWaits(day: index.today, isToday: true,
                              demoCheckIn: ring.isDemo && model.demoScreen == "checkin-first")
@@ -288,8 +309,8 @@ struct TodayView: View {
             .environment(\.colorScheme, shown.nightPage ? .dark : colorScheme)
             .toolbarColorScheme(shown.nightPage ? .dark : nil, for: .navigationBar, .tabBar)
             }
-            .onAppear { holdMoment() }
-            .onChange(of: dash.shownPage?.iso) { _, _ in holdMoment() }
+            .onAppear { holdMoment(); readNewDay() }
+            .onChange(of: dash.shownPage?.iso) { _, _ in holdMoment(); readNewDay() }
             // A sleep need chosen in Settings is the person's own choice, not a sync: once the page read
             // with it arrives, the moment is read again. A need changed by a sync still waits for the next open.
             .onChange(of: ring.ownSleepNeed) { _, _ in needChosen = true }
@@ -356,6 +377,7 @@ struct TodayView: View {
         if let index = dash.index {
             let shownDay = dash.selected ?? index.today
             let daySub: String? = {
+                if todayIsOver { return readingNewDay ? "Reading your ring data…" : nil }
                 if ring.isSyncing && shownDay == index.today, let stage = ring.syncStageLabel {
                     let long = DashboardWording.longDay(shownDay)
                     return DashboardWording.dayTitle(shownDay, today: index.today) == long ? stage : "\(long) · \(stage)"
@@ -367,13 +389,13 @@ struct TodayView: View {
             if !shown.nightPage {
                 DayHeader(dash: dash, store: ring.dashboardStore,
                           subtitle: daySub,
-                          updating: ring.isSyncing && shownDay == index.today,
+                          updating: readingNewDay || (ring.isSyncing && shownDay == index.today),
                           momentTitle: shown.title, momentSymbol: shown.symbol,
                           momentGlow: contrast == .increased ? nil : shown.tinted)
             }
             banners
             dreamQuestion
-            if let page = dash.shownPage {
+            if let page = currentPage {
                 dayCards(page, today: index.today, proxy: proxy)
                     .privacyCover(privacyMode)
                     .environment(\.pageInFront, nothingInFront)
@@ -391,7 +413,7 @@ struct TodayView: View {
             } else if dash.failed {
                 dayNotice(Self.readFailed, spinning: false)
             } else if let previous = dash.page {
-                // The chosen day is being read (a moment): the previous day stays in place, dimmed,
+                // The chosen day, or a new today, is being read (a moment): the previous day stays in place, dimmed,
                 // so the screen doesn't jump. VoiceOver skips it, so it is never read as this day.
                 dayCards(previous, today: index.today, proxy: proxy, live: false)
                     .privacyCover(privacyMode)
@@ -573,8 +595,8 @@ struct TodayView: View {
         guard let moment, moment == part, !ring.isDemo || ArrivalSample.isOn else { return nil }
         let held = DashboardDates.fixedNow ?? momentClock
         guard let clockDay = DashboardDates.wallDay(held),
-              let day = Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held),
-                                    wakeMinute: ring.wakeMinute) else { return nil }
+              let day = Arrival.day(page: page.iso, clockDay: clockDay, minuteOfDay: DashboardDates.nowMinute(held))
+        else { return nil }
         var now = Arrival.Moment(day: day, part: moment, known: known, reading: reading,
                                  moves: !reduceMotion && !PowerMode.shared.isLow, movesWhenAsked: !reduceMotion,
                                  inSight: nothingInFront && scenePhase == .active && !appCovered)
@@ -731,6 +753,7 @@ struct TodayView: View {
                 // The Ring tab's wake-up time, for today's bedtime line only. Open by itself in the morning.
                 FoldCard(key: "night", alwaysOpen: open || TodayMoment.nightOpens(moment)) {
                     LastNightCard(page: page, wakeMinute: isToday ? ring.wakeMinute : nil,
+                                  syncing: moment == .morning && nightMayCome,
                                   evening: isToday && sameOrderAllDay
                                       ? evening(page, today: today, minute: minute, now: now) : nil)
                 }

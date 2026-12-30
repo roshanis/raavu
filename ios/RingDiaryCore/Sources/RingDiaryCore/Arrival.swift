@@ -50,12 +50,14 @@ public enum Arrival: String, CaseIterable, Sendable {
     /// The last one that played ("2026-12-29 2"), in the app's settings. No list of days, and no count.
     public static let playedKey = "display.arrival-played"
 
-    /// The day an arrival belongs to, at one moment of the clock: after midnight and until the wake-up time still the evening
-    /// before, as for the tags. The page and the moment on it (`TodayMoment`) hold the same clock, so a night page that stays
-    /// open past the wake-up time keeps its day. Nil while the page is another day's than the clock's.
-    public static func day(page: String, clockDay: String, minuteOfDay: Int, wakeMinute: Int) -> String? {
+    /// The day an arrival belongs to, at one moment of the clock: after midnight and until the morning starts at 05:00 still the
+    /// evening before. The tags wait for the wake-up time; a "Good morning" before it would count as yesterday's then, which had
+    /// its starlings. The page and the moment on it (`TodayMoment`) hold the same clock, so a night page that stays open past
+    /// 05:00 keeps its day. Nil while the page is another day's than the clock's.
+    public static func day(page: String, clockDay: String, minuteOfDay: Int) -> String? {
         guard page == clockDay else { return nil }
-        return TagComparison.tagDay(page: page, today: clockDay, minuteOfDay: minuteOfDay, wakeMinute: wakeMinute).day
+        return TagComparison.tagDay(page: page, today: clockDay, minuteOfDay: minuteOfDay,
+                                    wakeMinute: TodayMoment.morningMinute).day
     }
 
     /// The time since the last picture, cut so that every swarm flies all of it (`Swarm.longestGap`): the number shows by the

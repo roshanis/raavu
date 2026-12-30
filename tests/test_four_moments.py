@@ -112,7 +112,8 @@ def test_codex_review_fixes_on_pr_162():
     for line in ["momentClock = Date()", "momentNeedDay = dash.shownPage?.iso",
                  "momentNeed = dash.shownPage?.balance?.needMinutes"]:
         assert line in hold, line
-    for line in [".onAppear { holdMoment() }", ".onChange(of: dash.shownPage?.iso) { _, _ in holdMoment() }",
+    for line in [".onAppear { holdMoment(); readNewDay() }",
+                 ".onChange(of: dash.shownPage?.iso) { _, _ in holdMoment(); readNewDay() }",
                  "if phase == .active { holdMoment() }"]:
         assert line in TODAY, line
     # Only holdMoment sets them (the other "momentClock = Date()" is the @State's first value).
@@ -197,16 +198,54 @@ def test_the_strong_moment_colour_belongs_to_the_header_and_its_text_stays_reada
     assert "momentGlow: contrast == .increased ? nil : shown.tinted)" in TODAY
 
 
-def test_the_afternoon_starts_at_eleven_in_the_rule_and_in_the_docs():
-    """The owner saw "Good morning" at 11:15 and asked for 11:00: one constant, and the docs say the same."""
+def test_the_morning_runs_from_five_to_eleven_in_the_docs_as_in_the_rule():
+    """The owner: "Morning can be any time after five am when the app is opened". And at 11:15 "Good morning" was too late.
+    What the rule does at each minute: TodayMomentTests."""
     rule = (CORE / "TodayMoment.swift").read_text()
+    assert "public static let morningMinute = 5 * 60" in rule
     assert "public static let dayMinute = 11 * 60" in rule
-    assert "now < dayMinute { return .morning }" in rule
     scores = (HERE / "docs/SCORES.md").read_text()
-    assert "- **Morning**: from the wake-up time to 11:00" in scores
+    assert "- **Morning**: from 05:00 to 11:00" in scores
     assert "- **Day**: from 11:00 to 18:00." in scores
-    assert "wake-up time to 11:00" in (HERE / "docs/IPHONE.md").read_text()
-    assert "Morning ends at 11:00 on Today" in (HERE / "CHANGELOG.md").read_text().split("## 0.4.1")[0]
+    assert "- **Night**: from 30 minutes after bedtime to 05:00." in scores
+    assert "belong to the day before until 05:00." in scores
+    assert 'in the morning (05:00 to 11:00, "Good morning")' in (HERE / "docs/IPHONE.md").read_text()
+    assert '"Good morning" from 05:00 with last night and Readiness' in (HERE / "README.md").read_text()
+    changes = (HERE / "CHANGELOG.md").read_text()
+    assert "Morning ends at 11:00 on Today" in changes.split("## 0.4.1")[0]
+    assert "Good morning from 05:00" in changes.split("## 0.7.4")[0]
+
+
+def test_yesterdays_page_is_never_shown_as_this_mornings():
+    """Codex's review of PR 286: opened again at 05:10, the app had yesterday's scores under "Good morning" until the new day
+    was read. When the day is over: TodayMomentTests."""
+    over = _body(TODAY, "private var todayIsOver")
+    # Never for a past day that is chosen, nor in sample mode, whose day is not the clock's.
+    assert "guard !ring.isDemo, let today = dash.index?.today, dash.selected == today," in over
+    # By the clock that the moment is held with, so a page that stays open keeps its day.
+    assert "DashboardDates.wallDay(momentClock)" in over and "DashboardDates.nowMinute(momentClock)" in over
+    assert "return TodayMoment.isOver(today: today, clockDay: clockDay, minuteOfDay:" in over
+    assert "private var currentPage: DayPage? { todayIsOver ? nil : dash.shownPage }" in TODAY
+    # The title and the cards go by that page. While it is read, the page before stays dimmed, as for any other day.
+    assert "let page = currentPage else { return ShownMoment() }" in _body(TODAY, "func shownMoment(")
+    content = _body(TODAY, "func phoneContent(")
+    assert "if let page = currentPage {" in content and "dash.shownPage" not in content
+    assert content.index("if let page = currentPage {") < content.index("} else if let previous = dash.page {")
+    # No "Reading…" beside the line that says it couldn't be read.
+    assert 'if todayIsOver { return readingNewDay ? "Reading your ring data…" : nil }' in content
+    assert "updating: readingNewDay || (" in content
+    assert "private var readingNewDay: Bool { todayIsOver && !dash.failed && !dash.busy }" in TODAY
+    # A page in front past midnight has no return to the app that would read the new day.
+    reread = _body(TODAY, "private func readNewDay(")
+    assert "guard todayIsOver else { return }" in reread and "dash.reload(store: ring.dashboardStore, data: PageData(" in reread
+
+
+def test_the_last_night_card_waits_for_the_sync_in_the_morning():
+    """Free Milk's review of PR 286: at 05:30 "Good morning" asked to wear the ring to bed while the ring was still being read."""
+    assert "syncing: moment == .morning && nightMayCome," in CARDS
+    card = _body(_code(APP / "DashboardCards.swift"), "struct LastNightCard")
+    assert 'EmptyState(syncing ? "No sleep from this night yet. Your ring is syncing…"' in card
+    assert ': "No sleep recorded for this night. Wear the ring to bed and sync in the morning.",' in card
 
 
 def test_the_afternoon_steps_card_draws_the_day_ribbon():
