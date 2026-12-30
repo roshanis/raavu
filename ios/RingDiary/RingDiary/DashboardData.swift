@@ -63,6 +63,8 @@ struct ScoreBlock: Sendable, Equatable {
     /// Contributors the insight names as outside their normal range (`Scores.flaggedParts`): always
     /// among the rows shown above "All contributors".
     let flagged: [String]
+    /// Readiness only: a note says "Check ring fit" (`Scores.asksAboutRingFit`).
+    let asksAboutRingFit: Bool
     /// Readiness only: how much of the score rests on readings, when part of its weight had none
     /// (`ScoreConfidence.readiness`).
     let confidence: ScoreConfidence?
@@ -70,7 +72,7 @@ struct ScoreBlock: Sendable, Equatable {
     let basis: ScoreBasis?
 
     init(score: Int?, parts: [ScorePart], insight: String, notes: [String: String] = [:],
-         methodTitle: String? = nil, method: [String] = [], flagged: [String] = [],
+         methodTitle: String? = nil, method: [String] = [], flagged: [String] = [], asksAboutRingFit: Bool = false,
          confidence: ScoreConfidence? = nil, basis: ScoreBasis? = nil) {
         self.score = score
         self.parts = parts.map { Part(name: $0.name, value: $0.value) }
@@ -80,6 +82,7 @@ struct ScoreBlock: Sendable, Equatable {
         self.methodTitle = methodTitle
         self.method = method
         self.flagged = flagged
+        self.asksAboutRingFit = asksAboutRingFit
         self.confidence = confidence
         self.basis = basis
     }
@@ -208,6 +211,7 @@ struct DayPage: Sendable, Equatable {
                                notes: d.rangeText, methodTitle: DashboardWording.readinessMethodTitle,
                                method: DashboardWording.readinessMethod,
                                flagged: Scores.flaggedParts(s.readiness.ranges),
+                               asksAboutRingFit: s.readiness.ranges.map { Scores.asksAboutRingFit($0.restingHR) } ?? false,
                                confidence: ScoreConfidence.readiness(score: s.readiness.score,
                                                                      parts: s.readiness.parts,
                                                                      calibrating: s.readiness.calibrating),

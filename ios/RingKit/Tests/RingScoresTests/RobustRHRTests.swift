@@ -38,6 +38,13 @@ final class RobustRHRTests: XCTestCase {
         let deepLowText = Scores.rangeText(.restingHR, deepLow) ?? ""
         XCTAssertTrue(deepLowText.hasPrefix("Lower than your usual range"), deepLowText)
         XCTAssertTrue(deepLowText.contains("Check ring fit if unexpected."), deepLowText)
+        XCTAssertTrue(Scores.asksAboutRingFit(deepLow))
+        XCTAssertFalse(Scores.asksAboutRingFit(slightLow))
+        // Just past the grace the points still round to 100, so the points can't say whether the note is there.
+        let justPast = Scores.normalRange(.restingHR, nights: [Double](repeating: 56.98, count: 7) + base)
+        XCTAssertEqual(justPast.points?.rounded(), 100)
+        XCTAssertTrue(Scores.asksAboutRingFit(justPast))
+        XCTAssertTrue(Scores.rangeText(.restingHR, justPast)?.contains("Check ring fit") == true)
 
         // Slightly above (62.5 = 1.5 half-widths above 61): 70 pts, "Slightly above"
         let slightHigh = Scores.normalRange(.restingHR, nights: [Double](repeating: 62.5, count: 7) + base)

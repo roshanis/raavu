@@ -85,9 +85,10 @@ def test_the_overnight_sentence_reads_only_what_the_page_already_has():
     assert "guard let dayISO, usualWindowLoaded, let day = trends.first" in cards
     # What held the score up comes from the parts of the score on the page (OvernightUnderReadinessTests, issue 241).
     assert "readiness: day.readiness == scores.first?.score ? day.readiness : nil,\n            parts: leadBlock?.parts.map { (name: $0.name, value: $0.value) } ?? []," in cards
-    assert "flagged: leadBlock?.flagged ?? [], basis: leadBlock?.basis," in cards
+    assert "flagged: leadBlock?.flagged ?? [], asksAboutRingFit: leadBlock?.asksAboutRingFit ?? false," in cards
+    assert "asksAboutRingFit: s.readiness.ranges.map { Scores.asksAboutRingFit($0.restingHR) } ?? false," in _code(APP / "DashboardData.swift")
     # Under "Learning your usual range: 7 of 28 nights" it says "your range so far".
-    assert "learning: learning != nil, day: dayISO," in cards
+    assert "basis: leadBlock?.basis, learning: learning != nil," in cards
     for name in ["OvernightChange.swift", "OvernightUnderReadiness.swift"]:
         change = _code(CORE / name)
         for word in ["import SQLite", "RingKit", "UserDefaults", "FileManager", "URLSession"]:

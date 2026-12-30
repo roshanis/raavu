@@ -20,9 +20,10 @@ final class OvernightUnderReadinessTests: XCTestCase {
 
     /// `slept`: minutes asleep, on a usual of 420.
     private func line(_ readiness: Int? = 97, parts: [(name: String, value: Int)]? = nil, flagged: [String] = [],
-                      basis: ScoreBasis? = nil, learning: Bool = false,
+                      asksAboutRingFit: Bool = false, basis: ScoreBasis? = nil, learning: Bool = false,
                       slept: Int? = 420, rest: R? = nil, hrv: R? = nil, temperature: R? = nil) -> String? {
-        OvernightChange.sentence(readiness: readiness, parts: parts ?? goodParts, flagged: flagged, basis: basis,
+        OvernightChange.sentence(readiness: readiness, parts: parts ?? goodParts, flagged: flagged,
+                                 asksAboutRingFit: asksAboutRingFit, basis: basis,
                                  learning: learning, day: "2026-11-29", asleepMinutes: slept,
                                  nights: (20...28).map { .init(iso: "2026-11-\($0)", asleepMinutes: 420) },
                                  restingHR: rest ?? none, hrv: hrv ?? none, temperature: temperature ?? none)
@@ -43,13 +44,11 @@ final class OvernightUnderReadinessTests: XCTestCase {
         XCTAssertEqual(line(rest: usualRest, hrv: highHRV, temperature: warm),
                        asUsual + "Your HRV was above your usual range, usually the better direction. "
                            + "Your skin temperature was above your usual range.")
-        // An average so low that it costs points: the card says "Check ring fit", so this doesn't say "better".
-        let costly = [(name: "resting_hr", value: 87)] + goodParts.dropFirst()
-        XCTAssertEqual(line(parts: costly, basis: averages, rest: lowRest),
+        // The card says "Check ring fit" about an average that is far too low, so this doesn't say "better".
+        XCTAssertEqual(line(asksAboutRingFit: true, basis: averages, rest: lowRest),
                        asUsual + "Your resting heart rate was below your usual range.")
-        // The same points for an average that is too high: last night's lower one is the better direction.
-        XCTAssertEqual(line(parts: costly, flagged: ["resting_hr"], basis: averages, rest: lowRest),
-                       asUsual + "Your resting heart rate was below your usual range, usually the better direction.")
+        XCTAssertEqual(line(asksAboutRingFit: true, basis: averages, hrv: highHRV),
+                       asUsual + "Your HRV was above your usual range, usually the better direction.")
         // Inside the range nothing is better or worse.
         XCTAssertEqual(line(rest: R(value: 56.5, usual: 53...57), hrv: usualHRV),
                        asUsual + "Your resting heart rate was on the higher side of your usual range.")
@@ -140,8 +139,9 @@ final class OvernightUnderReadinessTests: XCTestCase {
         XCTAssertEqual(line(91, parts: [("resting_hr", 80), ("hrv", 85), ("temperature", 100), ("sleep", 100)], slept: 345),
                        "You slept 1 hour 15 minutes less than your usual.")
         // Nor an average that the card explains with "Check ring fit".
-        XCTAssertEqual(line(85, parts: [("resting_hr", 97), ("hrv", 70), ("sleep", 80)], basis: averages, slept: 378),
-                       "You slept 42 minutes less than your usual.")
+        XCTAssertEqual(line(99, asksAboutRingFit: true, basis: averages, slept: 378),
+                       "Your skin temperature and 7-night average of HRV held Readiness up. "
+                           + "You slept 42 minutes less than your usual.")
         // An average that the Readiness card calls off its usual range isn't named, however little it lost.
         XCTAssertEqual(line(97, flagged: ["hrv"], basis: averages, slept: 378),
                        "Your skin temperature and 7-night average of resting heart rate held Readiness up. "

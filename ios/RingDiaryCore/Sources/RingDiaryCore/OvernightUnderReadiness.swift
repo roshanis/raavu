@@ -9,9 +9,11 @@ import Foundation
 /// better one. No score changes.
 extension OvernightChange {
     /// `flagged`: the parts that the Readiness card names as outside their usual range (`ScoreBlock.flagged`).
+    /// `asksAboutRingFit`: that card says so, for a 7-night resting heart rate far below its range.
     /// `learning`: the line above counts the nights learned, so there is no usual range to name yet.
-    public static func sentence(readiness: Int?, parts: [(name: String, value: Int)], flagged: [String], basis: ScoreBasis?,
-                                learning: Bool, day: String, asleepMinutes: Int?, nights: [Night],
+    public static func sentence(readiness: Int?, parts: [(name: String, value: Int)], flagged: [String],
+                                asksAboutRingFit: Bool, basis: ScoreBasis?, learning: Bool,
+                                day: String, asleepMinutes: Int?, nights: [Night],
                                 restingHR: Reading, hrv: Reading, temperature: Reading) -> String? {
         let none = Reading(value: nil, usual: nil)
         // `off`: a higher resting heart rate or a lower HRV; nil in the middle of its range.
@@ -21,9 +23,6 @@ extension OvernightChange {
         ]
         let outside = heart.filter { $0.place?.isOutside == true }
         let temperatureIsOutside = temperature.place?.isOutside == true
-        // A 7-night resting heart rate so far below its range that it costs points: the card says "Check ring fit" then.
-        let restingIsTooLow = isAverage("resting_hr", basis) && !flagged.contains("resting_hr")
-            && parts.contains { $0.name == "resting_hr" && $0.value < 100 }
         var lines: [String] = []
         // For each thing the lines name, whether it was off.
         var named: [Bool] = []
@@ -34,7 +33,8 @@ extension OvernightChange {
             named.append(minutes <= -sameMinutes)
         }
         if outside.count == 1, let one = outside.first {
-            let noDirection = one.part == "resting_hr" && one.off == false && restingIsTooLow
+            // A low heart rate isn't "better" beside "Check ring fit".
+            let noDirection = one.part == "resting_hr" && one.off == false && asksAboutRingFit
             lines.append("Your \(one.name) was \(one.place == .above ? "above" : "below") your usual range"
                 + (noDirection ? "." : ", usually the \(one.off == true ? "less good" : "better") direction."))
         } else if outside.count == 2, let line = readingLine(restingHR: restingHR, hrv: hrv, temperature: none) {
@@ -56,7 +56,7 @@ extension OvernightChange {
         // What these lines or the Readiness card call off isn't also what held the score up.
         let offLastNight = heart.filter { $0.off == true && !isAverage($0.part, basis) }.map(\.part)
         let notGood = flagged + offLastNight + (temperatureIsOutside ? ["temperature"] : [])
-            + (restingIsTooLow ? ["resting_hr"] : [])
+            + (asksAboutRingFit ? ["resting_hr"] : [])
         let candidates = parts.filter { !notGood.contains($0.name) }
         if !named.contains(false), let line = heldUp(readiness: readiness, parts: candidates, basis: basis) {
             lines.insert(line, at: 0)

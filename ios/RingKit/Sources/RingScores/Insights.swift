@@ -103,12 +103,11 @@ extension Scores {
             if kind == .restingHR && status.state != .within {
                 let half = (status.half ?? 0) > 0 ? status.half! : (high - low) / 2.0
                 if status.state == .below {
-                    let dist = half > 0 ? (low - avg7) / half : 0.0
-                    if dist <= rangeLowRHRGrace {
-                        word = "Slightly below"
-                    } else {
+                    if asksAboutRingFit(status) {
                         word = "Lower than"
                         suffix = ". Check ring fit if unexpected."
+                    } else {
+                        word = "Slightly below"
                     }
                 } else {
                     let dist = half > 0 ? (avg7 - high) / half : 0.0
@@ -130,6 +129,14 @@ extension Scores {
             if status.method == .fourteenDay { text += rangeUntil }
             return text
         }
+    }
+
+    /// A resting heart rate average so far below its normal range that `rangeText` says "Check ring fit".
+    public static func asksAboutRingFit(_ restingHR: NormalRangeStatus) -> Bool {
+        guard restingHR.state == .below, let avg7 = restingHR.avg7, let low = restingHR.low, let high = restingHR.high
+        else { return false }
+        let half = (restingHR.half ?? 0) > 0 ? restingHR.half! : (high - low) / 2.0
+        return half > 0 && (low - avg7) / half > rangeLowRHRGrace
     }
 
     static let readinessNames: [String: String] = [
