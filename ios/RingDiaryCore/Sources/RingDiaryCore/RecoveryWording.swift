@@ -43,6 +43,7 @@ public enum RecoveryCodeWording {
     public static func check(group: Int, of count: Int) -> String {
         "Look at the code where you saved it, and type group \(group) of \(count)."
     }
+    /// Under the field.
     public static let field = "4 letters or digits"
     public static let checkButton = "Check"
     public static let again = "Show the code again"
@@ -50,6 +51,9 @@ public enum RecoveryCodeWording {
 
     // MARK: typing it
 
+    /// In an empty field: short, because iOS cuts it off at the largest text sizes.
+    public static let placeholder = "Code"
+    /// Under the field.
     public static let codeField = "28 letters and digits"
     public static func length(_ count: Int, of all: Int) -> String {
         "A recovery code has \(all) letters and digits. This one has \(count)."
@@ -136,7 +140,7 @@ public enum RestoreWording {
     // MARK: going on with the folder
 
     public static let keepFolder = "Go on saving backups in this folder"
-    public static let keepFolderNote = 
+    public static let keepFolderNote =
         "Raavu then saves a copy there once a day, after a sync. If another phone saves its backups there, that one stops."
     /// After the restore, when the folder couldn't be taken over. `why` is the folder's own line.
     public static func folderNotKept(_ why: String) -> String { "Raavu doesn't save new backups in that folder. \(why)" }

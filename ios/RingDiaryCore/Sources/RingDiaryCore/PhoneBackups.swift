@@ -284,15 +284,15 @@ public enum PhoneBackupWording {
     public static let stopMessage = "Copies already in the folder stay there. You can delete them in the Files app."
     public static let stopConfirm = "Stop backups"
     public static let stopCancel = "Cancel"
-    private static let whatIsSaved =
-        "saves a copy of this phone's ring history, with your tags, morning check-ins, experiments and corrected sleep times, in this folder, unless nothing has changed since the last one. Dreams and settings aren't in it. A second copy on the same day takes the place of the first only if this phone made or restored that one and the new one has everything in it, your answers unchanged. Otherwise the first one stays."
+    private static let whatIsIn =
+        "Each copy holds this phone's ring history, with your tags, morning check-ins, experiments and corrected sleep times. Dreams and settings aren't in it."
     private static let locked = "The copies are locked: Raavu opens them with the key in your keychain or with your recovery code."
-    /// With "Back up once a day" off.
+    /// With "Back up once a day" off. The finer rules are in docs/IPHONE.md.
     public static let footerOn =
-        "Each time you tap Back up now, Raavu \(whatIsSaved) Raavu never deletes anything in this folder. \(locked)"
-    /// With "Back up once a day" on.
+        "\(whatIsIn) A second copy on the same day replaces the first only if everything in the first is in the second too. Raavu deletes nothing else in this folder. \(locked)"
+    /// With "Back up once a day" on (promise D10).
     public static let footerOnDaily =
-        "Once a day after a sync, and each time you tap Back up now, Raavu \(whatIsSaved) Raavu deletes an old copy only if this phone made it, nobody has changed the file, and nothing in it is missing from the newest copy, apart from answers you have changed since. It deletes nothing else in this folder. \(locked)"
+        "\(whatIsIn) Raavu deletes a copy only if this phone made or restored it and everything in it is also in the newest one, apart from answers you have changed since. \(locked)"
 
     public static let daily = "Back up once a day"
     public static let dailyNote =

@@ -13,6 +13,8 @@ final class RecoveryWordingTests: XCTestCase {
         XCTAssertEqual(RecoveryCodeWording.wrong(group: 3), "That isn't group 3. Look at the code again.")
         XCTAssertEqual(RecoveryCodeWording.length(27, of: 28), "A recovery code has 28 letters and digits. This one has 27.")
         XCTAssertEqual(RecoveryCodeWording.unknownSign("U"), "\"U\" is never part of a recovery code. Check that letter or digit.")
+        // About ten signs of the field's font fit at the largest text size.
+        XCTAssertLessThanOrEqual(RecoveryCodeWording.placeholder.count, 9)
     }
 
     func testWhoseCopyItIs() {
@@ -47,6 +49,7 @@ final class RecoveryWordingTests: XCTestCase {
         ]
         texts += [
             RecoveryCodeWording.again, RecoveryCodeWording.wrong(group: 1), RecoveryCodeWording.codeField,
+            RecoveryCodeWording.placeholder,
             RecoveryCodeWording.length(3, of: 28), RecoveryCodeWording.unknownSign("U"), RecoveryCodeWording.mistyped,
             RecoveryCodeWording.otherBackups, RecoveryCodeWording.notThisOne, RecoveryCodeWording.notKept,
             RestoreWording.startTitle, RestoreWording.noBackup, RestoreWording.chooseFolder,

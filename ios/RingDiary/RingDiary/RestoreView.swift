@@ -75,7 +75,7 @@ struct RestoreView: View {
 
     @ViewBuilder private var code: some View {
         SetupText(RestoreWording.code)
-        CodeField(prompt: RecoveryCodeWording.codeField, text: $typed)
+        CodeField(note: RecoveryCodeWording.codeField, text: $typed)
         SetupNote(RestoreWording.codeWait)
         otherCopies
     }
@@ -159,17 +159,23 @@ struct RestoreView: View {
     }
 }
 
-/// Where a recovery code, or a part of it, is typed.
+/// Where a recovery code, or a part of it, is typed. `note` says how long it is, under the field: there it wraps at large
+/// text sizes and stays while the person types.
 struct CodeField: View {
-    let prompt: String
+    let note: String
     @Binding var text: String
 
     var body: some View {
-        TextField(prompt, text: $text, axis: .vertical)
-            .font(.body.monospaced())
-            .textInputAutocapitalization(.characters)
-            .autocorrectionDisabled()
-            .privacySensitive()
-            .dashCard()
+        VStack(alignment: .leading, spacing: Space.s) {
+            TextField(RecoveryCodeWording.placeholder, text: $text, axis: .vertical)
+                .font(.body.monospaced())
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .privacySensitive()
+                .dashCard()
+                .accessibilityHint(note)
+            SetupNote(note)
+                .accessibilityHidden(true)
+        }
     }
 }

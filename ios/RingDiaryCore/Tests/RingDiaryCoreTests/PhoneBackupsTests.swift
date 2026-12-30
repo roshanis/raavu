@@ -362,23 +362,19 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertEqual(PhoneBackupWording.stopConfirm, "Stop backups")
         XCTAssertEqual(PhoneBackupWording.stopCancel, "Cancel")
         XCTAssertEqual(PhoneBackupWording.footerOn, """
-            Each time you tap Back up now, Raavu saves a copy of this phone's ring history, with your tags, morning \
-            check-ins, experiments and corrected sleep times, in this folder, unless nothing has changed since the last \
-            one. Dreams and settings aren't in it. A second copy on the same day takes the place of the first only if \
-            this phone made or restored that one and the new one has everything in it, your answers unchanged. Otherwise \
-            the first one stays. Raavu never deletes anything in this folder. The copies are locked: Raavu opens them \
-            with the key in your keychain or with your recovery code.
+            Each copy holds this phone's ring history, with your tags, morning check-ins, experiments and corrected \
+            sleep times. Dreams and settings aren't in it. A second copy on the same day replaces the first only if \
+            everything in the first is in the second too. Raavu deletes nothing else in this folder. The copies are \
+            locked: Raavu opens them with the key in your keychain or with your recovery code.
             """)
         XCTAssertEqual(PhoneBackupWording.footerOnDaily, """
-            Once a day after a sync, and each time you tap Back up now, Raavu saves a copy of this phone's ring history, \
-            with your tags, morning check-ins, experiments and corrected sleep times, in this folder, unless nothing has \
-            changed since the last one. Dreams and settings aren't in it. A second copy on the same day takes the place \
-            of the first only if this phone made or restored that one and the new one has everything in it, your answers \
-            unchanged. Otherwise the first one stays. Raavu deletes an old copy only if this phone made it, nobody has \
-            changed the file, and nothing in it is missing from the newest copy, apart from answers you have changed \
-            since. It deletes nothing else in this folder. The copies are locked: Raavu opens them with the key in your \
-            keychain or with your recovery code.
+            Each copy holds this phone's ring history, with your tags, morning check-ins, experiments and corrected \
+            sleep times. Dreams and settings aren't in it. Raavu deletes a copy only if this phone made or restored it \
+            and everything in it is also in the newest one, apart from answers you have changed since. The copies are \
+            locked: Raavu opens them with the key in your keychain or with your recovery code.
             """)
+        // On an iPhone these stand under eight rows, so they stay short.
+        for text in [PhoneBackupWording.footerOn, PhoneBackupWording.footerOnDaily] { XCTAssertLessThan(text.count, 420, text) }
         XCTAssertEqual(PhoneBackupWording.daily, "Back up once a day")
         XCTAssertEqual(PhoneBackupWording.dailyNote, """
             After a sync, while Raavu is open. Raavu then clears out its old copies: the newest 7 stay, and one a week \

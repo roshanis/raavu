@@ -26,9 +26,9 @@ struct RecoveryCodeSheet: View {
             case .code(let code): page(of: code)
             case .check(_, let group):
                 SetupText(RecoveryCodeWording.check(group: group + 1, of: BackupRecoveryCode.groupCount))
-                CodeField(prompt: RecoveryCodeWording.field, text: $typed)
+                CodeField(note: RecoveryCodeWording.field, text: $typed)
             case .typing:
-                CodeField(prompt: RecoveryCodeWording.codeField, text: $typed)
+                CodeField(note: RecoveryCodeWording.codeField, text: $typed)
             }
         } buttons: {
             buttons
