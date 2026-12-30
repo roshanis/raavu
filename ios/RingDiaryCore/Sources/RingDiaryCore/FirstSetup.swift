@@ -144,8 +144,9 @@ public enum FirstSetup {
 
     /// While the tapped ring is connected to, and while its first sync runs on a ring iOS hasn't paired yet.
     public static let pairing = "If your iPhone asks to pair the ring, tap Pair."
-    /// While the tapped ring is connected to: lets it go and brings the list back. Letting go can take a few seconds.
+    /// While the tapped ring is connected to: lets it go and brings the list back.
     public static let cancel = "Cancel"
+    /// In place of "Connecting to …" after that tap: letting go can take a few seconds.
     public static let stopping = "Stopping…"
     /// The title in place of "Get your ring ready" while Raavu isn't allowed to use Bluetooth.
     public static let allowBluetooth = "Allow Bluetooth first"

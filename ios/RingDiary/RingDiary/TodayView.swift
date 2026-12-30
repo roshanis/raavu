@@ -16,15 +16,17 @@ struct MainTabs: View {
     @State var tab: AppTab = .today
     /// Experiments and habits, opened from its line on Today.
     @State var showExperiments = false
-    /// The tab whose gear opened Settings, over that tab's page; nil while it is closed. One Settings page at a time.
+    /// The tab whose gear opened Settings, over that tab's page; nil while it is closed. Settings belongs to no tab, so
+    /// going to another one closes it.
     @State private var settingsTab: AppTab?
     @State private var news: [Feature] = []
     @State private var showingNews = false
     @AppStorage(CheckInFirst.openDayKey) private var scoresOpenDay = ""
     @Environment(\.scenePhase) private var scenePhase
 
-    /// Trends and the Ring tab aren't covered for the check-in: a check-in after them is not before the score.
-    private func noteOtherTab() {
+    /// Trends, the Ring tab and Settings (its file with all your days holds the scores) aren't covered for the check-in: a
+    /// check-in after them is not before the score.
+    private func noteOpenPage() {
         if !model.isDemo, let day = DashboardDates.wallDay(Date()) { scoresOpenDay = CheckInFirst.noted(day, was: scoresOpenDay) }
     }
 
@@ -35,6 +37,7 @@ struct MainTabs: View {
                dash.days.contains(today) {
                 dash.choose(today, store: ring.dashboardStore)
             }
+            if next != tab { settingsTab = nil }
             tab = next
         })
     }
@@ -84,19 +87,20 @@ struct MainTabs: View {
         .onChange(of: ring.requestedTab, initial: true) { _, requested in
             guard let requested else { return }
             if requested == .today { showExperiments = false }
-            if requested == settingsTab { settingsTab = nil }
+            settingsTab = nil
             tab = requested
             ring.requestedTab = nil
         }
         // Coming from another tab counts as well: it may have been open since the day before.
-        .onChange(of: tab) { _, _ in noteOtherTab() }
-        .onChange(of: scenePhase) { _, _ in if tab != .today { noteOtherTab() } }
+        .onChange(of: tab) { _, _ in noteOpenPage() }
+        .onChange(of: settingsTab) { _, _ in noteOpenPage() }
+        .onChange(of: scenePhase) { _, _ in if tab != .today || settingsTab == .today { noteOpenPage() } }
         // A tap on the home screen widget: Today, on the day the tile showed. Opening the app this way runs
         // exactly what opening it from its icon runs; no sync rule changes.
         .onOpenURL { url in
             guard WidgetShare.opensToday(url) else { return }
             showExperiments = false
-            if settingsTab == .today { settingsTab = nil }
+            settingsTab = nil
             tab = .today
             dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)
         }
@@ -242,8 +246,7 @@ struct TodayView: View {
     /// For `CheckInFirst.order`.
     private var openDay: String? {
         CheckInFirst.openDay(source: TodaySource.shown(source, problem: ring.syncProblem), clockDay: DashboardDates.wallDay(Date()),
-                             today: dash.index?.today, selected: dash.selected, asking: asking || showingSettings,
-                             summary: ring.phoneSummary != nil,
+                             today: dash.index?.today, selected: dash.selected, asking: asking, summary: ring.phoneSummary != nil,
                              waits: { checkInWaits(day: $0, isToday: true) })
     }
 

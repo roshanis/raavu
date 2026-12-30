@@ -7,8 +7,8 @@ public enum HelpWording {
     public static let title = "Help and feedback"
 
     public static let emailTitle = "Email us"
-    /// The company's public address, for everyone who uses Raavu. The only email address in the repository
-    /// (tests/test_repo_privacy.py names it).
+    /// The company's public address, for everyone who uses Raavu. It is the one real address allowed in the repository
+    /// (AGENTS.md, "Content rules"; tests/test_repo_privacy.py names it).
     public static let email = "info@missiontheorylabs.com"
     /// Only the subject is filled in: what a person writes, and whether they add the result of Check setup, is up to them.
     public static let emailLink = URL(string: "mailto:\(email)?subject=Raavu")!

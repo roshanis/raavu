@@ -34,6 +34,7 @@ PRIVACY_SECTION = [
     "It writes nothing else: no heart rate, HRV, blood oxygen, skin temperature, calories or distance, and no name, "
     "ring name or ring address.",
     'Each entry names the device only as "Ring", model "R09".',
+    "Entries sent before 0.7.6 can still name the ring's maker until they are replaced or removed.",
     "The entries of a night also carry the phone's time zone name, such as Europe/London, as Apple recommends for "
     "sleep.",
     "Sending never reads from Health. It writes only while the app is open.",

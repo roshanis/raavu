@@ -113,24 +113,25 @@ struct RingSettingsSection: View {
                 } label: {
                     Label(NearbyWording.entry, systemImage: "wave.3.right")
                 }
-                NavigationLink {
-                    WearingPage()
-                } label: {
-                    Label(FirstSetup.wearTitle, systemImage: "hand.point.up.left")
-                }
+            }
+            // Also before a ring is chosen: "What Raavu can do" sends everyone here for it.
+            NavigationLink {
+                WearingPage()
+            } label: {
+                Label(FirstSetup.wearTitle, systemImage: "hand.point.up.left")
             }
             if ring.isFinding {
                 HStack(spacing: Space.s) {
                     ProgressView()
                     if let tapped = ring.connectingTo {
-                        Text(RingWording.connecting(to: tapped.name)).foregroundStyle(Ink.secondary)
+                        Text(ring.stopsConnecting ? FirstSetup.stopping : RingWording.connecting(to: tapped.name)).foregroundStyle(Ink.secondary)
                     } else {
                         Text("Looking for rings…").foregroundStyle(Ink.secondary)
                     }
                 }
                 .accessibilityElement(children: .combine)
                 if ring.connectingTo != nil {
-                    Button(ring.stopsConnecting ? FirstSetup.stopping : FirstSetup.cancel) { ring.stopConnecting() }
+                    Button(FirstSetup.cancel) { ring.stopConnecting() }
                         .disabled(ring.stopsConnecting)
                 }
             }

@@ -619,7 +619,7 @@ def test_a_widget_tap_opens_today_on_its_day():
     assert (".onOpenURL { url in\n"
             "            guard WidgetShare.opensToday(url) else { return }\n"
             "            showExperiments = false\n"
-            "            if settingsTab == .today { settingsTab = nil }\n"
+            "            settingsTab = nil\n"
             "            tab = .today\n"
             "            dash.open(day: WidgetShare.requestedDay(url), store: ring.dashboardStore)\n"
             "        }\n") in main
