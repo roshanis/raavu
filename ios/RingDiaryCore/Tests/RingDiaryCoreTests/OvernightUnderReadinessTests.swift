@@ -119,22 +119,29 @@ final class OvernightUnderReadinessTests: XCTestCase {
             OvernightChange.heldUp(readiness: score, parts: parts, basis: basis)
         }
         XCTAssertEqual(held(90, [("resting_hr", 84), ("hrv", 92), ("sleep", 95), ("activity_balance", 100)]),
-                       "Your Sleep score and HRV held Readiness up.")
+                       "Your HRV and activity balance held Readiness up.")
         // The average stands last, so "and" can't read as part of it.
         XCTAssertEqual(held(90, [("resting_hr", 84), ("hrv", 100), ("sleep", 92), ("activity_balance", 100)], averages),
-                       "Your Sleep score and 7-night average of HRV held Readiness up.")
+                       "Your activity balance and 7-night average of HRV held Readiness up.")
         XCTAssertEqual(held(90, [("resting_hr", 95), ("hrv", 70), ("temperature", 100), ("sleep", 80)]),
                        "Your resting heart rate and skin temperature held Readiness up.")
         XCTAssertEqual(held(86, [("resting_hr", 95), ("hrv", 70), ("sleep", 80)]), "Your resting heart rate held Readiness up.")
         // As high as the score can be a rounded part that pulled it down: without this Sleep the score was 96.
         XCTAssertEqual(held(95, [("resting_hr", 87), ("hrv", 100), ("temperature", 100), ("sleep", 95)]),
                        "Your HRV and skin temperature held Readiness up.")
-        XCTAssertEqual(held(85, [("hrv", 85), ("sleep", 86)]), "Your Sleep score held Readiness up.")
+        XCTAssertNil(held(85, [("hrv", 85), ("sleep", 86)]))
         // A full score has nothing higher.
         XCTAssertEqual(held(100, [("resting_hr", 100), ("hrv", 100), ("sleep", 100)]),
                        "Your resting heart rate and HRV held Readiness up.")
         // Before the usual range is known a part is last night's own reading, so not one that the sentence calls off.
-        XCTAssertEqual(line(85, parts: [("hrv", 88), ("sleep", 86)], slept: 378, hrv: lowHRV)?.contains("Your Sleep score held"), true)
+        XCTAssertEqual(line(85, parts: [("resting_hr", 90), ("hrv", 88), ("sleep", 80)], slept: nil, hrv: lowHRV)?
+            .hasPrefix("Your resting heart rate held Readiness up. "), true)
+        // Nor a Sleep score that is still high after a night called short.
+        XCTAssertEqual(line(91, parts: [("resting_hr", 80), ("hrv", 85), ("temperature", 100), ("sleep", 100)], slept: 345),
+                       "You slept 1 hour 15 minutes less than your usual.")
+        // Nor an average that the card explains with "Check ring fit".
+        XCTAssertEqual(line(85, parts: [("resting_hr", 97), ("hrv", 70), ("sleep", 80)], basis: averages, slept: 378),
+                       "You slept 42 minutes less than your usual.")
         // An average that the Readiness card calls off its usual range isn't named, however little it lost.
         XCTAssertEqual(line(97, flagged: ["hrv"], basis: averages, slept: 378),
                        "Your skin temperature and 7-night average of resting heart rate held Readiness up. "

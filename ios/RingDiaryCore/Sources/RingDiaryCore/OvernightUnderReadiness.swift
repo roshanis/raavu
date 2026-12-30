@@ -21,6 +21,9 @@ extension OvernightChange {
         ]
         let outside = heart.filter { $0.place?.isOutside == true }
         let temperatureIsOutside = temperature.place?.isOutside == true
+        // A 7-night resting heart rate so far below its range that it costs points: the card says "Check ring fit" then.
+        let restingIsTooLow = isAverage("resting_hr", basis) && !flagged.contains("resting_hr")
+            && parts.contains { $0.name == "resting_hr" && $0.value < 100 }
         var lines: [String] = []
         // For each thing the lines name, whether it was off.
         var named: [Bool] = []
@@ -31,11 +34,9 @@ extension OvernightChange {
             named.append(minutes <= -sameMinutes)
         }
         if outside.count == 1, let one = outside.first {
-            // Not "better" beside the card's "Check ring fit": a 7-night average so far below its range that it costs points.
-            let tooLow = one.part == "resting_hr" && one.off == false && isAverage(one.part, basis)
-                && !flagged.contains(one.part) && parts.contains { $0.name == one.part && $0.value < 100 }
+            let noDirection = one.part == "resting_hr" && one.off == false && restingIsTooLow
             lines.append("Your \(one.name) was \(one.place == .above ? "above" : "below") your usual range"
-                + (tooLow ? "." : ", usually the \(one.off == true ? "less good" : "better") direction."))
+                + (noDirection ? "." : ", usually the \(one.off == true ? "less good" : "better") direction."))
         } else if outside.count == 2, let line = readingLine(restingHR: restingHR, hrv: hrv, temperature: none) {
             lines.append(line)
         }
@@ -52,11 +53,11 @@ extension OvernightChange {
             }
         }
         guard !lines.isEmpty else { return nil }
-        // What the Readiness card or last night's own reading calls off isn't also what held the score up.
-        let candidates = parts.filter { part in
-            !flagged.contains(part.name) && !(temperatureIsOutside && part.name == "temperature")
-                && !(heart.contains { $0.part == part.name && $0.off == true } && !isAverage(part.name, basis))
-        }
+        // What these lines or the Readiness card call off isn't also what held the score up.
+        let offLastNight = heart.filter { $0.off == true && !isAverage($0.part, basis) }.map(\.part)
+        let notGood = flagged + offLastNight + (temperatureIsOutside ? ["temperature"] : [])
+            + (restingIsTooLow ? ["resting_hr"] : [])
+        let candidates = parts.filter { !notGood.contains($0.name) }
         if !named.contains(false), let line = heldUp(readiness: readiness, parts: candidates, basis: basis) {
             lines.insert(line, at: 0)
         }
@@ -64,17 +65,20 @@ extension OvernightChange {
         return learning ? text.replacingOccurrences(of: "your usual range", with: "your range so far") : text
     }
 
-    /// "Your Sleep score and 7-night average of HRV held Readiness up.": one or two parts that are higher than the score
-    /// (or full), those that gave the most points. Nil below 85, and when none of the three large parts is the first.
+    /// "Your HRV and 7-night average of resting heart rate held Readiness up.": one or two parts that are higher than the
+    /// score (or full), those that gave the most points. Nil below 85, and when neither HRV nor resting heart rate is the
+    /// first. Never the Sleep score, which can be high after a night that the next words call short.
     static func heldUp(readiness: Int?, parts: [(name: String, value: Int)], basis: ScoreBasis?) -> String? {
         guard Wording.band(readiness) == .good, let readiness else { return nil }
         let points = { (part: (name: String, value: Int)) in (ScorePoints.weights[part.name] ?? 0) * part.value }
         // Equal isn't enough: both numbers are rounded, so such a part can have pulled the score down.
-        let high = parts.enumerated().filter { $0.element.value > readiness || $0.element.value == 100 }.sorted { a, b in
+        let high = parts.enumerated().filter {
+            $0.element.name != "sleep" && ($0.element.value > readiness || $0.element.value == 100)
+        }.sorted { a, b in
             let (x, y) = (points(a.element), points(b.element))
             return x != y ? x > y : a.offset < b.offset
         }.map(\.element.name)
-        guard let first = high.first, ["resting_hr", "hrv", "sleep"].contains(first) else { return nil }
+        guard let first = high.first, ["resting_hr", "hrv"].contains(first) else { return nil }
         let shown = high.prefix(2)
         var words = shown.filter { !isAverage($0, basis) }.map(heldUpName)
         let averages = shown.filter { isAverage($0, basis) }.map(heldUpName)
@@ -91,11 +95,7 @@ extension OvernightChange {
     }
 
     private static func heldUpName(_ part: String) -> String {
-        switch part {
-        case "hrv": return "HRV"
-        case "sleep": return "Sleep score"
-        default: return ScorePoints.inSentence(DashboardWording.partLabel(part))
-        }
+        part == "hrv" ? "HRV" : ScorePoints.inSentence(DashboardWording.partLabel(part))
     }
 }
 
