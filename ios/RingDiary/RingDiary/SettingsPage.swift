@@ -122,6 +122,8 @@ struct SettingsPage: View {
                 Section {
                     ReleaseRows()
                     NavigationLink(FeatureTour.title) { FeatureListPage() }
+                    AddressLink(title: HelpWording.privacyTitle, address: HelpWording.privacy, symbol: "hand.raised", url: HelpWording.privacyLink)
+                    AddressLink(title: HelpWording.termsTitle, address: HelpWording.terms, symbol: "doc.plaintext", url: HelpWording.termsLink)
                     if let line = AppExpiry.message(AppExpiry.status(expiration: model.appExpiryDate)) {
                         Label {
                             Text(line)

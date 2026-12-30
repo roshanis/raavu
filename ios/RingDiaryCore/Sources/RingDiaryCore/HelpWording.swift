@@ -1,4 +1,5 @@
-// RingDiaryCore: Help and feedback on the Settings page. Check setup makes the text to send, and two links say where to.
+// RingDiaryCore: Help and feedback on the Settings page, and every address the app opens. Check setup makes the text to send,
+// and two links say where to; two more, under About, are the privacy policy and the terms.
 // Raavu has no network code: a tap hands the link to the mail app or the browser, and nothing opens before it.
 import Foundation
 
@@ -15,6 +16,14 @@ public enum HelpWording {
     public static let websiteTitle = "Website"
     public static let website = "missiontheorylabs.com"
     public static let websiteLink = URL(string: "https://\(website)")!
+
+    /// Under About (#293).
+    public static let privacyTitle = "Privacy policy"
+    public static let privacy = "\(website)/privacy"
+    public static let privacyLink = URL(string: "https://\(privacy)")!
+    public static let termsTitle = "Terms of use"
+    public static let terms = "\(website)/terms"
+    public static let termsLink = URL(string: "https://\(terms)")!
 
     /// Under the section.
     public static let footer = "Need help? Tap Check setup first and send us its result. It holds no readings, names or ids. "

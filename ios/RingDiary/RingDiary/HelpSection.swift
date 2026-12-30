@@ -9,8 +9,6 @@ import UIKit
 /// Copy and Share under it, so nobody sends a text they haven't been shown. The lines come from
 /// `SetupCheck` and hold no readings, ring names or ids, so the result can be sent when asking for help.
 /// It sends nothing to the ring and starts no sync. No status colour: a small symbol per line.
-///
-/// The two links are handed to the mail app and the browser by a tap; Raavu has no network code of its own (promise P1).
 struct HelpSection: View {
     @EnvironmentObject var ring: RingSyncModel
     @State private var panel = SetupCheck.Panel()
@@ -59,8 +57,8 @@ struct HelpSection: View {
                     }
                 }
             }
-            link(HelpWording.emailTitle, HelpWording.email, symbol: "envelope", to: HelpWording.emailLink)
-            link(HelpWording.websiteTitle, HelpWording.website, symbol: "safari", to: HelpWording.websiteLink)
+            AddressLink(title: HelpWording.emailTitle, address: HelpWording.email, symbol: "envelope", url: HelpWording.emailLink)
+            AddressLink(title: HelpWording.websiteTitle, address: HelpWording.website, symbol: "safari", url: HelpWording.websiteLink)
         } header: {
             Text(HelpWording.title).foregroundStyle(Ink.secondary)
         } footer: {
@@ -68,21 +66,6 @@ struct HelpSection: View {
         }
         .font(DashFont.body)
         .listRowBackground(Surface.card)
-    }
-
-    /// The address stands under the name: it can be read, and typed elsewhere, on an iPhone without a mail app.
-    private func link(_ title: String, _ address: String, symbol: String, to url: URL) -> some View {
-        Link(destination: url) {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                    Text(address).font(DashFont.caption).foregroundStyle(Ink.secondary)
-                }
-            } icon: {
-                Image(systemName: symbol)
-            }
-        }
-        .accessibilityLabel("\(title), \(address)")
     }
 
     /// The app's version and build, iOS, and the kind of iPhone (`utsname.machine`, "iPhone16,2").
@@ -108,5 +91,28 @@ struct HelpSection: View {
         case .check: return "Check"
         case .problem: return "Problem"
         }
+    }
+}
+
+/// A row that a tap hands to the mail app or the browser: here and under About. Raavu has no network code of its own
+/// (promise P1). The address stands under the name, so it can be read, and typed elsewhere, on an iPhone without a mail app.
+struct AddressLink: View {
+    let title: String
+    let address: String
+    let symbol: String
+    let url: URL
+
+    var body: some View {
+        Link(destination: url) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    Text(address).font(DashFont.caption).foregroundStyle(Ink.secondary)
+                }
+            } icon: {
+                Image(systemName: symbol)
+            }
+        }
+        .accessibilityLabel("\(title), \(address)")
     }
 }

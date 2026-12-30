@@ -763,10 +763,12 @@ extension RingWording {
         guard paired else { return known.map { $0.prefix(1).uppercased() + $0.dropFirst() } }
         return [pairedToThisPhone, known].compactMap { $0 }.joined(separator: " · ")
     }
-    /// The question before a ring that isn't known to be the chosen one replaces it.
+    /// The question before a ring that isn't known to be the chosen one replaces it. What the ring before gave stays, and no
+    /// reading says which ring it came from, so two people's would count as one person's (#295).
     public static let confirmOtherRingTitle = "Use this ring?"
     public static let confirmOtherRing =
-        "Raavu can't tell whether this is the ring you chose before. It may be someone else's ring. Choose it only if it's the ring you wear."
+        "Raavu can't tell whether this is the ring you chose before. Your readings so far stay, and this ring's are added to them. "
+        + "If it's someone else's ring, their readings would mix with yours. Choose it only if it's the ring you wear."
     public static let useThisRing = "Use this ring"
     /// Shown when another ring is paired to this phone and the chosen ring was not reached. The only sync
     /// problem line that mentions Forget: the ring the person chose, paired to this phone, is normal. It

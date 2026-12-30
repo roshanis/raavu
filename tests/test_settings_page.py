@@ -76,6 +76,9 @@ def test_help_opens_only_on_a_tap_and_sends_nothing_itself():
     """The words and both addresses are HelpWording's (SettingsLayoutTests)."""
     assert HELP.index('"Check setup"') < HELP.index("HelpWording.emailLink") < HELP.index("HelpWording.websiteLink")
     assert "Link(destination: url) {" in HELP
+    # The privacy policy and the terms, near the top of About, before its long paragraphs (#293).
+    about = PAGE[PAGE.index("NavigationLink(FeatureTour.title)"):PAGE.index("ForEach(SettingsLayout.about")]
+    assert about.index("url: HelpWording.privacyLink)") < about.index("url: HelpWording.termsLink)")
     app = {path.name: _code(path) for path in APP.glob("*.swift")}
     assert [name for name, code in app.items() if "Link(destination:" in code or "openURL" in code] == ["HelpSection.swift"]
     # The only addresses in the app; iPhone Settings is opened by its own URL.

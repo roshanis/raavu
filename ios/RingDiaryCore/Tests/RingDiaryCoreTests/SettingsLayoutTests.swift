@@ -14,6 +14,8 @@ final class SettingsLayoutTests: XCTestCase {
     func testHelpNamesWhereToWriteAndSendsNothingByItself() {
         XCTAssertEqual(HelpWording.emailLink.absoluteString, "mailto:info@missiontheorylabs.com?subject=Raavu")
         XCTAssertEqual(HelpWording.websiteLink.absoluteString, "https://missiontheorylabs.com")
+        XCTAssertEqual(HelpWording.privacyLink.absoluteString, "https://missiontheorylabs.com/privacy")
+        XCTAssertEqual(HelpWording.termsLink.absoluteString, "https://missiontheorylabs.com/terms")
         for words in ["Check setup", "no readings, names or ids", "Raavu itself sends nothing", "TestFlight"] {
             XCTAssertTrue(HelpWording.footer.contains(words), words)
         }
