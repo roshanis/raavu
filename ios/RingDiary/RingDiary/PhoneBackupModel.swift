@@ -3,39 +3,67 @@ import RingDiaryCore
 import RingKit
 import UIKit
 
-/// Ring tab > Settings > Your backups: a copy of the phone's ring history, with the tags, check-ins and experiments
-/// (`SavedEntries`), in a folder its owner chose, saved when the
-/// folder is chosen and each time the person taps Back up now. Nothing runs by itself, nothing runs in the
-/// background, the ring is never asked for anything, and nothing in the folder is ever removed.
+/// A folder the person picked, as a bookmark, and its name.
+struct PickedBackupFolder: Equatable, Sendable {
+    let bookmark: Data
+    let name: String
+}
+
+/// Ring tab > Settings > Your backups: a copy of the phone's ring history, with the app's own files
+/// (`BackupEntries`), in a folder its owner chose, saved when the folder is chosen, each time the person taps Back up
+/// now and, with "Back up once a day" on, by itself after a sync. Nothing starts in the background, the ring is never
+/// asked for anything, and nothing in the folder is ever removed.
 ///
 /// The steps: the folder check (reads only), then the snapshot on the store's actor (SQLite's own backup of
 /// the store's writing connection; it changes no row), then the copy into the folder through a temporary name and a
-/// rename. The rules are in RingStore (`PhoneBackupSave`, `PhoneBackupFolder`, `PhoneBackupRetention`,
+/// rename. The rules are in RingStore (`PhoneBackupSave`, `PhoneBackupFolder`,
 /// `RingDatabase.writeBackup`) and RingDiaryCore (`PhoneBackupState`, `PhoneBackupPolicy`,
 /// `PhoneBackupWording`), with tests; this model only connects them.
 ///
-/// Kept in the app's settings storage: the folder's bookmark and name, this install's random owner number
+/// Kept in the app's settings storage: the folder's bookmark and name, the switch, this install's random owner number,
+/// the id of the key whose recovery code the person saved (not the key, not the code)
 /// and the state (times, and the day, size and folder number of each copy this install wrote).
 @MainActor
 final class PhoneBackupModel: ObservableObject {
     /// The chosen folder's name; nil while backups are off.
     @Published private(set) var folderName: String?
     @Published private(set) var lastBackupAt: Date?
+    /// "Back up once a day". On for the first folder chosen since 0.7.6, whose alert says so. For one from before it is off until the
+    /// person turns it on: they were told that nothing is saved by itself there. Once it is off, it
+    /// is off in another folder too.
+    @Published private(set) var daily = false
     @Published private(set) var isSaving = false
     /// The problem line under "Last backup", or under the button while off.
     @Published private(set) var problem: String?
-    /// The line shown while iCloud reports an upload error for this install's last copy
-    /// (`PhoneBackupWording.notUploaded`); it never stops a backup.
+    /// The line shown while this install's last copy is only on this phone (`PhoneBackupPolicy.upload`); it never stops a
+    /// backup.
     @Published private(set) var uploadNotice: String?
     /// The line after a backup that left today's earlier copy beside the new one (`PhoneBackupWording.kept`), until the
     /// next backup.
     @Published private(set) var keptNotice: String?
+    /// The key whose recovery code the person saved: every copy is locked with it. Nil until then.
+    @Published private(set) var codeKeyID: Data?
+    /// That key is gone from the keychain, so nothing is saved until the person types the code or makes a new one.
+    @Published private(set) var codeKeyMissing = false
+    /// The first copy in a folder just chosen, or gone on with after a restore, is saved and there is no code yet: its sheet
+    /// opens by itself, once (`CodeOffer`).
+    @Published private(set) var offersCode = false
+    /// The folder just picked holds the backups of an earlier install or of another phone, so nothing was saved there. The
+    /// person can restore from it.
+    @Published private(set) var earlierFolder: PickedBackupFolder?
+    private var isFirstCopy = false
+    /// The backup that runs, or the last one.
+    private var saving: Task<Void, Never>?
+    /// The key that was made for the first copy just saved. Only its code is shown without asking for the owner, once.
+    private var newKeyID: Data?
 
     private enum Key {
         static let bookmark = "phoneBackups.folderBookmark"
         static let folderName = "phoneBackups.folderName"
         static let owner = "phoneBackups.owner"
         static let state = "phoneBackups.state"
+        static let codeKeyID = "phoneBackups.codeKeyID"
+        static let daily = "phoneBackups.daily"
     }
 
     private let defaults = UserDefaults.standard
@@ -50,12 +78,19 @@ final class PhoneBackupModel: ObservableObject {
             isDemo = true
             state = PhoneBackupState()
             folderName = "Raavu Backups"
+            daily = true
             lastBackupAt = Calendar.current.date(bySettingHour: 7, minute: 45, second: 0, of: Date())
             return
         }
 #endif
         folderName = defaults.data(forKey: Key.bookmark) == nil ? nil : (defaults.string(forKey: Key.folderName) ?? "")
         lastBackupAt = state.lastBackupAt
+        codeKeyID = defaults.data(forKey: Key.codeKeyID)
+        // A folder from before 0.7.6, also one that backups were stopped for. Written down, so that the daily one stays off when
+        // the same folder is picked again.
+        if hasFolder || state.chosenAt != nil, !deleting, defaults.object(forKey: Key.daily) == nil { defaults.set(false, forKey: Key.daily) }
+        daily = defaults.bool(forKey: Key.daily)
+        checkCodeKey()
         // Once per launch, before any backup or Mac import can start: copies of the ring data left in the
         // app's temporary folder by one that was stopped midway.
         TempCopiesOnDisk.removeAtLaunch()
@@ -78,7 +113,7 @@ final class PhoneBackupModel: ObservableObject {
     private var written: [WrittenCopy] {
         state.written.map {
             WrittenCopy(folder: $0.folder, day: $0.day, bytes: $0.bytes, contentSHA256: $0.contentSHA256, fileSHA256: $0.fileSHA256,
-                        damage: $0.damage)
+                        damage: $0.damage, stays: $0.stays)
         }
     }
 
@@ -136,22 +171,22 @@ final class PhoneBackupModel: ObservableObject {
         let day = Self.day(Date())
         isSaving = true
         problem = nil
+        earlierFolder = nil
         Task {
             let checked = await SummaryModel.runBlockingIO {
                 PhoneBackupFiles.check(bookmark: bookmark, owner: owner, written: written, day: day)
             }
             isSaving = false
             guard !deleting else { return }
+            let picked = PickedBackupFolder(bookmark: checked.freshBookmark ?? bookmark, name: name)
             if case .failure(let p) = checked.result, !p.keepsChosenFolder {
                 problem = Self.text(p, folderInUse: false)
+                if case .otherOwner = p { earlierFolder = picked }
                 return
             }
-            defaults.set(checked.freshBookmark ?? bookmark, forKey: Key.bookmark)
-            defaults.set(name, forKey: Key.folderName)
-            folderName = name
-            uploadNotice = nil
-            keptNotice = nil
+            startUsing(picked)
             keep(state.recordingChosen(at: Date()))
+            isFirstCopy = true
             if case .failure(let p) = checked.result {
                 problem = Self.text(p, folderInUse: true)
                 return
@@ -162,6 +197,134 @@ final class PhoneBackupModel: ObservableObject {
         }
     }
 
+    private func startUsing(_ folder: PickedBackupFolder) {
+        defaults.set(folder.bookmark, forKey: Key.bookmark)
+        defaults.set(folder.name, forKey: Key.folderName)
+        folderName = folder.name
+        uploadNotice = nil
+        keptNotice = nil
+        setDaily(dailyOnceChosen)
+    }
+
+    /// The switch in a folder chosen from now on, for the texts before that.
+    var dailyOnceChosen: Bool { defaults.object(forKey: Key.daily) as? Bool ?? true }
+
+    func setDaily(_ on: Bool) {
+        guard !isDemo, !deleting else { return }
+        daily = on
+        defaults.set(on, forKey: Key.daily)
+    }
+
+    /// A backup is about to be restored on this phone (`PhoneBackupState.recordingRestore`).
+    func noteRestore() {
+        guard !isDemo else { return }
+        keep(state.recordingRestore())
+    }
+
+    /// The line on Today when the last backup is long ago.
+    func overdueLine(now: Date) -> String? {
+        guard !isDemo else { return nil }
+        return PhoneBackupPolicy.overdue(hasFolder: hasFolder, state: state, now: now).map {
+            PhoneBackupWording.overdue(days: $0, saved: state.lastBackupAt != nil)
+        }
+    }
+
+    /// The person has brought back the history in `opened`, a copy in `folder`, and goes on saving there: the folder's
+    /// marker gets this install's number (`PhoneBackupAdoption`) if the folder is still as it was right before, `seen`,
+    /// then the first backup runs, as after choosing a folder. Returns once that is saved, or the line that says what didn't
+    /// work.
+    func goOn(in folder: PickedBackupFolder, seen: PhoneBackupAdoption.Seen, after opened: PhoneBackupSearch.Opened,
+              current: () -> (store: PhoneRingStore?, hasData: Bool, busy: Bool, unavailable: String?)) async -> String? {
+        guard !isDemo, !isSaving, !deleting else { return RestoreWording.folderNotKept(PhoneBackupWording.problem(.busy)) }
+        let owner = self.owner
+        let day = Self.day(Date())
+        isSaving = true
+        problem = nil
+        earlierFolder = nil
+        let taken = await SummaryModel.runBlockingIO {
+            PhoneBackupFiles.adopt(bookmark: folder.bookmark, seen: seen, opened: opened, owner: owner, today: day)
+        }
+        isSaving = false
+        guard !deleting else { return nil }
+        let adopted: PhoneBackupAdoption.Adopted
+        switch taken.result {
+        case .failure(.notReadable): return RestoreWording.folderStillDownloading
+        case .failure(.otherOwner): return RestoreWording.folderChangedMeanwhile
+        case .failure(let p): return RestoreWording.folderNotKept(Self.text(p, folderInUse: false))
+        case .success(let a): adopted = a
+        }
+        startUsing(PickedBackupFolder(bookmark: taken.freshBookmark ?? folder.bookmark, name: folder.name))
+        keep(state.recordingAdopted(at: Date(), todays: adopted.todaysBytes.map { .init(folder: adopted.folder, day: day.iso, bytes: $0) },
+                                    keyID: opened.look.keyID?.hexText))
+        isFirstCopy = true
+        let now = current()
+        await backUpNow(store: now.store, hasData: now.hasData, busy: now.busy, unavailable: now.unavailable)?.value
+        guard state.lastBackupAt == nil, !deleting else { return nil }
+        return RestoreWording.firstCopyMissing(codeKeyMissing ? RecoveryCodeWording.keyMissing : problem)
+    }
+
+    /// A history was brought back from a copy that the key `id` opens, and nothing has been saved here yet: the first copy
+    /// gets that key too, not one that came later. The key of the code saved here can be back by now.
+    func noteKey(_ id: Data?) {
+        guard !isDemo else { return }
+        checkCodeKey()
+        guard state.keyID == nil, let id else { return }
+        var next = state
+        next.keyID = id.hexText
+        keep(next)
+    }
+
+    // MARK: the recovery code
+
+    /// The person has saved `code`, or typed it: its key is in the keychain and locks every copy from now on, also one that is
+    /// being made now, if it isn't locked yet (`save`).
+    func useCode(_ code: BackupRecoveryCode) {
+        guard !isDemo, !deleting else { return }
+        let id = BackupLock.keyID(code.key)
+        codeKeyID = id
+        defaults.set(id, forKey: Key.codeKeyID)
+        codeKeyMissing = false
+        offersCode = false
+    }
+
+    /// Whether the saved code's key is still in the keychain: at launch, while the section is on the screen, after a restore, and
+    /// after each sync while it is gone. A keychain that can't be read now says nothing.
+    private func checkCodeKey() {
+        guard let id = codeKeyID else { return }
+        Task {
+            guard let held = await SummaryModel.runBlockingIO({ try? BackupKeychain.read() }), codeKeyID == id else { return }
+            codeKeyMissing = !held.contains { BackupLock.keyID($0) == id }
+        }
+    }
+
+    func noteCodeKeyMissing() { codeKeyMissing = codeKeyID != nil }
+    func codeWasOffered() { offersCode = false }
+    /// Whether `id` is the key made for the first copy just saved. True once: after that its code is shown like any other.
+    func takeNewKey(_ id: Data) -> Bool {
+        defer { newKeyID = nil }
+        return newKeyID == id
+    }
+
+    /// Before a recovery code is saved: the key in use, and that of the last copy, which is another one while the first is gone.
+    var keysInUse: [Data] { [state.keyID, state.lastCopy?.keyID].compactMap { $0.flatMap(Data.init(hexText:)) } }
+
+    var codeForSetupCheck: SetupCheck.Facts.RecoveryCode {
+        guard let id = codeKeyID else { return .notSaved }
+        return codeKeyMissing ? .keyMissing : lastCopyOpens(with: id) ? .opensLastCopy : .newerThanLastCopy
+    }
+
+    /// Whether the last copy opens with the key `id`; true before the first one.
+    func lastCopyOpens(with id: Data) -> Bool { state.lastCopyOpens(with: id.hexText) }
+    /// The saved code opens nothing yet: no copy was saved, or the last one has another key.
+    var needsCopyForCode: Bool {
+        guard hasFolder, let codeKeyID else { return false }
+        return state.lastBackupAt == nil || !lastCopyOpens(with: codeKeyID)
+    }
+    /// Returns when no backup is being saved any more.
+    func whenSaved() async { await saving?.value }
+    /// Whether an earlier copy of this install needs another key.
+    func hasCopies(notOpenedWith id: Data) -> Bool { state.hasCopies(notOpenedWith: id.hexText) }
+
     /// Stop backups: forgets the folder. Nothing in the folder is changed or removed; the owner number and
     /// the list of copies written stay.
     func stop() {
@@ -170,6 +333,9 @@ final class PhoneBackupModel: ObservableObject {
         defaults.removeObject(forKey: Key.folderName)
         folderName = nil
         problem = nil
+        earlierFolder = nil
+        offersCode = false
+        isFirstCopy = false
         uploadNotice = nil
         keptNotice = nil
     }
@@ -177,10 +343,11 @@ final class PhoneBackupModel: ObservableObject {
     // MARK: the last copy in iCloud
 
     /// Reads, without downloading anything, what iCloud says about this install's last copy in the folder
-    /// in use, and shows or clears the not-uploaded line. Runs when the section appears and before each
+    /// in use, and shows or clears the line about it. Runs while the section is on the screen, and before and after each
     /// backup.
     func checkUpload() {
         guard !isDemo, hasFolder else { return }
+        checkCodeKey()
         Task { await refreshUploadNotice() }
     }
 
@@ -203,9 +370,8 @@ final class PhoneBackupModel: ObservableObject {
             uploadNotice = nil
             return
         }
-        let shows = PhoneBackupPolicy.showsNotUploaded(lastCopy: copy, fileBytes: upload.bytes,
-                                                       uploadError: upload.uploadError, isUploaded: upload.isUploaded)
-        uploadNotice = shows ? PhoneBackupWording.notUploaded : nil
+        uploadNotice = PhoneBackupWording.upload(PhoneBackupPolicy.upload(
+            lastCopy: copy, fileBytes: upload.bytes, uploadError: upload.uploadError, isUploaded: upload.isUploaded))
     }
 
     // MARK: Back up now
@@ -214,29 +380,53 @@ final class PhoneBackupModel: ObservableObject {
     /// running on the ring's data, a folder, some ring data on the phone); otherwise shows the line it gives.
     /// With no open history (`store` nil) it shows `unavailable`, the reason (`StoreAvailability`), never
     /// nothing.
-    func backUpNow(store: PhoneRingStore?, hasData: Bool, busy: Bool, unavailable: String?) {
+    /// The task ends with the backup.
+    @discardableResult
+    func backUpNow(store: PhoneRingStore?, hasData: Bool, busy: Bool, unavailable: String?) -> Task<Void, Never>? {
         let foreground = UIApplication.shared.applicationState == .active
-        guard !isDemo, !isSaving, !deleting, let bookmark = defaults.data(forKey: Key.bookmark) else { return }
+        guard !isDemo, !isSaving, !deleting, let bookmark = defaults.data(forKey: Key.bookmark) else { return nil }
         guard let store else {
             problem = unavailable ?? StoreAvailability.backupBlockedLine(nil)
-            return
+            return nil
         }
         switch PhoneBackupPolicy.backUpNow(foreground: foreground, busy: busy, hasFolder: true, hasData: hasData) {
         case .backUp:
             break
         case .explain(let line):
             problem = PhoneBackupWording.problem(line)
-            return
+            return nil
         case .notNow:
-            return
+            return nil
         }
+        return save(store, in: bookmark, synced: nil)
+    }
+
+    /// At the end of a sync: a backup by itself, if `PhoneBackupPolicy.byItself` allows it. No line when it doesn't.
+    func backUpByItself(store: PhoneRingStore?, synced: Bool, hasData: Bool, busy: Bool) {
+        // Back by the next sync, if iCloud Keychain has brought it.
+        if !isDemo, codeKeyMissing { checkCodeKey() }
+        guard !isDemo, !isSaving, !deleting, let store, let bookmark = defaults.data(forKey: Key.bookmark),
+              PhoneBackupPolicy.byItself(on: daily, synced: synced, foreground: UIApplication.shared.applicationState == .active,
+                                         busy: busy, hasFolder: true, hasData: hasData, codeKeyID: codeKeyID?.hexText,
+                                         codeKeyMissing: codeKeyMissing, state: state, now: Date()) else { return }
+        save(store, in: bookmark, synced: synced)
+    }
+
+    /// `synced`: for a backup by itself, whether the sync before it didn't fail; nil for one that the person asked for.
+    @discardableResult
+    private func save(_ store: PhoneRingStore, in bookmark: Data, synced: Bool?) -> Task<Void, Never> {
+        let byItself = synced != nil
         let owner = self.owner
         let written = self.written
         let day = Self.day(Date())
         isSaving = true
         problem = nil
+        earlierFolder = nil
         keptNotice = nil
-        Task {
+        // Someone who leaves the app now doesn't cut the copy off.
+        let grace = BackgroundGrace.begin("Your backups")
+        let task = Task {
+            defer { grace.end() }
             // 1. The folder check, before any snapshot is made.
             let checked = await SummaryModel.runBlockingIO {
                 PhoneBackupFiles.check(bookmark: bookmark, owner: owner, written: written, day: day)
@@ -256,18 +446,18 @@ final class PhoneBackupModel: ObservableObject {
             let copy: PhoneBackupCopy, damage: String
             do {
                 let folder = try RingFolder.url()
-                damage = SavedEntries.damage(in: folder)
-                copy = try await store.writeBackup(day: day, entries: try SavedEntries.files(in: folder))
+                damage = BackupEntries.damage(in: folder)
+                copy = try await store.writeBackup(day: day, entries: try BackupEntries.files(in: folder))
             } catch is SavedEntries.Unreadable {
                 problem = PhoneBackupWording.problem(.noEntries)
                 keep(state.recordingFailure(at: Date()))
                 isSaving = false
                 return
             } catch PhoneRingStore.StoreError.busy {
-                finishBusy()
+                finishBusy(says: !byItself)
                 return
             } catch PhoneBackupError.storeBusy {
-                finishBusy()
+                finishBusy(says: !byItself)
                 return
             } catch {
                 finish(failed: .notSaved)
@@ -277,24 +467,38 @@ final class PhoneBackupModel: ObservableObject {
             // history is no backup, and it could take the place of a full one.
             guard copy.hasReadings else {
                 PhoneBackupFiles.removeSnapshot(copy)
-                problem = PhoneBackupWording.problem(.noData)
+                if !byItself { problem = PhoneBackupWording.problem(.noData) }
                 isSaving = false
                 return
             }
             // 3. Locked on the phone (#128): only the locked copy is ever put into the folder. Without a
-            // key nothing is saved; the snapshot's temporary folder is removed in any case.
-            let locked: PhoneBackupCopy? = await SummaryModel.runBlockingIO {
-                guard let key = BackupKeychain.current() else { return nil }
-                return try? BackupLock.lockCopy(copy, key: key, sealer: AESGCMBackupSealer())
-            }
-            guard let locked else {
+            // key, or without the one whose recovery code the person saved, nothing is saved; the snapshot's
+            // temporary folder is removed in any case.
+            var key = BackupKeychain.Current.unavailable
+            var lockedCopy: (copy: PhoneBackupCopy, keyID: Data, isNew: Bool)?
+            var lockedFor: Data?
+            repeat {
+                let codeKeyID = self.codeKeyID, inUse = keysInUse
+                lockedFor = codeKeyID
+                lockedCopy = nil
+                key = await SummaryModel.runBlockingIO { BackupKeychain.current(codeKeyID: codeKeyID, inUse: inUse) }
+                if case .key(let key, let isNew) = key {
+                    let copyWithKey = await SummaryModel.runBlockingIO {
+                        try? BackupLock.lockCopy(copy, key: key, sealer: AESGCMBackupSealer())
+                    }
+                    lockedCopy = copyWithKey.map { ($0, BackupLock.keyID(key), isNew) }
+                }
+                // Once more with the key of a recovery code that was saved meanwhile.
+            } while codeKeyID != lockedFor
+            guard let (locked, keyID, isNew) = lockedCopy else {
                 PhoneBackupFiles.removeSnapshot(copy)
-                problem = PhoneBackupWording.problem(.noKey)
+                if case .codeKeyMissing = key { codeKeyMissing = true } else { problem = PhoneBackupWording.problem(.noKey) }
                 keep(state.recordingFailure(at: Date()))
                 isSaving = false
                 return
             }
-            // 4. Into the folder; the snapshot's temporary folder is removed in any case.
+            // 4. Into the folder; the snapshot's temporary folder is removed in any case, at the end.
+            defer { PhoneBackupFiles.removeSnapshot(copy) }
             let bookmarkNow = defaults.data(forKey: Key.bookmark) ?? bookmark
             let saved = await SummaryModel.runBlockingIO {
                 PhoneBackupFiles.save(locked, plain: copy, day: day, bookmark: bookmarkNow, owner: owner,
@@ -305,14 +509,22 @@ final class PhoneBackupModel: ObservableObject {
             case .success(let s):
                 let entry = PhoneBackupState.Copy(folder: s.written.folder, day: s.written.day,
                                                   bytes: s.written.bytes, contentSHA256: s.written.contentSHA256,
-                                                  fileSHA256: s.written.fileSHA256, damage: s.written.damage)
-                keep(state.recordingSuccess(at: Date(), day: s.written.day, copy: entry))
+                                                  fileSHA256: s.written.fileSHA256, damage: s.written.damage, keyID: keyID.hexText,
+                                                  stays: s.written.stays)
+                keep(state.recordingSuccess(at: Date(), day: s.written.day, copy: entry, synced: synced))
                 keptNotice = s.setAsideName.map(PhoneBackupWording.kept)
+                codeKeyMissing = false
+                newKeyID = isNew && isFirstCopy ? keyID : nil
+                offersCode = isFirstCopy && self.codeKeyID == nil
+                isFirstCopy = false
                 isSaving = false
+                checkUpload()
             case .failure(let p):
                 finish(failed: p)
             }
         }
+        saving = task
+        return task
     }
 
     private func finish(failed: PhoneBackupProblem) {
@@ -321,8 +533,8 @@ final class PhoneBackupModel: ObservableObject {
         isSaving = false
     }
 
-    private func finishBusy() {
-        problem = PhoneBackupWording.problem(.busy)
+    private func finishBusy(says: Bool) {
+        if says { problem = PhoneBackupWording.problem(.busy) }
         isSaving = false
     }
 }

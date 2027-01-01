@@ -111,6 +111,9 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   in Health then is not changed or removed by a later export, also what Raavu has no record of. If you
   delete the app itself and install it again, it leaves everything in Health up to the day of the new
   install as it is. (Both go by the phone's date, so they hold while that is right.)
+- **D9** Once you have saved a recovery code, every backup that starts after that is locked so that this code opens
+  it. When its key is gone from the phone, nothing is saved until the key is back or you make a new code, and
+  Raavu says so.
 
 ## Privacy
 
@@ -150,8 +153,9 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
 | S8 (the chart), S11 to S13 | `tests/test_promises_fixed.py` (S12: the nudge caps Readiness's line) | `PromiseDisplayTests` (RingDiaryCore), `PromiseScoreTests.test_S12_…` (the nudge caps Readiness's line) |
 | N10 | — | `DriftNoticeTests` (waking hours, date changes, failed submissions and capped runs) |
 | R1 to R3 | `tests/test_promises_safety.py` (random packets, a stand-in ring, the pin) | `PromiseGuardTests` (random packets), `PromiseSyncTests` (FakeRing, the pin) |
-| D1 to D7 | `tests/test_promises_safety.py` (D1) | `PromiseIngestTests` (D1), `PromiseRestoreTests` (D2, D7), `SavedEntriesTests.test_D7_…` (tags, check-ins and experiments), `PhoneBackupSaveTests.test_D3_…`, `PromiseDataTests` (D4 incl. the read-back, D5 incl. a restore's copies, D7 wording), `PromiseExportTests` (D6, incl. 0 and below left empty) |
+| D1 to D7 | `tests/test_promises_safety.py` (D1) | `PromiseIngestTests` (D1), `PromiseRestoreTests` (D2, D7), `SavedEntriesTests.test_D7_…` (tags, check-ins and experiments), `SleepTimesBackupTests.test_D7_…` (corrected sleep times), `PhoneBackupSaveTests.test_D3_…`, `PromiseDataTests` (D4 incl. the read-back, D5 incl. a restore's copies, D7 wording), `PromiseExportTests` (D6, incl. 0 and below left empty) |
 | D8 | `tests/test_delete_all.py` (every storage place is covered, every start and save is stopped) | `DeleteAllFlowTests` (a stop at each step, late writes, unknown marks, failures), `HealthExporterTests.test_D8_…` (entries left in Health) |
+| D9 | `tests/test_recovery_code.py` (the app locks with the saved code's key and never takes an unreadable keychain for an empty one) | `BackupRecoveryCodeTests.test_D9_…` (another phone's newer key, a key that is gone) |
 | P1, P3, P4 | `tests/test_promises_safety.py`, `test_repo_privacy.py` (P3 text patterns and exact binary assets) and `test_release_safety.py` (P1 local packages only; P3 no logging outside `#if DEBUG`, nothing logged as public; Release builds carry no test flags) | `HealthExporterTests.test_P1_…` (production writer, mid-run changes, correction retries and explicit removal) |
 | P2 | `tests/test_privacy_mode_switch.py` (Today, Trends and the report preview draw the cover, not the readings) | `PromiseDisplayTests.test_P2_…` (the cover has no number; the widget's entry holds no score; a refused write removes the old scores) |
 | V1, V2, V4, V5 | Display wiring tests | `PromiseDisplayTests` (comparison words, skip during loading and day changes, all nine card keys) |

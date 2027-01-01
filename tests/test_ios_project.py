@@ -537,12 +537,12 @@ def test_the_summary_after_a_sync_holds_background_time():
     # The early return ends it.
     early = finish[finish.index("guard let result else {"):]
     assert [ln.strip() for ln in early.splitlines()[:3]] == ["guard let result else {", "grace.end()", "return"]
-    # The summary read (and so the widget's entry), Apple Health's trigger, the pairing line and the plan, then the
-    # end of the grace, last.
+    # The summary read (and so the widget's entry), Apple Health's trigger, the pairing line, the plan and the day's
+    # backup (which has a grace of its own), then the end of the grace, last.
     task = _body(finish, "Task {")
     steps = [ln.strip() for ln in task.strip("{}").splitlines() if ln.strip()]
     assert steps == ["await refreshPhoneSummary()", "HealthExportModel.shared.trigger(.syncEnded)", "refreshPairing()",
-                     "planAutomaticSync()", "grace.end()"]
+                     "planAutomaticSync()", "if !stepsOnly { backUpByItself(synced: outcome != .failed) }", "grace.end()"]
     assert finish.count("grace.end()") == 2
     # Then, holding no background time, the pairing line once more when the link can tell: it answers only
     # once its systemHoldDelay has passed since the app let the ring go, which a sync that reached the ring
@@ -1094,9 +1094,11 @@ def test_worded_texts_are_shown_with_the_gap():
               # The person's own words, shown as they wrote them, and what became of a recording (no numbers).
               "DreamDiaryPage.swift": {"dream", "!dream", "notice"},
               "HealthSection.swift": {"line", "\\"}, "RingSyncModel.swift": {"note", "problem"},
+              "RestoreModel.swift": {"problem"},   # why the picked file couldn't be copied
               "TodayView.swift": {"note", "activityLabel"},
               "ExperimentsPage.swift": {"line?"},   # what runs, no numbers from the nights (ExperimentsLine)
               "SetupView.swift": {"self"},
+              "RecoveryCodeModel.swift": {"code"},   # the recovery code itself: letters and numbers, no reading
               "DoctorReportPage.swift": {"doc"}}   # the "doc.text" picture name, not a text
     screens = []
     for folder in (APP, WIDGET_DIR, SHARED_DIR):
@@ -1545,27 +1547,79 @@ def test_backup_code_changes_files_only_through_its_rules():
     assert "isOwnCopy" in _function(save, "plan")
 
 
+def test_a_restore_marks_what_was_saved_before_it():
+    # Before it adds anything: from then on the phone's answers can be older than those in the copies.
+    model = _code(APP / "PhoneBackupModel.swift")
+    assert "stays: $0.stays)" in model and "stays: s.written.stays)" in model
+    restore = _function(_code(APP / "RingSyncModel.swift"), "restorePhoneBackup")
+    assert restore.index("backups.noteRestore()") < restore.index("store.importPhoneBackup(")
+    assert "keep(state.recordingRestore())" in _function(model, "noteRestore")
+
+
+def test_a_backup_by_itself_comes_once_a_day_after_a_sync():
+    model = _code(APP / "PhoneBackupModel.swift")
+    by_itself = _function(model, "backUpByItself")
+    assert "PhoneBackupPolicy.byItself(on: daily, synced: synced, foreground: UIApplication.shared.applicationState == .active," in by_itself
+    assert "!isDemo, !isSaving, !deleting" in by_itself and "problem" not in by_itself
+    assert by_itself.index("else { return }") < by_itself.index("save(store, in: bookmark, synced: synced)")
+    # It says nothing when a sync got in its way or there is nothing to save.
+    save = _function(model, "save") + model[model.index("private func finishBusy("):]
+    assert "let byItself = synced != nil" in save and "recordingSuccess(at: Date(), day: s.written.day, copy: entry, synced: synced)" in save
+    assert save.count("finishBusy(says: !byItself)") == 2 and "if !byItself { problem = PhoneBackupWording.problem(.noData) }" in save
+    # Someone who leaves the app then doesn't cut it off.
+    assert save.index('BackgroundGrace.begin("Your backups")') < save.index("Task {") < save.index("defer { grace.end() }")
+    calls = {p.name: _code(p).count("backUpByItself(") for p in sorted(APP.glob("*.swift"))}
+    assert {name: n for name, n in calls.items() if n} == {"PhoneBackupModel.swift": 1, "RingSyncModel.swift": 3}
+    ring = _function(_code(APP / "RingSyncModel.swift"), "backUpByItself")
+    assert "!isDemo, !DeleteAllRun.shared.blocksWork, !Self.pretendsRings" in ring
+    # On for a folder chosen since 0.7.6, whose alert says it. With a folder from before it is off, and that is written down at
+    # the first start, so picking the same folder again doesn't turn it on.
+    legacy = "if hasFolder || state.chosenAt != nil, !deleting, defaults.object(forKey: Key.daily) == nil { defaults.set(false, forKey: Key.daily) }"
+    start = model[model.index("    init() {"):model.index("var hasFolder: Bool")]
+    assert start.index("folderName = defaults.data(") < start.index(legacy) < start.index("daily = defaults.bool(forKey: Key.daily)")
+    # Once off, it is off in the next folder too.
+    assert "setDaily(dailyOnceChosen)" in _function(model, "startUsing") and model.count("setDaily(") == 2
+    assert "var dailyOnceChosen: Bool { defaults.object(forKey: Key.daily) as? Bool ?? true }" in model
+    section = _code(APP / "BackupSection.swift")
+    assert "Toggle(PhoneBackupWording.daily, isOn: Binding(get: { backups.daily }, set: { backups.setDaily($0) }))" in section
+    assert "alertMessage(databaseBytes: databaseBytes, daily: backups.dailyOnceChosen)" in section
+
+
+def test_today_says_when_the_last_backup_is_old():
+    # Only on today's own page, not over the night, and never in sample mode.
+    today = _code(APP / "TodayView.swift")
+    assert today.count("if !shown.nightPage, shownDay == index.today { OverdueBackupNote(backups: ring.backups) }") == 1
+    line = _function(_code(APP / "PhoneBackupModel.swift"), "overdueLine")
+    assert "guard !isDemo else { return nil }" in line and "PhoneBackupPolicy.overdue(hasFolder: hasFolder, state: state" in line
+    note = _code(APP / "BackupSection.swift")
+    note = note[note.index("struct OverdueBackupNote"):note.index("enum BackupSheet")]
+    assert "backups.overdueLine(now: Date())" in note and "Ink.secondary" in note and "Status." not in note
+
+
 def test_a_backup_never_takes_the_place_of_a_fuller_one():
     # Issue 282: the snapshot's own readings decide whether there is anything to save, before a key is asked for and
     # before the folder is touched, and an empty one is removed without counting as a failed or a good backup.
     model = _code(APP / "PhoneBackupModel.swift")
-    backup = _function(model, "backUpNow")
+    assert "save(store, in: bookmark, synced: nil)" in _function(model, "backUpNow")
+    backup = _function(model, "save")
     empty = backup[backup.index("guard copy.hasReadings else {"):]
     empty = empty[:empty.index("return")]
     assert "PhoneBackupFiles.removeSnapshot(copy)" in empty and "PhoneBackupWording.problem(.noData)" in empty
     assert "isSaving = false" in empty and "keep(" not in empty
-    assert (backup.index("store.writeBackup(") < backup.index("guard copy.hasReadings") < backup.index("BackupKeychain.current()")
+    assert (backup.index("store.writeBackup(") < backup.index("guard copy.hasReadings") < backup.index("BackupKeychain.current(codeKeyID:")
             < backup.index("PhoneBackupFiles.save(locked, plain: copy,"))
     # The save looks into the earlier copy, with the unlocked snapshot and every key this phone holds.
     save = _function(_code(APP / "PhoneBackupFiles.swift"), "save")
-    assert "PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all()" in save
-    assert "comparison: comparison)" in save
-    # The unlocked snapshot is still there then: only the save's own end removes it.
-    assert save.index("defer { removeSnapshot(copy) }") < save.index("PhoneBackupComparison(")
+    assert "PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all()," in save
+    assert "BackupEntries.holdsAll(of: $0, in: $1)" in save
+    # The unlocked snapshot is still there then: only the backup's own end removes it.
+    assert (backup.index("return", backup.index("codeKeyMissing = true")) < backup.index("defer { PhoneBackupFiles.removeSnapshot(copy) }")
+            < backup.index("PhoneBackupFiles.save(locked"))
     # A copy that was kept is named once under "Last backup", until the next backup starts.
     assert "keptNotice = s.setAsideName.map(PhoneBackupWording.kept)" in backup
     assert backup.index("keptNotice = nil") < backup.index("Task {")
-    assert "keptNotice = nil" in _function(model, "stop") and "keptNotice = nil" in _function(model, "chooseFolder")
+    assert "keptNotice = nil" in _function(model, "stop") and "keptNotice = nil" in _function(model, "startUsing")
+    assert "startUsing(picked)" in _function(model, "chooseFolder")
     section = _code(APP / "BackupSection.swift")
     assert section.count("keptRow") == 2 and "if let notice = backups.keptNotice {" in section
 
@@ -1583,30 +1637,39 @@ def test_no_backup_from_the_background():
     background = code[code.index("func backgroundRefresh("):]
     background = background[:background.index("\n    }\n")]
     assert "backup" not in background.lower()
-    # Back up now runs only from the person's tap or their folder choice: nothing else calls it. Call
-    # sites are counted, so a further (automatic) call in one of these files fails too.
+    # Back up now runs only from the person's tap, their folder choice or a recovery code they saved: nothing else calls
+    # it. Call sites are counted, so a further (automatic) call in one of these files fails too.
     calls = [p.name for p in sorted(APP.glob("*.swift")) if "backUpNow(" in _code(p)]
     assert calls == ["BackupSection.swift", "PhoneBackupModel.swift", "RingSyncModel.swift"]
     # The tap: `ring.backUpNow()` once, in BackupSection only.
     for path in sorted(APP.glob("*.swift")):
         assert _code(path).count("ring.backUpNow()") == (1 if path.name == "BackupSection.swift" else 0), path.name
     assert _code(APP / "BackupSection.swift").count("backUpNow(") == 1
-    # RingSyncModel: its definition and the one forwarding call inside it, nothing more; the folder choice
-    # is passed on once, inside chooseBackupFolder.
+    # RingSyncModel: its definition, the one forwarding call inside it and the one after a recovery code; the folder
+    # choice is passed on once, inside chooseBackupFolder.
     sync = _code(APP / "RingSyncModel.swift")
-    assert sync.count("backUpNow(") == 2
+    assert sync.count("backUpNow(") == 3
+    assert "if backups.needsCopyForCode { backUpNow() }" in _function(sync, "backUpForCode")
     assert sync.count("func backUpNow()") == 1
     assert _function(sync, "backUpNow").count("backups.backUpNow(") == 1
     assert sync.count("chooseFolder(") == 1
     assert _function(sync, "chooseBackupFolder").count("backups.chooseFolder(") == 1
-    # PhoneBackupModel: its definition, the policy's decision, and its own call only inside chooseFolder
-    # (the first backup right after the person chose the folder).
+    # PhoneBackupModel: its definition, the policy's decision, and its own calls only inside chooseFolder and goOn
+    # (the first backup right after the person chose the folder, or brought a history back and goes on in its folder).
     model = _code(APP / "PhoneBackupModel.swift")
-    assert model.count("backUpNow(") == 3
+    assert model.count("backUpNow(") == 4
     assert model.count("func backUpNow(store:") == 1
     assert model.count("PhoneBackupPolicy.backUpNow(") == 1
-    assert model.count("backUpNow(store:") == 2
+    assert model.count("backUpNow(store:") == 3
     assert _function(model, "chooseFolder").count("backUpNow(store:") == 1
+    assert _function(model, "goOn").count("backUpNow(store:") == 1
+    # Going on with a folder comes only from "Yes, bring it back", after the history is on the phone.
+    assert sync.count("backups.goOn(") == 1 and "backups.goOn(" in _function(sync, "goOnSaving")
+    goes_on = {p.name: _code(p).count("ring.goOnSaving(") for p in sorted(APP.glob("*.swift"))}
+    assert {name: n for name, n in goes_on.items() if n} == {"RestoreModel.swift": 1}
+    bring_back = _function(_code(APP / "RestoreModel.swift"), "bringBack")
+    assert bring_back.index("ring.restorePhoneBackup(") < bring_back.index("case .done(") < bring_back.index("ring.goOnSaving(")
+    assert "if goesOn," in bring_back and "let goesOn = offersFolder && keepsFolder" in bring_back
     # The folder choice comes only from the Settings page's folder picker.
     choose = {p.name: _code(p).count("chooseBackupFolder(") for p in sorted(APP.glob("*.swift"))}
     assert {name: n for name, n in choose.items() if n} == {"SettingsPage.swift": 1, "RingSyncModel.swift": 1}
@@ -1772,9 +1835,9 @@ def test_leftover_temporary_copies_are_removed_only_by_name():
     assert page.count("DoctorReportFiles.removeAll()") == 0
     model = _code(APP / "PhoneBackupModel.swift")
     assert _body(model, "init()").count("TempCopiesOnDisk.removeAtLaunch()") == 1
-    backup = _function(model, "backUpNow")
+    backup = _function(model, "save")
     assert (backup.index("removeLeftovers(prefixes: [PhoneBackupFiles.snapshotFolderPrefix])")
-            < backup.index("store.writeBackup(day: day, entries: try SavedEntries.files(in: folder))"))
+            < backup.index("store.writeBackup(day: day, entries: try BackupEntries.files(in: folder))"))
     mac = _code(APP / "MacBackupCopy.swift")
     assert 'static let folderPrefix = "mac-import-"' in mac
     assert mac.index("removeLeftovers(prefixes: [folderPrefix])") < mac.index("folderPrefix + UUID().uuidString")

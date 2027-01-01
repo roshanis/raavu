@@ -64,7 +64,7 @@ struct MainTabs: View {
             switch screen {
             case "trends", "trends-day", "trends-recovery", "trends-30", "trends-week", "trends-week-more",
                  "trends-scores", "trends-scores-low", "dream-diary": tab = .trends
-            case "battery", "ring-section", "settings", "settings-display", "settings-about", "features", "ring-mac", "ring-backups", "ring-delete", "doctor-report": tab = .ring
+            case "battery", "ring-section", "settings", "settings-display", "settings-about", "features", "ring-mac", "ring-backups", "recovery-code", "ring-delete", "doctor-report": tab = .ring
             default: break
             }
         }
@@ -372,6 +372,7 @@ struct TodayView: View {
                           momentGlow: contrast == .increased ? nil : shown.tinted)
             }
             banners
+            if !shown.nightPage, shownDay == index.today { OverdueBackupNote(backups: ring.backups) }
             dreamQuestion
             if let page = dash.shownPage {
                 dayCards(page, today: index.today, proxy: proxy)

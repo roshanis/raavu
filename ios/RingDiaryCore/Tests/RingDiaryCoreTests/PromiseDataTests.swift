@@ -110,7 +110,14 @@ final class PromiseDataTests: XCTestCase {
                      PhoneBackupRestoreWording.notABackup, PhoneBackupRestoreWording.restoreFailed] {
             XCTAssertTrue(text.lowercased().contains("nothing was changed"), text)
         }
+        // Without the key, the page that asks for the recovery code is where the refusal shows.
+        XCTAssertTrue(RestoreWording.code.contains("so nothing was changed"))
+        // Beside an older copy that opens, the line about the newer ones that were refused.
+        for problem in RestoreWording.Problem.allCases {
+            XCTAssertTrue(RestoreWording.newerFailed(2, newest: "2026-12-29", problem).hasSuffix("Nothing was changed."))
+        }
         XCTAssertTrue(PhoneBackupRestoreWording.confirmMessage.contains("Nothing already on this phone is overwritten or deleted"))
+        XCTAssertTrue(RestoreWording.yoursNote.contains("Nothing already on this phone is overwritten or deleted"))
     }
 
     /// D5 (part 4): a restore's unlocked or unzipped copy left by an app stopped midway is picked at launch.

@@ -148,6 +148,11 @@ public struct SleepTimes: Equatable, Sendable {
         } catch {
             throw FileError.notReadable
         }
+        return try parse(data)
+    }
+
+    /// The file's bytes, also from a backup. Throws `FileError.damaged`.
+    static func parse(_ data: Data) throws -> SleepTimes {
         guard let file = try? JSONDecoder().decode(File.self, from: data), file.kind == kind, file.schema == schema else {
             throw FileError.damaged(data)
         }

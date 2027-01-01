@@ -7,7 +7,7 @@ final class FirstSetupTests: XCTestCase {
         // A phone that used Raavu before this version stored no step.
         XCTAssertFalse(FirstSetup.isShown(step: nil, inUse: true, newerDatabase: false))
         // Once the ring is saved the phone is in use, and the tour is still to come.
-        for step in [FirstSetup.Step.ring, .example, .tour] {
+        for step in [FirstSetup.Step.ring, .example, .tour, .restore] {
             XCTAssertTrue(FirstSetup.isShown(step: step, inUse: true, newerDatabase: false))
             XCTAssertFalse(FirstSetup.isShown(step: step, inUse: true, newerDatabase: true))
         }
@@ -15,7 +15,7 @@ final class FirstSetupTests: XCTestCase {
     }
 
     func testAnInterruptedSetupGoesOnWhereItWas() {
-        for step in [FirstSetup.Step.ring, .example, .tour] { XCTAssertEqual(FirstSetup.Step(stored: step.rawValue), step) }
+        for step in [FirstSetup.Step.ring, .example, .tour, .restore] { XCTAssertEqual(FirstSetup.Step(stored: step.rawValue), step) }
         // Updated in the middle of a setup: 0.7.1's last screen is the ring's screen now.
         XCTAssertEqual(FirstSetup.Step(stored: "next"), .ring)
         for other in [nil, "", "later"] { XCTAssertNil(FirstSetup.Step(stored: other)) }
@@ -289,7 +289,7 @@ final class FirstSetupTests: XCTestCase {
 
     func testTheWords() {
         var texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done,
-                     FirstSetup.laterSyncRunning, FirstSetup.question, FirstSetup.yes, FirstSetup.no, FirstSetup.onlyYours, FirstSetup.openSettings,
+                     FirstSetup.laterSyncRunning, FirstSetup.question, FirstSetup.yes, FirstSetup.no, FirstSetup.usedBefore, FirstSetup.onlyYours, FirstSetup.openSettings,
                      FirstSetup.keepSaved, FirstSetup.beforeTheSearch, FirstSetup.pairedFirst, FirstSetup.keepClose, FirstSetup.allowBluetooth, FirstSetup.allowBluetoothHow, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
         texts += FirstSetup.steps
         texts += RingWording.firstSyncChanges(.standard) + FirstSetup.changes(.standard)

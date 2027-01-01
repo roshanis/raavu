@@ -215,7 +215,8 @@ def test_the_flock_stops_when_nobody_sees_it_and_is_hidden_from_voiceover():
 def test_every_setup_screen_has_a_picture():
     shots = (ROOT / "tools/ios_screenshots.sh").read_text(encoding="utf-8")
     pages = "ready looking nothing refused ring another lookalikes connecting failed syncing unfinished clock-pending " \
-            "settings-pending synced example tour tour-2 tour-3 tour-4 today-no-ring today-first-day"
+            "settings-pending synced example tour tour-2 tour-3 tour-4 tour-5 today-no-ring today-first-day " \
+            "restore restore-code restore-found restore-done"
     assert f"for page in {pages}; do" in shots
     demo = MODEL[MODEL.index("private func loadDemoSetup("):]
     for page in pages.split():

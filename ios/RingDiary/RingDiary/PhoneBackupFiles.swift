@@ -5,9 +5,9 @@ import RingKit
 /// The folder the person chose for this phone's backups (Ring tab > Settings > Your backups), as RingStore's
 /// `PhoneBackupSave` sees it. Every rule (the folder check, the marker, whose file today's is, the
 /// temporary name and the rename) is in RingStore and tested there; this file only does the file work,
-/// each change through `NSFileCoordinator`, off the main thread. There is no call that removes or
-/// overwrites a file in the folder: `create` and `copy` fail when the name exists, `rename` fails when
-/// the new name exists, and `replace` is used by `PhoneBackupSave` only for this install's own copy.
+/// each change through `NSFileCoordinator`, off the main thread. No call overwrites a file unseen: `create` and
+/// `copy` fail when the name exists, `rename` fails when the new name exists, `replace` is used by `PhoneBackupSave`
+/// only for this install's own copy and checks the file's bytes first. No call removes a file there.
 /// `copyOut` reads the folder and writes into the backup's own temporary folder.
 final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
     struct Failed: Error {}
@@ -149,6 +149,14 @@ final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
         if let error = coordinationError ?? failure { throw error }
     }
 
+    /// Asks for no download. A file that a cloud service took off the phone has its name and size here, but takes up no space.
+    /// A folder that doesn't say how much space (on a server, for one) has no such files.
+    func isOnThisPhone(_ name: String) -> Bool {
+        let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
+        guard let values = try? file(name).resourceValues(forKeys: keys), values.totalFileAllocatedSize ?? 1 > 0 else { return false }
+        return values.isUbiquitousItem != true || values.ubiquitousItemDownloadingStatus == .current
+    }
+
     func size(of name: String) throws -> Int64 {
         guard let size = try file(name).resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw Failed() }
         return Int64(size)
@@ -177,7 +185,7 @@ enum PhoneBackupFiles {
     /// Resolves the bookmark and runs `body` with access to the folder. A bookmark that does not resolve
     /// is `noAccess`. `startAccessingSecurityScopedResource` may return false inside iCloud Drive, which is
     /// normal; access is given back only when it returned true.
-    private static func withFolder<Value: Sendable>(
+    static func withFolder<Value: Sendable>(
         _ bookmark: Data, _ body: (PhoneBackupFolderOnDisk) -> Result<Value, PhoneBackupProblem>) -> Outcome<Value> {
         var stale = false
         guard let folder = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil,
@@ -209,7 +217,7 @@ enum PhoneBackupFiles {
     }
 
     /// Reads the upload state of the folder's file `name`: resource values only, so nothing is downloaded
-    /// and nothing is written. `PhoneBackupPolicy.showsNotUploaded` decides what it means.
+    /// and nothing is written. `PhoneBackupPolicy.upload` decides what it means.
     static func upload(bookmark: Data, name: String) -> Outcome<UploadState> {
         withFolder(bookmark) { (folder: PhoneBackupFolderOnDisk) -> Result<UploadState, PhoneBackupProblem> in
             let file = folder.folder.appendingPathComponent(name, isDirectory: false)
@@ -224,17 +232,15 @@ enum PhoneBackupFiles {
     }
 
     /// Puts the locked snapshot into the folder (RingStore's `PhoneBackupSave.save`, which checks the folder again
-    /// first), then removes the snapshot's own temporary folder in any case. `plain` is the snapshot before it was
-    /// locked: today's earlier copy is replaced only when it holds all of that one, opened with the keys on this phone.
+    /// first). `plain` is the snapshot before it was locked: today's earlier copy is replaced only when it holds all of that
+    /// one, opened with the keys on this phone.
     static func save(_ copy: PhoneBackupCopy, plain: PhoneBackupCopy, day: RingDay, bookmark: Data, owner: String,
                      written: [WrittenCopy], damage: String) -> Outcome<PhoneBackupSaved> {
-        defer { removeSnapshot(copy) }
-        let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(),
-                                               sealer: AESGCMBackupSealer(),
-                                               filesHeld: { SavedEntries.holdsAll(of: $0, in: $1) })
-        return withFolder(bookmark) { folder in
+        withFolder(bookmark) { folder in
             PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
-                                 newFolder: UUID().uuidString, damage: damage, comparison: comparison)
+                                 newFolder: UUID().uuidString, damage: damage,
+                                 comparison: PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(), sealer: AESGCMBackupSealer(),
+                                                                   filesHeld: { BackupEntries.holdsAll(of: $0, in: $1) }))
         }
     }
 

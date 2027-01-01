@@ -27,17 +27,31 @@ SQLite stays fast even after 10 years because Today and Trends read indexed date
 
 ---
 
+## I lost my phone or deleted the app. How do I get my history back?
+
+You need a backup from Ring tab > Settings > **Your backups** in a folder that is still there. Its key comes back with iCloud Keychain on the same Apple account; otherwise you need the recovery code you saved. The code opens the copies saved since you have it; earlier ones can still need the key.
+
+1. Install Raavu and open it. On the first screen, tap **I've used Raavu before**.
+2. Choose the folder your backups are in. Raavu opens the newest copy it can. If the key isn't on this iPhone, it asks for the recovery code.
+3. It says from when to when that copy goes and how many nights are in it. Leave "Go on saving backups in this folder" on if you want new copies to go there too.
+4. If the history is yours, tap **Yes, bring it back**. Then set up your ring.
+
+The same is in Settings under **Your backups > Restore from a backup**. Dreams and settings aren't in a backup. Without a backup, the ring still holds its last few days: Raavu asks for about a week of activity, heart rate, HRV and sleep at the first sync, and gets less of temperature and stress. If you lost the phone and have neither the key nor the code, nobody can open the copies, also not the people who make Raavu.
+
+---
+
 ## How much space do backups take, and what do they cover?
 
 App folder backups are **separate from the live database** and **separate from Apple's own iPhone iCloud Backup** (which includes app data automatically if you have iCloud Backup turned on in iOS Settings). App folder backups are **off unless you choose a folder** (Ring tab > Settings > **Your backups**).
 
 - **How each backup is made:** on iPhone, Raavu copies `ring.db` using SQLite's online backup API (`sqlite3_backup_init`), checks the copy, compresses it with gzip (~5 to 6x smaller), verifies the archive, and seals it on-device with AES-256-GCM before writing `ring-phone-YYYY-MM-DD.db.gz` into your chosen folder. (The spare Mac script `scripts/backup_db.sh` compacts with `VACUUM INTO` instead.)
 - **Estimated size per file:** at the end of Year 1, a single locked backup is roughly **3 to 4 MB** (~30 to 40 MB at Year 10), matching the ~5 to 6x gzip ratio on the 1-year synthetic database with 7-day raw-packet pulls.
-- **When backups run:** on iPhone, a backup is written when you first choose a folder and whenever you tap **Back up now** (never automatically in the background, and unchanged days are skipped).
+- **When backups run:** on iPhone, a backup is written when you first choose a folder, once a day after a sync, while Raavu is open (since 0.7.6, with **Back up once a day** on; when the sync before it broke off, one more follows the next good one that day), and whenever you tap **Back up now**. None starts in the background, and unchanged days are skipped. For a folder you chose before 0.7.6, the daily one is off until you turn it on, also when you choose the folder again or another one. When the last backup is more than 14 days old, Today says so.
 - **Recovery caveats (read before deleting old copies):**
-  1. **Requires its encryption key:** a locked `ring-phone-YYYY-MM-DD.db.gz` file opens only with its matching 256-bit key stored in your **iCloud Keychain**. If iCloud Keychain is turned off on your iPhone, the key stays on that phone only; losing the phone leaves locked copies unreadable.
-  2. **Covers the readings and what you tapped, not everything:** each backup contains your ring database (raw replies, decoded readings, sleep sessions, battery history, and sync runs) and, since 0.7.1, your tags (`day-tags.json`), morning check-ins (`morning-checkins.json`) and experiments (`experiments.json`). It does **not** include `dreams.json` and the dream recordings, `sleep-times.json` or app settings. Restoring one adds what the phone doesn't have and changes nothing that is there. Raavu 0.7.0 and older can restore the readings from such a backup, without the tags, check-ins and experiments.
-- **No automatic pruning:** Raavu **never deletes old backup files automatically**. Because each file is a full copy of `ring.db` whose size grows with your history, total folder size depends on how often you tap **Back up now**:
+  1. **Requires its encryption key:** a locked `ring-phone-YYYY-MM-DD.db.gz` file opens only with its matching 256-bit key stored in your **iCloud Keychain**, or with the **recovery code** that Raavu shows you after the first copy (since 0.7.6). Save that code somewhere other than the iPhone. It opens the copies saved since you have it. Earlier ones can still need the key, or the earlier code, they were locked with. If iCloud Keychain is turned off, the key stays on that phone only; losing the phone then leaves the copies unreadable for anyone without the code.
+  2. **Covers the readings and what you tapped, not everything:** each backup contains your ring database (raw replies, decoded readings, sleep sessions, battery history, and sync runs) and, since 0.7.1, your tags (`day-tags.json`), morning check-ins (`morning-checkins.json`) and experiments (`experiments.json`), and since 0.7.6 the sleep times you corrected (`sleep-times.json`). It does **not** include `dreams.json` and the dream recordings or app settings. Restoring one adds what the phone doesn't have and changes nothing that is there. Raavu 0.7.0 and older can restore the readings from such a backup, without the tags, check-ins and experiments.
+  3. **A folder on the iPhone goes with the iPhone:** choose one that is also kept somewhere else. Your backups says when the last copy is still waiting to be uploaded to iCloud. It can say that for iCloud only, not for other services.
+- **No automatic pruning:** Raavu **never deletes old backup files automatically**. Because each file is a full copy of `ring.db` whose size grows with your history, total folder size depends on how often one is saved:
   - **Weekly backups (~52/year):** estimated ~80 to 105 MB in Year 1, ~2.0 to 2.6 GB over 5 years.
   - **Daily backups (365/year):** estimated ~550 to 730 MB in Year 1, ~14 to 18 GB over 5 years (which can outgrow Apple's free 5 GB iCloud tier).
 
@@ -55,7 +69,7 @@ The ring itself only holds about **7 days** of history. Saving every raw reply u
 
 No by default. There is no account, no cloud server, and no analytics, and the iPhone app makes no network requests. Data leaves the app only if you explicitly enable or trigger an opt-in feature (aside from iOS's own iCloud Backup if enabled in iOS Settings):
 
-1. **Your backups (off by default):** saves AES-256-GCM-encrypted `ring-phone-YYYY-MM-DD.db.gz` copies of `ring.db`, with your tags, morning check-ins and experiments, to a folder you choose, sealed with a 256-bit key stored in your iCloud Keychain.
+1. **Your backups (off by default):** saves AES-256-GCM-encrypted `ring-phone-YYYY-MM-DD.db.gz` copies of `ring.db`, with your tags, morning check-ins, experiments and corrected sleep times, to a folder you choose, sealed with a 256-bit key stored in your iCloud Keychain. A recovery code that you keep opens the ones saved since you have it, too.
 2. **Apple Health (off by default):** writes sleep stages and/or 15-minute steps to Apple Health on the same iPhone when authorized. A second switch, **Show Apple Watch workouts**, also off by default, lets Raavu read from Health. When you open a day's Activity card, it reads that day's workouts with their average and highest heart rate, and shows the ones recorded on an Apple Watch. They stay on the iPhone and Raavu keeps no copy.
 3. **Report for your doctor, Share plain data & All your days in one file (manual share only):** generates PDF/FHIR R4 or JSON/CSV files locally and hands them to the iOS share sheet only when you tap **Share report**, **Share plain data** or the button on the **All your days in one file** page.
 

@@ -126,6 +126,140 @@ final class PhoneBackupsTests: XCTestCase {
         }
     }
 
+    // MARK: - A backup by itself
+
+    private struct Moment {
+        var on = true, synced = true, foreground = true, busy = false, hasFolder = true, hasData = true, codeKeyMissing = false
+    }
+
+    private func byItself(_ state: PhoneBackupState, _ now: String, _ zone: String = "Europe/London", _ moment: Moment = Moment(),
+                          code: String? = nil) -> Bool {
+        PhoneBackupPolicy.byItself(on: moment.on, synced: moment.synced, foreground: moment.foreground, busy: moment.busy,
+                                   hasFolder: moment.hasFolder, hasData: moment.hasData, codeKeyID: code,
+                                   codeKeyMissing: moment.codeKeyMissing, state: state, now: date(now), calendar: calendar(zone))
+    }
+
+    func testABackupByItselfNeedsTheSwitchAndEverythingATapNeeds() {
+        let state = PhoneBackupState().recordingChosen(at: date("2026-11-18T09:00:00Z"))
+        XCTAssertTrue(byItself(state, "2026-11-19T07:00:00Z"))
+        let moments: [Moment] = [.init(on: false), .init(foreground: false), .init(busy: true), .init(hasFolder: false), .init(hasData: false),
+                                 .init(codeKeyMissing: true)]
+        for moment in moments { XCTAssertFalse(byItself(state, "2026-11-19T07:00:00Z", "Europe/London", moment), "\(moment)") }
+    }
+
+    func testOneBackupByItselfADay() {
+        let saved = PhoneBackupState().recordingSuccess(at: date("2026-11-18T22:30:00Z"), day: "2026-11-18",
+                                                        copy: .init(folder: "f", day: "2026-11-18", bytes: 1))
+        XCTAssertFalse(byItself(saved, "2026-11-18T23:59:00Z"))
+        XCTAssertTrue(byItself(saved, "2026-11-19T00:00:00Z"))
+        // The days are those where the phone is.
+        XCTAssertFalse(byItself(saved, "2026-11-19T05:00:00Z", "America/Chicago"))
+        XCTAssertTrue(byItself(saved, "2026-11-19T06:00:00Z", "America/Chicago"))
+        // Nothing new today, so the day in the name is an earlier one: that was today's backup all the same.
+        let checked = saved.recordingSuccess(at: date("2026-11-19T07:00:00Z"), day: "2026-11-18", copy: saved.written[0])
+        XCTAssertFalse(byItself(checked, "2026-11-19T20:00:00Z"))
+        XCTAssertTrue(byItself(checked, "2026-11-20T07:00:00Z"))
+    }
+
+    /// The code was saved after today's copy, or while it was being made: that copy isn't the one to count on.
+    func test_D9_aCopyThatTheCodeDoesntOpenIsNotTodaysBackup() {
+        var saved = PhoneBackupState().recordingSuccess(at: date("2026-11-19T07:00:00Z"), day: "2026-11-19",
+                                                        copy: .init(folder: "f", day: "2026-11-19", bytes: 1, keyID: "aa"))
+        XCTAssertFalse(byItself(saved, "2026-11-19T12:00:00Z"))
+        XCTAssertFalse(byItself(saved, "2026-11-19T12:00:00Z", code: "aa"))
+        XCTAssertTrue(byItself(saved, "2026-11-19T12:00:00Z", code: "bb"))
+        // The other rules stay.
+        XCTAssertFalse(byItself(saved, "2026-11-19T12:00:00Z", "Europe/London", Moment(on: false), code: "bb"))
+        XCTAssertFalse(byItself(saved.recordingFailure(at: date("2026-11-19T11:30:00Z")), "2026-11-19T12:00:00Z", code: "bb"))
+        saved = saved.recordingSuccess(at: date("2026-11-19T12:00:00Z"), day: "2026-11-19",
+                                       copy: .init(folder: "f", day: "2026-11-19", bytes: 2, keyID: "bb"))
+        XCTAssertFalse(byItself(saved, "2026-11-19T18:00:00Z", code: "bb"))
+    }
+
+    /// A sync that failed can have read part of the day, so a backup follows it too. That one doesn't use up the day: the next
+    /// sync that doesn't fail is followed by another, once.
+    func testABackupAfterAFailedSyncDoesntUseUpTheDay() {
+        let broken = Moment(synced: false), copy = PhoneBackupState.Copy(folder: "f", day: "2026-11-19", bytes: 1)
+        let yesterdays = PhoneBackupState().recordingSuccess(at: date("2026-11-18T07:00:00Z"), day: "2026-11-18",
+                                                             copy: .init(folder: "f", day: "2026-11-18", bytes: 1), synced: true)
+        XCTAssertFalse(byItself(yesterdays, "2026-11-18T22:00:00Z", "Europe/London", broken), "the day has its backup")
+        XCTAssertTrue(byItself(yesterdays, "2026-11-19T07:00:00Z", "Europe/London", broken))
+        let part = yesterdays.recordingSuccess(at: date("2026-11-19T07:00:00Z"), day: "2026-11-19", copy: copy, synced: false)
+        XCTAssertEqual(part.afterFailedSync, true)
+        XCTAssertFalse(byItself(part, "2026-11-19T08:00:00Z", "Europe/London", broken), "one of these a day")
+        XCTAssertTrue(byItself(part, "2026-11-19T08:00:00Z"))
+        XCTAssertFalse(byItself(part, "2026-11-19T08:00:00Z", "Europe/London", Moment(on: false)))
+        XCTAssertTrue(byItself(part, "2026-11-20T00:00:00Z", "Europe/London", broken))
+        // After a restart too, and a tap in between says nothing about the sync.
+        XCTAssertTrue(byItself(.decode(part.encoded()), "2026-11-19T08:00:00Z"))
+        let tapped = part.recordingSuccess(at: date("2026-11-19T07:30:00Z"), day: "2026-11-19", copy: copy)
+        XCTAssertTrue(byItself(tapped, "2026-11-19T08:00:00Z"))
+        let whole = tapped.recordingSuccess(at: date("2026-11-19T08:00:00Z"), day: "2026-11-19", copy: copy, synced: true)
+        XCTAssertNil(whole.afterFailedSync)
+        for moment in [broken, Moment()] { XCTAssertFalse(byItself(whole, "2026-11-19T20:00:00Z", "Europe/London", moment)) }
+        XCTAssertNil(part.recordingChosen(at: date("2026-11-19T09:00:00Z")).afterFailedSync)
+        // Nothing saved in this folder yet.
+        XCTAssertTrue(byItself(PhoneBackupState().recordingChosen(at: date("2026-11-19T06:00:00Z")), "2026-11-19T07:00:00Z", "Europe/London", broken))
+    }
+
+    func testAFailedBackupIsTriedAgainAfterAnHour() {
+        let failed = PhoneBackupState().recordingFailure(at: date("2026-11-19T07:00:00Z"))
+        XCTAssertFalse(byItself(failed, "2026-11-19T07:59:59Z"))
+        XCTAssertTrue(byItself(failed, "2026-11-19T08:00:00Z"))
+        // The clock went back: no waiting for a time that is still to come.
+        XCTAssertTrue(byItself(failed, "2026-11-19T06:00:00Z"))
+    }
+
+    func testTodaySaysWhenTheLastBackupIsOld() {
+        func days(_ state: PhoneBackupState, _ now: String, folder: Bool = true) -> Int? {
+            PhoneBackupPolicy.overdue(hasFolder: folder, state: state, now: date(now))
+        }
+        let saved = PhoneBackupState(lastBackupAt: date("2026-11-01T08:00:00Z"), chosenAt: date("2026-10-01T08:00:00Z"))
+        XCTAssertNil(days(saved, "2026-11-01T08:00:00Z"))
+        XCTAssertNil(days(saved, "2026-11-16T07:59:59Z"))
+        XCTAssertEqual(days(saved, "2026-11-16T08:00:00Z"), 15)
+        XCTAssertNil(days(saved, "2026-12-16T08:00:00Z", folder: false))
+        // A clock set back.
+        XCTAssertNil(days(saved, "2026-10-20T08:00:00Z"))
+        // Nothing saved yet in the folder in use: from the day it was chosen.
+        XCTAssertEqual(days(PhoneBackupState(chosenAt: date("2026-10-01T08:00:00Z")), "2026-11-01T08:00:00Z"), 31)
+        XCTAssertNil(days(PhoneBackupState(), "2026-11-01T08:00:00Z"))
+        XCTAssertEqual(PhoneBackupWording.overdue(days: 15, saved: true),
+                       "Your last backup was 15 days ago. You can make a new one in Ring tab > Settings > Your backups.")
+        XCTAssertEqual(PhoneBackupWording.overdue(days: 31, saved: false),
+                       "Nothing has been saved yet in the backups folder you chose 31 days ago. Open Ring tab > Settings > Your backups.")
+    }
+
+    // MARK: - After a restore
+
+    /// From before a restore on, and today's file of an earlier install whose folder was taken over: those are never replaced.
+    func testARestoreLeavesTheCopiesBeforeItForGood() {
+        let a = PhoneBackupState.Copy(folder: "f", day: "2026-11-01", bytes: 1), b = PhoneBackupState.Copy(folder: "f", day: "2026-11-02", bytes: 1)
+        let restored = PhoneBackupState(written: [a]).recordingRestore()
+        XCTAssertEqual(restored.written.map(\.stays), [true])
+        let next = restored.recordingSuccess(at: date("2026-11-02T08:00:00Z"), day: "2026-11-02", copy: b)
+        XCTAssertEqual(next.written.map(\.stays), [true, nil])
+        let adopted = PhoneBackupState(written: [a]).recordingAdopted(at: date("2026-11-03T08:00:00Z"), todays: b, keyID: nil)
+        XCTAssertEqual(adopted.written.map(\.stays), [true, true])
+        XCTAssertNil(adopted.lastCopy)
+        XCTAssertEqual(PhoneBackupState(written: [a]).recordingAdopted(at: date("2026-11-03T08:00:00Z"), todays: nil, keyID: nil).written.count, 1)
+    }
+
+    /// The key in use is that of the last copy, or of the one that was brought back, and it outlives another folder and a failure.
+    func test_D9_theKeyInUseIsOnRecord() {
+        func copy(_ day: String, _ key: String?) -> PhoneBackupState.Copy { .init(folder: "f", day: day, bytes: 1, keyID: key) }
+        let now = date("2026-11-19T07:00:00Z")
+        let saved = PhoneBackupState().recordingSuccess(at: now, day: "2026-11-19", copy: copy("2026-11-19", "aa"))
+        XCTAssertEqual(saved.keyID, "aa")
+        XCTAssertEqual(saved.recordingFailure(at: now).recordingChosen(at: now).recordingRestore().keyID, "aa")
+        XCTAssertEqual(saved.recordingAdopted(at: now, todays: nil, keyID: "bb").keyID, "bb")
+        // The copy brought back was from before copies were locked.
+        XCTAssertEqual(saved.recordingAdopted(at: now, todays: nil, keyID: nil).keyID, "aa")
+        XCTAssertEqual(saved.recordingSuccess(at: now, day: "2026-11-20", copy: copy("2026-11-20", "cc")).keyID, "aa", "its key was gone for a day")
+        XCTAssertEqual(PhoneBackupState.decode(saved.encoded()), saved)
+        XCTAssertNil(PhoneBackupState.decode(Data("{}".utf8)).keyID)
+    }
+
     // MARK: - The last copy in iCloud
 
     func testLastCopyIsTheNewestEntryOfTheLastBackupDay() {
@@ -141,19 +275,60 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertEqual(saved.recordingFailure(at: date("2026-11-19T08:00:00Z")).lastCopy, b)
     }
 
-    func testNotUploadedLineOnlyForAnUploadErrorOnTheLastCopy() {
+    func testTheUploadLineIsOnlyAboutTheLastCopy() {
         typealias P = PhoneBackupPolicy
         let copy = PhoneBackupState.Copy(folder: "f1", day: "2026-11-18", bytes: 100)
-        XCTAssertTrue(P.showsNotUploaded(lastCopy: copy, fileBytes: 100, uploadError: true, isUploaded: false))
-        XCTAssertTrue(P.showsNotUploaded(lastCopy: copy, fileBytes: 100, uploadError: true, isUploaded: nil))
-        // No error (also a folder that is not in iCloud), or the error overcome: nothing.
-        XCTAssertFalse(P.showsNotUploaded(lastCopy: copy, fileBytes: 100, uploadError: false, isUploaded: false))
-        XCTAssertFalse(P.showsNotUploaded(lastCopy: copy, fileBytes: 100, uploadError: false, isUploaded: nil))
-        XCTAssertFalse(P.showsNotUploaded(lastCopy: copy, fileBytes: 100, uploadError: true, isUploaded: true))
-        // Not this install's copy any more (another size), not there, or no copy yet: nothing.
-        XCTAssertFalse(P.showsNotUploaded(lastCopy: copy, fileBytes: 101, uploadError: true, isUploaded: false))
-        XCTAssertFalse(P.showsNotUploaded(lastCopy: copy, fileBytes: nil, uploadError: true, isUploaded: false))
-        XCTAssertFalse(P.showsNotUploaded(lastCopy: nil, fileBytes: 100, uploadError: true, isUploaded: false))
+        XCTAssertEqual(P.upload(lastCopy: copy, fileBytes: 100, uploadError: true, isUploaded: false), .failed)
+        XCTAssertEqual(P.upload(lastCopy: copy, fileBytes: 100, uploadError: true, isUploaded: nil), .failed)
+        // On iCloud's list, without an error: it is still only on this phone.
+        XCTAssertEqual(P.upload(lastCopy: copy, fileBytes: 100, uploadError: false, isUploaded: false), .waiting)
+        // Uploaded, or a folder that is not in iCloud, about which nothing is known.
+        XCTAssertEqual(P.upload(lastCopy: copy, fileBytes: 100, uploadError: false, isUploaded: nil), .nothingToSay)
+        for error in [false, true] {
+            XCTAssertEqual(P.upload(lastCopy: copy, fileBytes: 100, uploadError: error, isUploaded: true), .nothingToSay)
+            // Not this install's copy any more (another size), not there, or no copy yet.
+            XCTAssertEqual(P.upload(lastCopy: copy, fileBytes: 101, uploadError: error, isUploaded: false), .nothingToSay)
+            XCTAssertEqual(P.upload(lastCopy: copy, fileBytes: nil, uploadError: error, isUploaded: false), .nothingToSay)
+            XCTAssertEqual(P.upload(lastCopy: nil, fileBytes: 100, uploadError: error, isUploaded: false), .nothingToSay)
+        }
+    }
+
+    // MARK: - The recovery code's key
+
+    func testWhichCopiesOpenWithTheCode() {
+        XCTAssertTrue(PhoneBackupState().lastCopyOpens(with: "aa"))
+        XCTAssertFalse(PhoneBackupState().hasCopies(notOpenedWith: "aa"))
+        // A copy from before the code has no key id on record: nobody can say that the code opens it.
+        let before = PhoneBackupState().recordingSuccess(at: date("2026-11-18T09:00:00Z"), day: "2026-11-18",
+                                                         copy: .init(folder: "f", day: "2026-11-18", bytes: 1))
+        XCTAssertFalse(before.lastCopyOpens(with: "aa"))
+        XCTAssertTrue(before.hasCopies(notOpenedWith: "aa"))
+        let after = before.recordingSuccess(at: date("2026-11-19T09:00:00Z"), day: "2026-11-19",
+                                            copy: .init(folder: "f", day: "2026-11-19", bytes: 1, keyID: "aa"))
+        XCTAssertTrue(after.lastCopyOpens(with: "aa"))
+        XCTAssertTrue(after.hasCopies(notOpenedWith: "aa"))
+        XCTAssertFalse(after.lastCopyOpens(with: "bb"))
+    }
+
+    /// Records from before the key id still read, and the id is kept.
+    func testTheKeyIDIsStored() throws {
+        let old = #"{"written":[{"folder":"f","day":"2026-11-18","bytes":1}]}"#
+        XCTAssertNil(try JSONDecoder().decode(PhoneBackupState.self, from: Data(old.utf8)).written[0].keyID)
+        let copy = PhoneBackupState.Copy(folder: "f", day: "2026-11-18", bytes: 1, keyID: "aa")
+        XCTAssertEqual(try JSONDecoder().decode(PhoneBackupState.Copy.self, from: JSONEncoder().encode(copy)), copy)
+    }
+
+    /// Today's copy in an earlier install's folder is on record, but not as this phone's last backup.
+    func testTakingOverAFolder() {
+        let old = PhoneBackupState.Copy(folder: "f", day: "2026-11-18", bytes: 1)
+        let todays = PhoneBackupState.Copy(folder: "f", day: "2026-11-18", bytes: 7, stays: true)
+        let before = PhoneBackupState().recordingSuccess(at: date("2026-11-18T09:00:00Z"), day: "2026-11-18", copy: old)
+        let state = before.recordingAdopted(at: date("2026-11-19T09:00:00Z"), todays: todays, keyID: "aa")
+        XCTAssertEqual(state.written, [todays])
+        XCTAssertEqual(state.chosenAt, date("2026-11-19T09:00:00Z"))
+        XCTAssertNil(state.lastBackupAt)
+        XCTAssertNil(state.lastCopy)
+        XCTAssertEqual(before.recordingAdopted(at: date("2026-11-19T09:00:00Z"), todays: nil, keyID: "aa").written.map(\.bytes), [old.bytes])
     }
 
     // MARK: - A folder just picked
@@ -201,28 +376,34 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertEqual(PhoneBackupWording.megabytes(1_000_000), 1)
         XCTAssertEqual(PhoneBackupWording.megabytes(1_000_001), 2)
         XCTAssertEqual(PhoneBackupWording.megabytes(12_000_001), 13)
-        XCTAssertTrue(PhoneBackupWording.alertMessage(databaseBytes: 12_000_001).contains("Each copy is about 13 MB."))
+        XCTAssertTrue(PhoneBackupWording.alertMessage(databaseBytes: 12_000_001, daily: true).contains("Each copy is about 13 MB."))
     }
 
     func testEveryTextEqualsTheDesign() {
         XCTAssertEqual(PhoneBackupWording.sectionHeader, "Your backups")
         XCTAssertEqual(PhoneBackupWording.chooseFolder, "Choose a folder for backups")
-        XCTAssertEqual(PhoneBackupWording.footerOff,
-                       "Raavu can keep a copy of this phone's ring history, with your tags, morning check-ins and "
-                       + "experiments, in a folder you choose. Make a new folder in "
-                       + "iCloud Drive for it, so the copies are safe if this phone is lost. Each copy is locked first, so "
-                       + "only your Apple devices can open it. Nothing is copied until you choose a folder.")
-        XCTAssertEqual(PhoneBackupWording.alertTitle, "Keep backups in a folder?")
-        XCTAssertEqual(PhoneBackupWording.alertMessage(databaseBytes: 4_200_000), """
-            Raavu will save a copy of this phone's ring history, with your tags, morning check-ins and \
-            experiments, in the folder you choose: once when you choose it, and again each time you tap Back up \
-            now. Each copy is about 5 MB. Each copy is locked on this phone before it is saved, with a key kept \
-            in your iCloud Keychain, which Apple can't read. A new iPhone signed in to the same Apple account \
-            can open the copies. If iCloud Keychain is off, the key stays on this phone only, and the copies \
-            can't be opened without it. In iCloud Drive, iCloud uploads the copies to your Apple account, and \
-            may use mobile data for it. Make a new folder that only you use: anyone you share the folder with \
-            can see the copies.
+        XCTAssertEqual(PhoneBackupWording.footerOff, """
+            Raavu can keep a copy of this phone's ring history, with your tags, morning check-ins, experiments and \
+            corrected sleep times, in a folder you choose. Dreams and settings aren't in it. A copy that is only on this \
+            iPhone is lost with it, so choose a folder that is also kept somewhere else. Each copy is locked first. \
+            Nothing is copied until you choose a folder.
             """)
+        XCTAssertEqual(PhoneBackupWording.alertTitle, "Keep backups in a folder?")
+        XCTAssertEqual(PhoneBackupWording.alertMessage(databaseBytes: 4_200_000, daily: true), """
+            Raavu will save a locked copy of your ring history, tags, morning check-ins, experiments and corrected \
+            sleep times in the folder you choose: once when you choose it, then once a day after a sync, and each time \
+            you tap Back up now. You can turn the daily one off. Raavu deletes no earlier copy there. Each copy is about 5 MB. With iCloud Keychain on, \
+            the key also reaches your next iPhone. Raavu then shows you a recovery code, which opens the copies without \
+            it. If the folder belongs to a cloud service, that service uploads the copies, and may use mobile data. Make \
+            a new folder that only you use: anyone you share it with can see the files.
+            """)
+        // Once the person has turned the switch off, it stays off in the next folder, and the alert says that.
+        let off = PhoneBackupWording.alertMessage(databaseBytes: 4_200_000, daily: false)
+        XCTAssertTrue(off.hasPrefix("""
+            Raavu will save a locked copy of your ring history, tags, morning check-ins, experiments and corrected \
+            sleep times in the folder you choose: once when you choose it, and each time you tap Back up now. "Back up \
+            once a day" stays off until you turn it on. Raavu deletes no earlier copy there. Each copy is about 5 MB. With iCloud
+            """), off)
         XCTAssertEqual(PhoneBackupWording.alertChoose, "Choose a folder")
         XCTAssertEqual(PhoneBackupWording.alertCancel, "Cancel")
         XCTAssertEqual(PhoneBackupWording.folderLabel, "Folder")
@@ -236,25 +417,34 @@ final class PhoneBackupsTests: XCTestCase {
                        "Copies already in the folder stay there. You can delete them in the Files app.")
         XCTAssertEqual(PhoneBackupWording.stopConfirm, "Stop backups")
         XCTAssertEqual(PhoneBackupWording.stopCancel, "Cancel")
-        XCTAssertEqual(PhoneBackupWording.footerOn,
-                       "Each time you tap Back up now, Raavu saves a copy of this phone's ring history, with your tags, morning "
-                       + "check-ins and experiments, in this folder, unless nothing has changed since the last one. "
-                       + "A second copy on the same day takes the place of the first only if this phone made that one and "
-                       + "the new one has everything in it, your answers unchanged. Otherwise the first one stays. "
-                       + "Raavu never deletes anything in this folder. The copies are locked: only "
-                       + "Raavu, with the key in your iCloud Keychain, can open them.")
+        XCTAssertEqual(PhoneBackupWording.footerOn, """
+            Each copy holds this phone's ring history, with your tags, morning check-ins, experiments and corrected \
+            sleep times. Dreams and settings aren't in it. A second copy on the same day replaces the first only if \
+            everything in the first is in the second too. Raavu deletes nothing else in this folder. The copies are \
+            locked: Raavu opens them with the key in your keychain or with your recovery code.
+            """)
+        XCTAssertFalse(RestoreWording.keepFolderNote(daily: false).contains("once a day"))
+        // On an iPhone these stand under eight rows, so they stay short.
+        XCTAssertLessThan(PhoneBackupWording.footerOn.count, 420)
+        XCTAssertEqual(PhoneBackupWording.daily, "Back up once a day")
+        XCTAssertEqual(PhoneBackupWording.dailyNote, """
+            After a sync, while Raavu is open. Raavu deletes no old copies, so remove some in the Files app when the \
+            folder gets too big.
+            """)
         XCTAssertEqual(PhoneBackupWording.problem(.noAccess),
                        "Raavu can't reach your backups folder. Tap Choose another folder and pick it again.")
         XCTAssertEqual(PhoneBackupWording.problem(.noAccessPicked),
                        "Raavu can't reach that folder. Choose the folder again, or make a new one.")
         XCTAssertEqual(PhoneBackupWording.problem(.noData),
                        "There's nothing to back up yet. Back up now works after this phone's first ring sync.")
-        XCTAssertEqual(PhoneBackupWording.notUploaded,
-                       "The last copy hasn't reached iCloud yet. Check that iCloud Drive is on and has space.")
+        XCTAssertNil(PhoneBackupWording.upload(.nothingToSay))
+        XCTAssertEqual(PhoneBackupWording.upload(.waiting), "The last copy is still uploading. Until then it is only on this iPhone.")
+        XCTAssertEqual(PhoneBackupWording.upload(.failed),
+                       "The last copy couldn't be uploaded, so it is only on this iPhone. Check that iCloud Drive is on and has space.")
         XCTAssertEqual(PhoneBackupWording.kept("ring-phone-2026-12-30.set-aside-1.db.gz"),
                        "An earlier backup was kept as ring-phone-2026-12-30.set-aside-1.db.gz, and the new copy was saved.")
         XCTAssertEqual(PhoneBackupWording.problem(.notSaved),
-                       "The last backup couldn't be saved. Check that iCloud Drive is on and has space, then tap Back up "
+                       "The last backup couldn't be saved. Check that the folder is still there and has space, then tap Back up "
                        + "now again.")
         XCTAssertEqual(PhoneBackupWording.problem(.notReadable),
                        "Raavu couldn't read this folder yet. It may still be downloading from iCloud. Try again in a "
@@ -262,8 +452,10 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertEqual(PhoneBackupWording.problem(.macFolder),
                        "This is your Mac's backups folder. Make a new folder for this phone's backups and choose that one.")
         XCTAssertEqual(PhoneBackupWording.problem(.otherOwnerFirst),
-                       "This folder already holds Raavu backups from another phone or an earlier install, so this "
-                       + "phone doesn't save its copies there. Make a new folder for this phone's backups and choose that one.")
+                       "This folder already holds Raavu backups from another phone or an earlier install, so nothing "
+                       + "was saved there. If they're yours, tap Restore from this folder. If not, make a new folder "
+                       + "for this phone's backups and choose that one.")
+        XCTAssertTrue(PhoneBackupWording.problem(.otherOwnerFirst).contains("tap \(RestoreWording.fromThisFolder)."))
         XCTAssertEqual(PhoneBackupWording.problem(.otherOwnerLater),
                        "Another phone or a new install is now saving backups in this folder, so this phone stopped. Choose "
                        + "another folder for this phone.")
@@ -278,8 +470,13 @@ final class PhoneBackupsTests: XCTestCase {
                        "Raavu couldn't read your tags, check-ins or experiments, so nothing was saved. Restart this "
                        + "iPhone and tap Back up now again.")
         XCTAssertEqual(PhoneBackupWording.aboutInternet,
-                       "It never sends anything over the internet itself. If you keep backups in iCloud Drive, iCloud "
-                       + "uploads them, locked, to your Apple account.")
+                       "It never sends anything over the internet itself. If your backups folder belongs to a cloud "
+                       + "service, such as iCloud Drive, that service uploads the copies, locked.")
+        // No text recommends a place in iCloud: App Store guideline 5.1.3 keeps health data out of it (issue 298).
+        for text in [PhoneBackupWording.footerOff, PhoneBackupWording.alertMessage(databaseBytes: 1, daily: true), PhoneBackupWording.footerOn,
+                     PhoneBackupWording.dailyNote] {
+            XCTAssertFalse(text.contains("iCloud Drive"), text)
+        }
     }
 
     /// Every fixed and generated text, for the rules below.
@@ -289,16 +486,19 @@ final class PhoneBackupsTests: XCTestCase {
         let texts: [String] = [
             PhoneBackupWording.sectionHeader, PhoneBackupWording.chooseFolder, PhoneBackupWording.footerOff,
             PhoneBackupWording.alertTitle, PhoneBackupWording.alertChoose, PhoneBackupWording.alertCancel,
-            PhoneBackupWording.alertMessage(databaseBytes: 1), PhoneBackupWording.alertMessage(databaseBytes: 99_000_000),
+            PhoneBackupWording.alertMessage(databaseBytes: 1, daily: true), PhoneBackupWording.alertMessage(databaseBytes: 99_000_000, daily: false),
             PhoneBackupWording.folderLabel, PhoneBackupWording.lastBackupLabel, PhoneBackupWording.notYet,
             PhoneBackupWording.saving, PhoneBackupWording.backUpNow, PhoneBackupWording.chooseAnother,
             PhoneBackupWording.stop, PhoneBackupWording.stopTitle, PhoneBackupWording.stopMessage,
             PhoneBackupWording.stopConfirm, PhoneBackupWording.stopCancel, PhoneBackupWording.footerOn,
-            PhoneBackupWording.aboutInternet, PhoneBackupWording.notUploaded, PhoneBackupWording.kept("a copy"),
+            PhoneBackupWording.daily, PhoneBackupWording.dailyNote,
+            PhoneBackupWording.overdue(days: 15, saved: true), PhoneBackupWording.overdue(days: 15, saved: false),
+            PhoneBackupWording.aboutInternet, PhoneBackupWording.kept("a copy"),
             PhoneBackupWording.lastBackup(date("2026-11-19T07:45:00Z"), now: now, calendar: london, locale: gb),
             PhoneBackupWording.lastBackup(date("2026-11-10T07:45:00Z"), now: now, calendar: london, locale: gb),
         ]
         return texts + PhoneBackupWording.Problem.allCases.map { PhoneBackupWording.problem($0) }
+            + PhoneBackupPolicy.Upload.allCases.compactMap { PhoneBackupWording.upload($0) }
     }
 
     func testBackupTextsFollowTheWordingRules() {

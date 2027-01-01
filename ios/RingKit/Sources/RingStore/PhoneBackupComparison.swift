@@ -8,6 +8,8 @@
 //   the tables of past readings and nights. A value the ring replaced since is there, so an ordinary second
 //   backup of a day passes; the same key with another value and no trace of the first is a loss.
 // - What the app's own files hold (`BackupFiles`) is the app's to say (`filesHeld`).
+// - An earlier copy locked with another key isn't replaced, also when this phone has both keys: somebody can have the recovery
+//   code of that one only, and it may be the last copy that opens with it.
 // - An earlier copy that can't be opened (its key is gone, it is damaged, the disk is full) or that has a
 //   table this version doesn't know proves nothing, so it isn't replaced either.
 // - Everything unpacked here lies in the snapshot's own temporary folder and is removed before returning. When
@@ -33,10 +35,12 @@ public struct PhoneBackupComparison {
         self.filesHeld = filesHeld
     }
 
-    /// Whether the new snapshot holds everything that the folder's file `name` holds, while that file still
-    /// has the SHA-256 `digest`. False whenever that can't be shown.
-    func newCopyHoldsAll(of name: String, digest: String, in access: PhoneBackupFolderAccess) -> Bool {
+    /// Whether `copy`, the new snapshot locked, may take the place of the folder's file `name`, while that file still has the
+    /// SHA-256 `digest`: it has the same key and holds everything in that file. False whenever that can't be shown. A file from
+    /// before locking opens without a key, so it gives way to any.
+    func mayReplace(_ name: String, digest: String, with copy: PhoneBackupCopy, in access: PhoneBackupFolderAccess) -> Bool {
         (try? withEarlierCopy(name, digest: digest, in: access) { file, work in
+            if let key = try Self.keyID(ofFileAt: file), try key != Self.keyID(ofFileAt: URL(fileURLWithPath: copy.path)) { return false }
             guard let plain = try opened(file, in: work) else { return false }
             let earlierPath = work.appendingPathComponent("earlier.db").path
             let newPath = work.appendingPathComponent("new.db").path
@@ -44,7 +48,8 @@ public struct PhoneBackupComparison {
             try Self.unpack(snapshotPath, to: newPath)
             _ = try HistoryImport.checkSource(SQLiteConnection.openReadOnly(path: earlierPath))
             let new = try RingDatabase(path: newPath), earlier = try RingDatabase(path: earlierPath)
-            return try filesHeld(BackupFiles.read(earlier.connection), BackupFiles.read(new.connection))
+            guard let earlierFiles = try BackupFiles.readAll(earlier.connection) else { return false }
+            return try filesHeld(earlierFiles, BackupFiles.read(new.connection))
                 && new.holdsAll(of: earlier, itself: newPath)
         }) ?? false
     }

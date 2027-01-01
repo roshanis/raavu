@@ -150,11 +150,15 @@ def test_a_running_experiment_asks_on_the_daily_tags_card():
 def test_backups_hold_what_was_tapped_and_a_restore_only_adds_it():
     # Your backups takes the files as they are, or saves nothing when one of them can't be read.
     model = (APP / "PhoneBackupModel.swift").read_text(encoding="utf-8")
-    backup = _body(model, "func backUpNow(")
-    assert backup.index("damage = SavedEntries.damage(in: folder)") < backup.index("entries: try SavedEntries.files(in: folder)")
+    backup = _body(model, "private func save(")
+    assert backup.index("damage = BackupEntries.damage(in: folder)") < backup.index("entries: try BackupEntries.files(in: folder)")
+    both = (APP / "BackupEntries.swift").read_text(encoding="utf-8")
+    for call in ("damage(", "files(", "holdsAll("):
+        body = _body(both, "static func " + call)
+        assert "SavedEntries." + call in body and "SleepTimes.fileName" in body, call
     # A copy from before they were damaged is not replaced, so the mark of it goes to the save and stays with its record.
-    assert "written: written, damage: damage)" in backup and "damage: s.written.damage)" in backup
-    assert "damage: $0.damage)" in _body(model, "private var written: [WrittenCopy]")
+    assert "written: written, damage: damage)" in backup and "damage: s.written.damage, keyID: keyID.hexText," in backup
+    assert "damage: $0.damage, stays: $0.stays)" in _body(model, "private var written: [WrittenCopy] {")
     unread = backup[backup.index("catch is SavedEntries.Unreadable {"):]
     unread = unread[:unread.index("\n            } catch")]
     assert ".noEntries" in unread and "isSaving = false" in unread and unread.rstrip().endswith("return")
@@ -162,10 +166,12 @@ def test_backups_hold_what_was_tapped_and_a_restore_only_adds_it():
     sync = (APP / "RingSyncModel.swift").read_text(encoding="utf-8")
     assert "@MainActor\nfinal class RingSyncModel" in sync
     restore = _body(sync, "func restorePhoneBackup(")
-    assert restore.index("store.importPhoneBackup(") < restore.index("restoreEntries(report.files)")
+    assert restore.index("store.importPhoneBackup(") < restore.index("restoreEntries(report.files, in: store)")
     entries = _body(sync, "private func restoreEntries(")
     assert entries.index("SavedEntries.restore(files, to: folder)") < entries.index("entriesChanged()")
-    assert "await" not in entries and "Task" not in entries
+    # The corrected sleep times are saved by the store, which also saves each correction, after the others.
+    assert entries.count("await") == 1 and "Task" not in entries
+    assert entries.index("SavedEntries.restore(files, to: folder)") < entries.index("await store.restoreSleepTimes(times)")
     assert "func entriesChanged() { entriesVersion += 1 }" in sync
     assert "version: ring.entriesVersion" in TODAY
     assert TODAY.count(".onChange(of: ring.entriesVersion) { _, _ in load() }") == 1

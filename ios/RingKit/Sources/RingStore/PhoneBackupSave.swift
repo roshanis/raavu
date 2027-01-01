@@ -13,8 +13,9 @@
 //   swap. An own copy without that proof (no digest on record, a different digest, or a file that
 //   changed while the new copy was being written) is kept under a set-aside name and the fresh copy
 //   takes today's name. With a `PhoneBackupComparison`, so is an own copy that holds anything the new one
-//   doesn't: a history that was lost and partly synced again never takes the place of the full one. Any
-//   other file of that day (compressed or legacy ".db"), or only its iCloud stand-in, is left as it is and
+//   doesn't (a history that was lost and partly synced again never takes the place of the full one), and one
+//   that is locked with another key: it may be the last that somebody's recovery code opens. So is
+//   every copy from before a restore (`WrittenCopy.stays`): its answers can be the newer ones. Any other file of that day (compressed or legacy ".db"), or only its iCloud stand-in, is left as it is and
 //   nothing is written ("today taken").
 // - When the folder already has this install's newest backup with the exact same verified database
 //   SHA-256 (`contentSHA256`) and verified file digest, no duplicate file is written
@@ -24,15 +25,14 @@
 //   one of `PhoneBackupName.tempNames`), its size and digest are checked, and only then is it renamed into place
 //   (or swapped with this install's own file of that day). A cut-off write leaves only the temporary
 //   name, never a half file under the real name.
-// - Nothing is ever removed from the folder: `PhoneBackupFolderAccess` has no way to remove a file.
-//   A temporary name that is already there (an earlier write that was cut off) is left alone, and this
+// - Nothing in the folder is ever removed: `PhoneBackupFolderAccess` has no call for it. A temporary name that is already there (an earlier write that was cut off) is left alone, and this
 //   try takes the next free temporary name of the sequence, so a leftover never blocks a later try.
 //   Only when every name of the sequence is taken does the try end with "not saved", writing nothing.
 import Foundation
 import RingTime
 
 /// The folder the person chose, as the backup sees it. Every call either does exactly what it says
-/// or throws and changes nothing. There is deliberately no call that removes a file.
+/// or throws and changes nothing.
 public protocol PhoneBackupFolderAccess {
     /// Every name in the folder (hidden names and iCloud stand-ins included), each with its size in
     /// bytes (nil for an iCloud stand-in, a folder, or a size that could not be read). Throws when the
@@ -58,17 +58,21 @@ public protocol PhoneBackupFolderAccess {
     /// Copies the folder's file `name` to the new local file `path`, to look into it. Changes nothing in the
     /// folder.
     func copyOut(_ name: String, toNewFileAt path: String) throws
+    /// Whether the file `name` is on this phone, not only in the cloud that the folder belongs to.
+    func isOnThisPhone(_ name: String) -> Bool
 }
 
-/// The folder can't hand out its files.
-struct PhoneBackupCannotCopyOut: Error {}
+/// The folder can't do this.
+struct PhoneBackupCannot: Error {}
 
 extension PhoneBackupFolderAccess {
     /// For a folder whose caller compares the copies itself and gives `save` no `PhoneBackupComparison`.
-    public func copyOut(_ name: String, toNewFileAt path: String) throws { throw PhoneBackupCannotCopyOut() }
+    public func copyOut(_ name: String, toNewFileAt path: String) throws { throw PhoneBackupCannot() }
+    /// For a folder that no history is brought back from.
+    public func isOnThisPhone(_ name: String) -> Bool { false }
 }
 
-/// Thrown by `PhoneBackupFolderAccess.replace` when the file to be replaced no longer has the expected
+/// Thrown by `PhoneBackupFolderAccess.replace` when the file no longer has the expected
 /// bytes. Nothing was changed.
 public struct PhoneBackupFileChanged: Error, Hashable, Sendable {
     public init() {}
@@ -124,8 +128,9 @@ public struct PhoneBackupSaved: Hashable, Sendable {
     /// duplicate file was written.
     public var skippedUnchanged: Bool
     /// The name today's earlier file was kept under, when it was no longer the file this install wrote
-    /// (a different file of the same size, or the copy after damage), when the app's own files were damaged since, or when
-    /// it holds something the new copy doesn't; nil otherwise.
+    /// (a different file of the same size, or the copy after damage), when the app's own files were damaged since, when
+    /// it holds something the new copy doesn't, when it is locked with another key, or when it is from before a restore; nil
+    /// otherwise.
     public var setAsideName: String?
 
     public init(written: WrittenCopy, wroteMarker: Bool, replacedOwnCopy: Bool, skippedUnchanged: Bool = false,
@@ -239,7 +244,7 @@ public enum PhoneBackupSave {
         // recorded for it. Without that proof (no digest on record, as for copies made before digests
         // were kept, or a different digest) the file is kept under a set-aside name and the fresh copy
         // takes today's name. A file that cannot be read is left alone and nothing is written. A proven own
-        // copy still stays when it holds something that the new one lacks.
+        // copy still stays when it holds something that the new one lacks, or opens with another key.
         var setAside: String?
         var expected: String?
         if plan.replacesOwnCopy {
@@ -250,8 +255,8 @@ public enum PhoneBackupSave {
             var proven = false
             if !known.isEmpty {
                 guard let inFolder = try? access.digest(of: plan.name.fileName) else { return .failure(.notSaved) }
-                if let own = known.first(where: { $0.fileSHA256 == inFolder }), damage == own.damage ?? damage,
-                   comparison?.newCopyHoldsAll(of: plan.name.fileName, digest: inFolder, in: access) ?? true {
+                if let own = known.first(where: { $0.fileSHA256 == inFolder }), own.stays != true, damage == own.damage ?? damage,
+                   comparison?.mayReplace(plan.name.fileName, digest: inFolder, with: copy, in: access) ?? true {
                     proven = true
                     expected = inFolder
                 }

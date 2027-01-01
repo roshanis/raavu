@@ -328,4 +328,48 @@ final class SavedEntriesTests: XCTestCase {
             XCTAssertEqual(title(outcome), "The readings in that backup are already here.")
         }
     }
+
+    // MARK: another file that goes with them
+
+    /// The corrected sleep times: RingKit reads them, so their name and rules come from outside.
+    func testAnotherFileGoesWithThem() throws {
+        try tags(["2026-12-01": ["travel"]]).write(to: file(.tags))
+        XCTAssertEqual(try SavedEntries.files(in: folder, others: ["other.json"]).keys.sorted(), ["day-tags.json"])
+        try Data("times".utf8).write(to: folder.appendingPathComponent("other.json"))
+        XCTAssertEqual(try SavedEntries.files(in: folder, others: ["other.json"])["other.json"], Data("times".utf8))
+        XCTAssertThrowsError(try SavedEntries.files(in: folder, others: ["other.json"], reading: {
+            if $0.lastPathComponent == "other.json" { throw CocoaError(.fileReadNoPermission) }
+            return try Data(contentsOf: $0)
+        }))
+        // A restore here passes over it.
+        XCTAssertEqual(SavedEntries.restore(["other.json": Data("times".utf8)], to: folder), [])
+    }
+
+    func testAnEarlierCopyWithAnotherFileIsHeldByItsOwnRule() {
+        let was = ["other.json": Data("a".utf8)], now = ["other.json": Data("ab".utf8)]
+        XCTAssertFalse(SavedEntries.holdsAll(of: was, in: now))
+        XCTAssertTrue(SavedEntries.holdsAll(of: was, in: now, others: ["other.json": { $1.starts(with: $0) }]))
+        XCTAssertFalse(SavedEntries.holdsAll(of: now, in: was, others: ["other.json": { $1.starts(with: $0) }]))
+        XCTAssertFalse(SavedEntries.holdsAll(of: was, in: [:], others: ["other.json": { _, _ in true }]))
+    }
+
+    /// Damage to it makes another mark. Without any, the mark is what it was, so an update sets no copy aside.
+    func testDamageToAnotherFileCounts() throws {
+        XCTAssertEqual(SavedEntries.damage(in: folder, others: ["other.json": nil]), "")
+        try Data("{".utf8).write(to: file(.tags))
+        let tagsOnly = SavedEntries.damage(in: folder)
+        XCTAssertEqual(SavedEntries.damage(in: folder, others: ["other.json": nil]), tagsOnly)
+        let both = SavedEntries.damage(in: folder, others: ["other.json": Data("{broken".utf8)])
+        XCTAssertNotEqual(both, tagsOnly)
+        // Its bytes are kept beside it by the next save: still the same damage.
+        try Data("{broken".utf8).write(to: folder.appendingPathComponent("other.json.damaged"))
+        XCTAssertEqual(SavedEntries.damage(in: folder, others: ["other.json": nil]), both)
+    }
+
+    func testWhatBecameOfTheSleepTimes() {
+        XCTAssertEqual(SavedEntries.Restored(sleepTimes: .added(AddedEntries(new: 2, same: 1, kept: 1))).line,
+                       "Corrected sleep times: 2 new, 1 already here, 1 kept as they are on this phone")
+        XCTAssertEqual(SavedEntries.Restored(sleepTimes: .notSaved).line,
+                       "Corrected sleep times: could not be saved on this phone. Restore this backup again to add them")
+    }
 }

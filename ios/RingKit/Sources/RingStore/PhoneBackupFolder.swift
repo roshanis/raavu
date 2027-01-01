@@ -12,7 +12,8 @@
 // 4. No marker, but phone backups: another install's folder.
 // 5. A marker that does not decode, or has another schema or kind, or an empty number: another install's.
 // 6. A marker with this install's owner number: ready, with the marker's folder number.
-// 7. A marker with another owner number: another install's folder.
+// 7. A marker with another owner number: another install's folder. It becomes this one's only when the person has opened a
+//    copy in it and says so (`PhoneBackupAdoption`).
 import Foundation
 
 public enum PhoneBackupFolder {
@@ -89,11 +90,16 @@ public enum PhoneBackupFolder {
         case .absent:
             return PhoneBackupName.backups(in: names).isEmpty ? .ready(writeMarker: true, folder: nil) : .otherOwner
         case .bytes(let data):
-            guard let m = try? JSONDecoder().decode(Marker.self, from: data), m.schema == markerSchema,
-                  m.kind == markerKind, !m.owner.isEmpty, !m.folder.isEmpty else { return .otherOwner }
-            guard !owner.isEmpty, m.owner == owner else { return .otherOwner }
+            guard let m = Self.marker(data), !owner.isEmpty, m.owner == owner else { return .otherOwner }
             return .ready(writeMarker: false, folder: m.folder)
         }
+    }
+
+    /// The marker in `data`; nil when it does not decode, has another schema or kind, or an empty number.
+    static func marker(_ data: Data) -> Marker? {
+        guard let m = try? JSONDecoder().decode(Marker.self, from: data), m.schema == markerSchema,
+              m.kind == markerKind, !m.owner.isEmpty, !m.folder.isEmpty else { return nil }
+        return m
     }
 
     /// The marker's bytes: JSON with sorted keys and no spaces,

@@ -81,8 +81,7 @@ enum MacBackupCopy {
         return .success(Copied(path: copy.path, folder: work, name: newest.fileName))
     }
 
-    /// Copies a single backup file chosen by the person (for Ring tab > Settings > Your backups > Restore from a
-    /// backup) into the app's own temporary folder via a coordinated read. Never changes the chosen file.
+    /// Copies a single backup file chosen by the person (`RestoreView`) into the app's own temporary folder via a coordinated read. Never changes the chosen file.
     static func copyPickedBackup(_ url: URL) -> Result<Copied, Problem> {
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }

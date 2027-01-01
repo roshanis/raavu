@@ -120,7 +120,7 @@ The ring can start a night while you are still sitting on the couch, or end it a
 - A side you didn't correct follows the ring, so a lie-in that a later sync adds still counts. A correction that no longer fits the stored night is left out, and can still be taken back. When a sync brings another night while the page is open, Save takes only times inside that night, and otherwise says that nothing was saved and offers the new night's times.
 - A score that changes because of a correction, of that night or an earlier one it reads, doesn't show as "changed by a newer sync" (`RingHistory.correctionStamp`).
 - The morning note's plain sentence about a corrected night begins "As you corrected it, last night was ...", with one side corrected too. The Python copy has no corrections, so it lacks that sentence.
-- The corrections are in `sleep-times.json` on the phone, not in Your backups' copies.
+- The corrections are in `sleep-times.json` on the phone, and since 0.7.6 also in Your backups' copies. Restoring one adds the nights you haven't corrected on this phone and changes no other.
 
 ## Sleep debt and regularity
 
