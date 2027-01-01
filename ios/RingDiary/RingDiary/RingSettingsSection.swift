@@ -45,17 +45,17 @@ struct WearingPage: View {
 }
 
 /// The question before a tapped ring is tried, on the Ring tab and in the first setup: "Is this your ring?" for the first
-/// one, "Use this ring?" for one that may not be the ring chosen before.
+/// one, "Use this ring?" for one that may not be the ring chosen before. An alert: the confirmation dialog leaves Cancel out
+/// on iOS 26, where a tap beside it is the only other way, and the words name that button.
 private struct AnotherRingQuestion: ViewModifier {
     @EnvironmentObject var ring: RingSyncModel
 
     func body(content: Content) -> some View {
         let isFirst = !ring.hasRing
         content
-            .confirmationDialog(isFirst ? FirstSetup.firstRingTitle : RingWording.confirmOtherRingTitle,
-                                isPresented: Binding(get: { ring.confirming != nil },
-                                                     set: { if !$0 { ring.cancelChoosing() } }),
-                                titleVisibility: .visible, presenting: ring.confirming) { candidate in
+            .alert(isFirst ? FirstSetup.firstRingTitle : RingWording.confirmOtherRingTitle,
+                   isPresented: Binding(get: { ring.confirming != nil }, set: { if !$0 { ring.cancelChoosing() } }),
+                   presenting: ring.confirming) { candidate in
                 Button(isFirst ? FirstSetup.firstRingYes : RingWording.useThisRing) { ring.choose(candidate, confirmed: true) }
                 Button("Cancel", role: .cancel) { ring.cancelChoosing() }
             } message: { _ in

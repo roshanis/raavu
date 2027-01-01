@@ -203,7 +203,7 @@ for look in light dark; do
   done
 done
 xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large
-for page in ready ring another refused connecting unfinished synced example tour tour-4 today-no-ring; do
+for page in ready ring mine another refused connecting unfinished synced example tour tour-4 today-no-ring; do
   DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01b-setup-$page-largest"
 done
 DEMO="" shot 01b-setup-largest

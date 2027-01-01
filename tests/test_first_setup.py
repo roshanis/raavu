@@ -260,6 +260,9 @@ def test_the_first_ring_is_asked_about_before_it_is_connected_to():
     assert "let isFirst = !ring.hasRing" in question
     for first, later in (("firstRingTitle", "confirmOtherRingTitle"), ("firstRingYes", "useThisRing"), ("firstRing", "confirmOtherRing")):
         assert f"isFirst ? FirstSetup.{first} : RingWording.{later}" in question
+    # The words say "Tap Cancel", and a confirmation dialog has no such button on iOS 26.
+    assert "            .alert(isFirst" in question and ".confirmationDialog(" not in question
+    assert 'Button("Cancel", role: .cancel) { ring.cancelChoosing() }' in question
     # Both lists ask, and only the question's own button says yes.
     assert ".asksBeforeAnotherRing()" in _view("SetupRing") and section.count(".asksBeforeAnotherRing()") == 1
     assert sum(p.read_text(encoding="utf-8").count("confirmed: true") for p in APP.glob("*.swift")) == 1
