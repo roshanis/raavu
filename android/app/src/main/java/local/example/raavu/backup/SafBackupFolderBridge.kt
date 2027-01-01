@@ -162,8 +162,7 @@ internal fun parseChildDocumentsCursor(
         if (extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)) {
             return null
         }
-        val err = extras.getCharSequence(DocumentsContract.EXTRA_ERROR)
-        if (!err.isNullOrEmpty()) {
+        if (extras.containsKey(DocumentsContract.EXTRA_ERROR)) {
             return null
         }
     }
@@ -311,6 +310,7 @@ class SafBackupFolderBridge internal constructor(
     private val runHandles = HashMap<String, TrackedDoc>()
     private val seenReservedNames = HashSet<String>()
     private val observedExistingDocs = HashMap<String, Pair<Any, String?>>()
+    private val observedExistingSizeAndDigest = HashMap<String, Pair<Long, String>>()
     private var lastRenamedTargetName: String? = null
     private var lastRenamedDoc: TrackedDoc? = null
 
@@ -709,9 +709,6 @@ class SafBackupFolderBridge internal constructor(
         if (toName in seenReservedNames && runHandles[toName]?.handle != srcHandle) {
             return "destination_exists"
         }
-        val preChildren = queryChildren() ?: return "list_failed"
-        val srcOwnHandles = setOf(srcHandle)
-        val srcOwnDocIds = setOfNotNull(srcDocId)
         if (toName.contains(".set-aside-")) {
             val observed = observedExistingDocs[fromName]
             if (trackedSrc == null && observed != null) {
@@ -720,6 +717,21 @@ class SafBackupFolderBridge internal constructor(
                     return "source_changed"
                 }
             }
+            // Extra-round Point 1: Path-based IDs stay identical when another file replaces
+            // `fromName` in place, so compare the live streamed size + SHA-256 against the
+            // initial bytes read from `fromName` earlier in this run.
+            val expectedBytesAndDigest = observedExistingSizeAndDigest[fromName]
+            if (trackedSrc == null && expectedBytesAndDigest != null) {
+                val liveCheck = streamSizeAndDigest(srcHandle)
+                if (liveCheck == null || liveCheck != expectedBytesAndDigest) {
+                    return "source_bytes_changed"
+                }
+            }
+        }
+        val preChildren = queryChildren() ?: return "list_failed"
+        val srcOwnHandles = setOf(srcHandle)
+        val srcOwnDocIds = setOfNotNull(srcDocId)
+        if (toName.contains(".set-aside-")) {
             val srcShownAtFrom = preChildren.any {
                 it.name == fromName && isKnownOwnEntry(it, srcOwnHandles, srcOwnDocIds)
             }
@@ -1278,12 +1290,20 @@ class SafBackupFolderBridge internal constructor(
         // Round 4 A1 & A2: Use tracked handle first and ALWAYS count the actual streamed bytes —
         // never trust COLUMN_SIZE or queryAssetLength from the provider listing.
         val handle = resolveHandleForRead(name) ?: return -1L
-        streamSizeAndDigest(handle)?.first ?: -1L
+        val check = streamSizeAndDigest(handle) ?: return -1L
+        if (!runHandles.containsKey(name)) {
+            observedExistingSizeAndDigest.putIfAbsent(name, check)
+        }
+        check.first
     }
 
     override fun digestOf(name: String): String? = synchronized(opLock) {
         val handle = resolveHandleForRead(name) ?: return null
-        streamSizeAndDigest(handle)?.second
+        val check = streamSizeAndDigest(handle) ?: return null
+        if (!runHandles.containsKey(name)) {
+            observedExistingSizeAndDigest.putIfAbsent(name, check)
+        }
+        check.second
     }
 
     private fun streamDigest(handle: Any): String? = streamSizeAndDigest(handle)?.second
@@ -1323,6 +1343,7 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
     private val runFileKeys = HashMap<String, TrackedLocalFile>()
     private val seenReservedNames = HashSet<String>()
     private val observedExistingFileKeys = HashMap<String, Any>()
+    private val observedExistingSizeAndDigest = HashMap<String, Pair<Long, String>>()
     private var lastRenamedTargetName: String? = null
     private var lastRenamedFileKey: Any? = null
 
@@ -1488,6 +1509,13 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
             val observed = observedExistingFileKeys[fromName]
             if (tracked == null && observed != null && srcKey != observed) {
                 return "source_changed"
+            }
+            val expectedBytesAndDigest = observedExistingSizeAndDigest[fromName]
+            if (tracked == null && expectedBytesAndDigest != null) {
+                val liveCheck = streamSizeAndDigest(src)
+                if (liveCheck == null || liveCheck != expectedBytesAndDigest) {
+                    return "source_bytes_changed"
+                }
             }
         }
         return if (src.renameTo(dst)) {
@@ -1728,13 +1756,21 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
     override fun sizeOf(name: String): Long = synchronized(opLock) {
         val f = child(name)
         if (!f.isFile) return -1L
-        streamSizeAndDigest(f)?.first ?: -1L
+        val check = streamSizeAndDigest(f) ?: return -1L
+        if (!runFileKeys.containsKey(name)) {
+            observedExistingSizeAndDigest.putIfAbsent(name, check)
+        }
+        check.first
     }
 
     override fun digestOf(name: String): String? = synchronized(opLock) {
         val f = child(name)
         if (!f.isFile) return null
-        streamDigest(f)
+        val check = streamSizeAndDigest(f) ?: return null
+        if (!runFileKeys.containsKey(name)) {
+            observedExistingSizeAndDigest.putIfAbsent(name, check)
+        }
+        check.second
     }
 
     private fun streamDigest(file: File): String? = streamSizeAndDigest(file)?.second

@@ -2021,7 +2021,8 @@ class BackupFolderAndParserUnitTest {
         val prevRelease = BackupAndRestoreHost.releaseUnusedTreePermissions
 
         val expectedMsg =
-            "Choose a folder on this phone. Raavu can't save backups straight to an online drive yet."
+            "Raavu can't save backups there. Choose a folder in this phone's own storage, such as a new one inside Documents."
+        assertEquals(expectedMsg, BackupAndRestoreHost.BACKUP_FOLDER_PHONE_ONLY_MESSAGE)
         val disallowedUris = listOf(
             "content://com.google.android.apps.docs.storage/tree/acc%3Afolder",
             "content://org.nextcloud.documents/tree/user%40host%2FBackups",
@@ -2126,13 +2127,23 @@ class BackupFolderAndParserUnitTest {
             assertEquals("Must not create bridge before backup for non-local folder", 0, bridgeCalls)
             assertEquals("Must not call runBackup for rejected non-local folder", 0, runCalls)
 
-            // 3. Phone storage authority (com.android.externalstorage.documents) IS accepted into checkBackupFolderCall.
+            // 3. Phone storage authority (com.android.externalstorage.documents) IS accepted into
+            //    checkBackupFolderCall, releases unused grants via the injected callback, finishes
+            //    cleanly on the worker, and throws zero uncaught worker exceptions (Extra-round Point 3).
             BackupAndRestoreHost.resetForTest()
+            BackupAndRestoreHost.clearWorkerErrorForTest()
+            val acceptedUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu"
+            val releasedKeepUris = mutableListOf<String?>()
+            BackupAndRestoreHost.releaseUnusedTreePermissions = { _, keepUri ->
+                releasedKeepUris.add(keepUri)
+                true
+            }
+            val workerFinished = CountDownLatch(1)
             val acceptedCalled = CountDownLatch(1)
             val localDir = tempFolder.newFolder("r5-a1-extstorage-mock")
             BackupAndRestoreHost.folderBridgeFactory = { _, _, _ -> LocalDirBackupFolderBridge(localDir) }
             BackupAndRestoreHost.checkBackupFolderCall = { _, _, uri, _, _, _ ->
-                assertEquals("content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu", uri)
+                assertEquals(acceptedUri, uri)
                 acceptedCalled.countDown()
                 EngineResult.Success(
                     local.example.raavu.engine.BackupFolderCheckResult(
@@ -2145,20 +2156,32 @@ class BackupFolderAndParserUnitTest {
                     )
                 )
             }
-            BackupAndRestoreHost.handlePickedBackupFolderUri(
-                appCtx = ctx,
-                storageDir = storage,
-                dbPath = dbPath,
-                uriString = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu",
-                onStarted = {},
-                folderNameProvider = { "Raavu" },
-                releaseIfRejected = {},
-                tzId = "America/Chicago",
-                use24h = true,
-                localeId = "en-US",
-                allowLocal = false
-            )
-            assertTrue("Phone storage authority must be accepted", acceptedCalled.await(5, TimeUnit.SECONDS))
+            val finishListener: (BackupRestoreUiState) -> Unit = { s ->
+                if (!s.backupBusy && s.settingsReloadSeq >= 1L) workerFinished.countDown()
+            }
+            BackupAndRestoreHost.addListener(finishListener)
+            try {
+                BackupAndRestoreHost.handlePickedBackupFolderUri(
+                    appCtx = ctx,
+                    storageDir = storage,
+                    dbPath = dbPath,
+                    uriString = acceptedUri,
+                    onStarted = {},
+                    folderNameProvider = { "Raavu" },
+                    releaseIfRejected = {},
+                    tzId = "America/Chicago",
+                    use24h = true,
+                    localeId = "en-US",
+                    allowLocal = false
+                )
+                assertTrue("Phone storage authority must be accepted", acceptedCalled.await(5, TimeUnit.SECONDS))
+                assertTrue("Worker must finish cleanly after accepting phone storage folder", workerFinished.await(5, TimeUnit.SECONDS))
+            } finally {
+                BackupAndRestoreHost.removeListener(finishListener)
+            }
+            assertTrue("Worker queue must drain cleanly", BackupAndRestoreHost.awaitIdleForTest(5_000L))
+            assertNull("Worker must not throw an uncaught exception", BackupAndRestoreHost.takeWorkerErrorForTest())
+            assertEquals("Injected releaseUnusedTreePermissions callback must run with keepUri", listOf<String?>(acceptedUri), releasedKeepUris)
         } finally {
             BackupAndRestoreHost.checkBackupFolderCall = prevCheck
             BackupAndRestoreHost.runBackupCall = prevRun
@@ -2394,5 +2417,107 @@ class BackupFolderAndParserUnitTest {
         assertTrue("Old copy must stay at todayName or setAside1", docs["doc-old"]?.first in setOf(todayName, setAside1))
         assertEquals(conflictName, docs["doc-new"]?.first)
         assertEquals(newBytes.toList(), docs["doc-new"]?.second?.toList())
+    }
+
+    @Test
+    fun extraRoundPoint1PathBasedIdsReplaceAndSetAsideRenameRefuseWhenOtherFileReplacesTodayInPlace() {
+        // Mirrors Android ExternalStorageProvider where documentId == "primary:Documents/Raavu/<name>"
+        // so moving todayName -> MyArchive.db.gz and placing an unrelated 18-byte file at todayName
+        // assigns the EXACT SAME path-based documentId!
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val archiveName = "MyArchive.db.gz"
+        val oldBytes = ByteArray(1500) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+        val newBytes = ByteArray(1700) { i -> ((i * 17 + 13) and 0xFF).toByte() }
+        val otherBytes = "other-18-byte-file".toByteArray(StandardCharsets.UTF_8)
+        assertEquals(18, otherBytes.size)
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val prefix = "primary:Documents/Raavu/"
+
+        fun makePathIdOps(files: LinkedHashMap<String, ByteArray>): SafDocumentOps = object : SafDocumentOps {
+            private fun nameOf(handle: Any): String = (handle as String).removePrefix(prefix)
+            override fun queryChildren(): List<SafChildEntry> =
+                files.entries.map { (name, bytes) ->
+                    val id = prefix + name
+                    SafChildEntry(id, id, name, "application/octet-stream", bytes.size.toLong())
+                }
+            override fun queryDisplayName(handle: Any): String? {
+                val n = nameOf(handle)
+                return if (files.containsKey(n)) n else null
+            }
+            override fun createDocument(mimeType: String, displayName: String): Any? {
+                if (files.containsKey(displayName)) return null
+                files[displayName] = ByteArray(0)
+                return prefix + displayName
+            }
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val oldName = nameOf(handle)
+                val bytes = files[oldName] ?: return null
+                if (files.containsKey(displayName)) return null
+                files.remove(oldName)
+                files[displayName] = bytes
+                return prefix + displayName
+            }
+            override fun deleteDocument(handle: Any): Boolean = files.remove(nameOf(handle)) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                files[nameOf(handle)]?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? {
+                val n = nameOf(handle)
+                if (!files.containsKey(n)) return null
+                return object : java.io.ByteArrayOutputStream() {
+                    override fun close() {
+                        super.close()
+                        files[n] = toByteArray()
+                    }
+                }
+            }
+            override fun queryAssetLength(handle: Any): Long? = files[nameOf(handle)]?.size?.toLong()
+        }
+
+        // Case 1 (New-password / set-aside path with path-based IDs):
+        val files1 = linkedMapOf(todayName to oldBytes.copyOf())
+        val bridge1 = SafBackupFolderBridge(makePathIdOps(files1))
+        assertEquals(oldBytes.size.toLong(), bridge1.sizeOf(todayName))
+        assertEquals(sha256(oldBytes), bridge1.digestOf(todayName))
+        assertNull(bridge1.create(tmpName, newBytes))
+        // During temp copy, move today's file to MyArchive.db.gz and write 18-byte file at todayName (SAME path ID!).
+        files1[archiveName] = files1.remove(todayName)!!
+        files1[todayName] = otherBytes.copyOf()
+        val renameErr1 = bridge1.rename(todayName, setAside1)
+        assertNotNull("Set-aside rename with path-based IDs MUST refuse when todayName bytes changed!", renameErr1)
+        assertNull("Cleanup must delete ONLY this run's temp file", bridge1.deleteOwnTemp(tmpName, sha256(newBytes)))
+        assertArrayEquals("Other 18-byte file must keep its name and bytes", otherBytes, files1[todayName])
+        assertArrayEquals("MyArchive.db.gz must keep its bytes", oldBytes, files1[archiveName])
+        assertFalse("No set-aside file may be created", files1.containsKey(setAside1))
+        assertFalse("Own temp file must be removed", files1.containsKey(tmpName))
+
+        // Case 2 (Normal growth -> replace hits file_changed -> fallback set-aside rename with path-based IDs):
+        val files2 = linkedMapOf(todayName to oldBytes.copyOf())
+        val bridge2 = SafBackupFolderBridge(makePathIdOps(files2))
+        assertEquals(oldBytes.size.toLong(), bridge2.sizeOf(todayName))
+        assertEquals(sha256(oldBytes), bridge2.digestOf(todayName))
+        assertNull(bridge2.create(tmpName, newBytes))
+        files2[archiveName] = files2.remove(todayName)!!
+        files2[todayName] = otherBytes.copyOf()
+        assertEquals(
+            BackupFolderCallbacks.ERROR_FILE_CHANGED,
+            bridge2.replace(
+                targetName = todayName,
+                fromName = tmpName,
+                expectedOldDigest = sha256(oldBytes),
+                expectedNewDigest = sha256(newBytes),
+                expectedNewBytes = newBytes.size.toLong(),
+                setAsideCandidates = arrayOf(setAside1)
+            )
+        )
+        val fallbackErr2 = bridge2.rename(todayName, setAside1)
+        assertNotNull("Fallback set-aside rename after file_changed MUST refuse when todayName bytes changed!", fallbackErr2)
+        assertNull("Cleanup must delete ONLY this run's temp file", bridge2.deleteOwnTemp(tmpName, sha256(newBytes)))
+        assertArrayEquals("Other 18-byte file must keep its name and bytes", otherBytes, files2[todayName])
+        assertArrayEquals("MyArchive.db.gz must keep its bytes", oldBytes, files2[archiveName])
+        assertFalse("No set-aside file may be created", files2.containsKey(setAside1))
+        assertFalse("Own temp file must be removed", files2.containsKey(tmpName))
     }
 }

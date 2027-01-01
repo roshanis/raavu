@@ -637,7 +637,9 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertEqual(run2.data?.saved, true)
         XCTAssertEqual(run2.data?.skippedUnchanged, true)
 
-        // Add one reading to DB, then tamper the existing file right during replace -> must set aside!
+        // Add one reading to DB, then tamper the existing file right during replace -> under
+        // Extra-round Point 1, a file that changed DURING the backup is left alone (not set aside,
+        // not saved, only this run's own temp file deleted, backupFailedEarlierCopyUnchecked shown).
         let db = try RingDatabase(path: dbPath)
         try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T10:05")!, value: 74)])
         folder.tamperTargetBeforeReplace = "ring-phone-2026-11-16.db.gz"
@@ -647,9 +649,14 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             keyBytes: key, saltBytes: salt, rounds: 600_000, now: now.addingTimeInterval(120),
             folderAccess: folder, sealer: sealer
         )
-        XCTAssertEqual(run3.data?.saved, true)
-        XCTAssertEqual(run3.data?.setAsideName, "ring-phone-2026-11-16.set-aside-1.db.gz")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent("ring-phone-2026-11-16.set-aside-1.db.gz").path))
+        XCTAssertEqual(run3.data?.saved, false)
+        XCTAssertNil(run3.data?.setAsideName)
+        XCTAssertEqual(run3.data?.problemCode, "not_saved")
+        XCTAssertEqual(run3.data?.problemMessage, AndroidWording.backupFailedEarlierCopyUnchecked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.dir.appendingPathComponent("ring-phone-2026-11-16.set-aside-1.db.gz").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupFileURL.path))
+        let folderFilesAfterTamper = try FileManager.default.contentsOfDirectory(atPath: folder.dir.path)
+        XCTAssertFalse(folderFilesAfterTamper.contains { $0.hasPrefix(".") && $0.hasSuffix(".tmp") })
     }
 
     // MARK: - 3. Inspect & Restore (wrong password, damaged, iPhone kind 1, newer version, rounds cap, new phone)
@@ -3120,7 +3127,7 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         // Addition 2 & 3 wording checks:
         XCTAssertEqual(
             AndroidWording.backupFooterOn,
-            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself."
+            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. Raavu doesn't upload the copies. To be ready for a lost or broken phone, copy all the files in the folder to a computer or another safe place yourself, and keep every backup password you used for them."
         )
         XCTAssertEqual(
             AndroidWording.backupRecordSaveFailed,
@@ -4024,19 +4031,27 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 switchable.current = folderB
             }
         )
-        XCTAssertEqual(res.data?.saved, true)
+        // Extra round 6 Point 1: Because today's file changed between the start of the backup
+        // (Folder A) and the write (Folder B), Raavu must neither replace nor move Folder B's
+        // file: it leaves Folder B's copy untouched, deletes only its own temp file, and shows
+        // backupFailedEarlierCopyUnchecked.
+        XCTAssertEqual(res.data?.saved, false)
         XCTAssertEqual(res.data?.replacedOwnCopy, false, "Must NEVER replace Folder B's copy without a trial on Folder B")
-        XCTAssertEqual(res.data?.setAsideName, setAside1)
-        XCTAssertEqual(res.data?.statusMessage, "An earlier backup was kept as \(setAside1), and the new copy was saved.")
+        XCTAssertNil(res.data?.setAsideName, "Must NOT move Folder B's changed file to a set-aside name")
+        XCTAssertEqual(res.data?.problemCode, "not_saved")
+        XCTAssertEqual(res.data?.problemMessage, AndroidWording.backupFailedEarlierCopyUnchecked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderB.dir.appendingPathComponent(setAside1).path))
+        let folderBFiles = try FileManager.default.contentsOfDirectory(atPath: folderB.dir.path)
+        XCTAssertFalse(folderBFiles.contains { $0.hasPrefix(".") && $0.hasSuffix(".tmp") })
 
-        // Restore Folder B's set-aside copy -> 08:30 MUST still be there!
+        // Restore Folder B's untouched today copy -> 08:30 MUST still be there (and NOT overwritten with 09:00)!
         let rOldDir = tempDir.appendingPathComponent("r3-p4-restore-old", isDirectory: true)
         try FileManager.default.createDirectory(at: rOldDir, withIntermediateDirectories: true)
         let rOldDB = rOldDir.appendingPathComponent("ring.db").path
         XCTAssertEqual(
             AndroidBackupRuntime.restoreBackup(
                 storageDir: rOldDir.path, dbPath: rOldDB,
-                sourcePath: folderB.dir.appendingPathComponent(setAside1).path,
+                sourcePath: folderB.dir.appendingPathComponent(todayName).path,
                 timeZoneID: "America/Chicago", keyBytes: key, now: t3, sealer: sealer
             ).data?.restored,
             true
@@ -4044,23 +4059,11 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertEqual(
             try RingDatabase(path: rOldDB).connection.scalar("SELECT value FROM samples WHERE kind='hr' AND ts='2026-11-16T08:30'")?.double,
             65,
-            "Folder B's 08:30 reading must stay preserved in \(setAside1)"
+            "Folder B's 08:30 reading must stay untouched under \(todayName)"
         )
-        // Restore Folder B's new copy -> 09:00 MUST be there too!
-        let rNewDir = tempDir.appendingPathComponent("r3-p4-restore-new", isDirectory: true)
-        try FileManager.default.createDirectory(at: rNewDir, withIntermediateDirectories: true)
-        let rNewDB = rNewDir.appendingPathComponent("ring.db").path
-        XCTAssertEqual(
-            AndroidBackupRuntime.restoreBackup(
-                storageDir: rNewDir.path, dbPath: rNewDB,
-                sourcePath: folderB.dir.appendingPathComponent(todayName).path,
-                timeZoneID: "America/Chicago", keyBytes: key, now: t3, sealer: sealer
-            ).data?.restored,
-            true
-        )
-        XCTAssertEqual(
-            try RingDatabase(path: rNewDB).connection.scalar("SELECT value FROM samples WHERE kind='hr' AND ts='2026-11-16T09:00'")?.double,
-            75
+        XCTAssertNil(
+            try RingDatabase(path: rOldDB).connection.scalar("SELECT value FROM samples WHERE kind='hr' AND ts='2026-11-16T09:00'")?.double,
+            "Folder B's untouched copy must not have been overwritten with 09:00"
         )
     }
 
@@ -4391,7 +4394,7 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         // Exact Point B footer & Point C wording assertions:
         XCTAssertEqual(
             AndroidWording.backupFooterOn,
-            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself."
+            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. Raavu doesn't upload the copies. To be ready for a lost or broken phone, copy all the files in the folder to a computer or another safe place yourself, and keep every backup password you used for them."
         )
         XCTAssertEqual(
             AndroidWording.backupRecordSaveFailed,
@@ -4609,32 +4612,29 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 switchable.current = folderB
             }
         )
-        XCTAssertEqual(res.data?.saved, true)
+        // Extra round 6 Point 1: Must NEVER skip unchanged onto Folder B's old-key copy, and
+        // because today's file changed mid-backup (Folder A -> Folder B), Folder B's copy is left
+        // untouched under todayName rather than moved to set-aside-1.
+        XCTAssertEqual(res.data?.saved, false)
         XCTAssertEqual(res.data?.skippedUnchanged, false, "Must NEVER skip unchanged onto another folder's old-key copy")
-        XCTAssertEqual(res.data?.setAsideName, setAside1)
+        XCTAssertNil(res.data?.setAsideName)
+        XCTAssertEqual(res.data?.problemCode, "not_saved")
+        XCTAssertEqual(res.data?.problemMessage, AndroidWording.backupFailedEarlierCopyUnchecked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderB.dir.appendingPathComponent(setAside1).path))
+        let folderBFiles = try FileManager.default.contentsOfDirectory(atPath: folderB.dir.path)
+        XCTAssertFalse(folderBFiles.contains { $0.hasPrefix(".") && $0.hasSuffix(".tmp") })
 
-        // Today's file in Folder B MUST open with current key2, and set-aside-1 MUST still open with old key1!
-        let rNewDir = tempDir.appendingPathComponent("r4-pointd-restore-new", isDirectory: true)
-        try FileManager.default.createDirectory(at: rNewDir, withIntermediateDirectories: true)
-        XCTAssertEqual(
-            AndroidBackupRuntime.restoreBackup(
-                storageDir: rNewDir.path, dbPath: rNewDir.appendingPathComponent("ring.db").path,
-                sourcePath: folderB.dir.appendingPathComponent(todayName).path,
-                timeZoneID: "America/Chicago", keyBytes: key2, now: t3, sealer: sealer
-            ).data?.restored,
-            true,
-            "Today's file in Folder B must open with current key2"
-        )
+        // Earlier copy in Folder B MUST stay untouched under todayName and still open with old key1!
         let rOldDir = tempDir.appendingPathComponent("r4-pointd-restore-old", isDirectory: true)
         try FileManager.default.createDirectory(at: rOldDir, withIntermediateDirectories: true)
         XCTAssertEqual(
             AndroidBackupRuntime.restoreBackup(
                 storageDir: rOldDir.path, dbPath: rOldDir.appendingPathComponent("ring.db").path,
-                sourcePath: folderB.dir.appendingPathComponent(setAside1).path,
+                sourcePath: folderB.dir.appendingPathComponent(todayName).path,
                 timeZoneID: "America/Chicago", keyBytes: key1, now: t3, sealer: sealer
             ).data?.restored,
             true,
-            "Earlier copy in Folder B must stay preserved under \(setAside1) and open with old key1"
+            "Earlier copy in Folder B must stay untouched under \(todayName) and still open with old key1"
         )
     }
 
@@ -5850,31 +5850,27 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         XCTAssertEqual(second.data?.saved, true, "Healthy retry must write clean marker and save")
     }
 
-    /// Round 5 A3: Verifies all four updated phone-only texts (`aboutParagraphs`, `backupFooterOff`,
-    /// `backupAlertMessage`, `backupFooterOn`) plus `backupFolderPhoneOnly` match the brief verbatim
-    /// and contain zero mentions of online drives or uploads.
+    /// Round 5 A3 + Extra round 6 Point 2: Verifies all four updated backup/about texts
+    /// (`aboutParagraphs`, `backupFooterOff`, `backupAlertMessage`, `backupFooterOn`) match the
+    /// brief verbatim and contain none of the retired wording.
     func testRound5PointA3ExactPhoneOnlyWordingAndNoOnlineDriveMention() {
-        let phoneStaySentence =
-            "The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself."
-        XCTAssertEqual(
-            AndroidWording.backupFolderPhoneOnly,
-            "Choose a folder on this phone. Raavu can't save backups straight to an online drive yet."
-        )
+        let uploadAndKeepSentence =
+            "Raavu doesn't upload the copies. To be ready for a lost or broken phone, copy all the files in the folder to a computer or another safe place yourself, and keep every backup password you used for them."
         XCTAssertEqual(
             AndroidWording.aboutParagraphs.first,
-            "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, usually once a day, and again if travel or daylight saving changes the local time, or after an update or an interrupted sync. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. Raavu has no internet permission and never sends your data off this phone."
+            "Raavu reads your ring over Bluetooth and works out your scores on this phone. Raavu can send the ring the time for its clock, after reading your data, usually once a day, and again if travel or daylight saving changes the local time, or after an update or an interrupted sync. It can also update the ring's logging settings to match your choices. These control how often the ring records heart rate and whether it records blood oxygen, stress, HRV and skin temperature. Raavu has no internet permission, so it can't upload your data. Backups go only into the folder you choose."
         )
         XCTAssertEqual(
             AndroidWording.backupFooterOff,
-            "Raavu can keep a copy of this phone's ring history in a folder you choose. Each copy is locked on this phone with a backup password you choose before it is written. \(phoneStaySentence) Nothing is copied until you choose a folder."
+            "Raavu can keep a copy of this phone's ring history in a folder you choose. Each copy is locked on this phone with a backup password you choose before it is written. \(uploadAndKeepSentence) Nothing is copied until you choose a folder."
         )
         XCTAssertEqual(
             AndroidWording.backupAlertMessage(databaseBytes: 1_500_000),
-            "Raavu will save a copy of this phone's ring history in the folder you choose: once when you choose it, and again each time you tap Back up now. Each copy is about 2 MB. Each copy is locked on this phone with your backup password before it is saved. Nobody can recover that password, and without it your backups can't be opened. \(phoneStaySentence) Make a new folder that only you use: anyone you share the folder with can see the copies."
+            "Raavu will save a copy of this phone's ring history in the folder you choose: once when you choose it, and again each time you tap Back up now. Each copy is about 2 MB. Each copy is locked on this phone with your backup password before it is saved. Nobody can recover that password, and without it your backups can't be opened. \(uploadAndKeepSentence) Make a new folder that only you use: anyone you share the folder with can see the copies."
         )
         XCTAssertEqual(
             AndroidWording.backupFooterOn,
-            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. \(phoneStaySentence)"
+            "Raavu saves a copy of this phone's ring history in this folder each time you tap Back up now, one file per day. A later copy takes the place of that day's earlier one only when it holds everything the earlier one has. Otherwise the earlier copy is kept. Raavu deletes no other backup in this folder. Each copy is locked with your backup password. \(uploadAndKeepSentence)"
         )
         for text in AndroidWording.aboutParagraphs + [
             AndroidWording.backupFooterOff,
@@ -5884,6 +5880,408 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             let low = text.lowercased()
             XCTAssertFalse(low.contains("online drive"), "Unexpected 'online drive' in: \(text)")
             XCTAssertFalse(low.contains("uploads"), "Unexpected 'uploads' in: \(text)")
+            XCTAssertFalse(low.contains("the copies stay on this phone"), "Retired wording in: \(text)")
+            XCTAssertFalse(low.contains("copy the newest one"), "Retired wording in: \(text)")
+            XCTAssertFalse(low.contains("never sends your data off this phone"), "Retired wording in: \(text)")
         }
+    }
+
+    // MARK: - Extra Round 6 Short-List Tests (Comment 8269268273)
+
+    /// Path-based-ID folder adapter mirroring Android's `ExternalStorageProvider`, where every file's
+    /// document ID is built strictly from its volume + path (`primary:Documents/Raavu/<name>`).
+    /// When today's file is moved to `MyArchive.db.gz` and a different file is placed at `todayName`,
+    /// the different file receives the EXACT SAME path-based ID!
+    private final class PathIdSwiftSafBridge: AndroidVerifiedReplaceFolderAccess {
+        private struct TrackedDoc {
+            let pathId: String
+            let createdByThisRun: Bool
+        }
+
+        let dir: URL
+        let prefix = "primary:Documents/Raavu/"
+        private var runHandles: [String: TrackedDoc] = [:]
+        private var observedExistingIds: [String: String] = [:]
+        private var expectedNewDigest: String?
+        private var expectedNewBytes: Int64 = -1
+        private var setAsideCandidates: [String] = []
+        var onAfterCopyTemp: (() -> Void)?
+
+        init(_ dir: URL) throws {
+            self.dir = dir
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        private func pathId(for name: String) -> String { prefix + name }
+        private func url(_ name: String) -> URL { dir.appendingPathComponent(name, isDirectory: false) }
+
+        func setExpectedNewCopy(digest: String, bytes: Int64, setAsideNames: [String]) {
+            expectedNewDigest = digest
+            expectedNewBytes = bytes
+            setAsideCandidates = setAsideNames
+        }
+
+        func resetPerRunTracking() {
+            runHandles.removeAll()
+            observedExistingIds.removeAll()
+        }
+
+        func list() throws -> [ListedBackup] {
+            let names = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+            return names.map { name in
+                let u = url(name)
+                let bytes = (try? Data(contentsOf: u)).map { Int64($0.count) }
+                if runHandles[name] == nil && observedExistingIds[name] == nil {
+                    observedExistingIds[name] = pathId(for: name)
+                }
+                return ListedBackup(name: name, bytes: bytes)
+            }
+        }
+
+        func readMarker(listed: [String]) -> PhoneBackupFolder.MarkerRead {
+            guard listed.contains(PhoneBackupFolder.markerName) else { return .absent }
+            guard let data = try? Data(contentsOf: url(PhoneBackupFolder.markerName)) else { return .notDownloaded }
+            return .bytes(data)
+        }
+
+        func create(_ name: String, contents: Data) throws {
+            let dst = url(name)
+            guard !FileManager.default.fileExists(atPath: dst.path) else {
+                throw AndroidBackupFolderError.failed("already_exists")
+            }
+            try contents.write(to: dst, options: .atomic)
+            runHandles[name] = TrackedDoc(pathId: pathId(for: name), createdByThisRun: true)
+        }
+
+        func copy(localFile path: String, to name: String) throws {
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            try create(name, contents: data)
+            onAfterCopyTemp?()
+        }
+
+        func copyToLocalFile(_ name: String, toPath destPath: String, maxBytes: Int64) throws {
+            let data = try Data(contentsOf: url(name))
+            guard Int64(data.count) <= maxBytes else {
+                throw AndroidBackupFolderError.failed("too_large")
+            }
+            if runHandles[name] == nil && observedExistingIds[name] == nil {
+                observedExistingIds[name] = pathId(for: name)
+            }
+            try data.write(to: URL(fileURLWithPath: destPath), options: .atomic)
+        }
+
+        func rename(_ from: String, to: String) throws {
+            let src = url(from)
+            let dst = url(to)
+            guard FileManager.default.fileExists(atPath: src.path) else {
+                throw AndroidBackupFolderError.failed("source_missing")
+            }
+            guard !FileManager.default.fileExists(atPath: dst.path) else {
+                throw AndroidBackupFolderError.failed("destination_exists")
+            }
+            // Path-ID check ONLY (mirroring ExternalStorageProvider where path-IDs match in place):
+            if to.contains(".set-aside-"),
+               runHandles[from] == nil,
+               let obs = observedExistingIds[from],
+               obs != pathId(for: from) {
+                throw AndroidBackupFolderError.failed("source_changed")
+            }
+            try FileManager.default.moveItem(at: src, to: dst)
+            let wasOwn = runHandles.removeValue(forKey: from)?.createdByThisRun ?? false
+            runHandles[to] = TrackedDoc(pathId: pathId(for: to), createdByThisRun: wasOwn)
+        }
+
+        func moveOwnRenamedAside(_ name: String) throws {
+            guard let tracked = runHandles[name], tracked.createdByThisRun else {
+                throw AndroidBackupFolderError.failed("not_own_renamed")
+            }
+            let src = url(name)
+            guard FileManager.default.fileExists(atPath: src.path) else {
+                throw AndroidBackupFolderError.failed("missing")
+            }
+            let aborted = ".\(name).aborted-1.tmp"
+            try FileManager.default.moveItem(at: src, to: url(aborted))
+            runHandles.removeValue(forKey: name)
+            runHandles[aborted] = TrackedDoc(pathId: pathId(for: aborted), createdByThisRun: true)
+        }
+
+        func deleteOwnTemp(_ name: String, expectedDigest: String) throws {
+            guard !expectedDigest.isEmpty, name.hasPrefix("."), name.hasSuffix(".tmp"),
+                  let tracked = runHandles[name], tracked.createdByThisRun else {
+                throw AndroidBackupFolderError.failed("not_own_temp")
+            }
+            let u = url(name)
+            guard FileManager.default.fileExists(atPath: u.path) else {
+                runHandles.removeValue(forKey: name)
+                return
+            }
+            let dg = try PhoneBackupSave.fileDigest(at: u)
+            guard dg == expectedDigest else {
+                throw AndroidBackupFolderError.failed("digest_mismatch")
+            }
+            try FileManager.default.removeItem(at: u)
+            runHandles.removeValue(forKey: name)
+        }
+
+        func replace(_ name: String, with from: String, expecting digest: String) throws {
+            let dst = url(name)
+            let src = url(from)
+            guard FileManager.default.fileExists(atPath: dst.path),
+                  FileManager.default.fileExists(atPath: src.path) else {
+                throw AndroidBackupFolderError.failed("missing")
+            }
+            let liveDigest = try PhoneBackupSave.fileDigest(at: dst)
+            guard liveDigest == digest else {
+                throw PhoneBackupFileChanged()
+            }
+            let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            guard let sa = setAsideCandidates.first(where: { !existing.contains($0) }) else {
+                throw AndroidBackupFolderError.failed("no_set_aside_name")
+            }
+            let saURL = url(sa)
+            try FileManager.default.moveItem(at: dst, to: saURL)
+            try FileManager.default.moveItem(at: src, to: dst)
+            try? FileManager.default.removeItem(at: saURL)
+            runHandles.removeValue(forKey: from)
+            runHandles[name] = TrackedDoc(pathId: pathId(for: name), createdByThisRun: true)
+        }
+
+        func size(of name: String) throws -> Int64 {
+            let u = url(name)
+            if runHandles[name] == nil && observedExistingIds[name] == nil {
+                observedExistingIds[name] = pathId(for: name)
+            }
+            return Int64(try Data(contentsOf: u).count)
+        }
+
+        func digest(of name: String) throws -> String {
+            let u = url(name)
+            if runHandles[name] == nil && observedExistingIds[name] == nil {
+                observedExistingIds[name] = pathId(for: name)
+            }
+            return try PhoneBackupSave.fileDigest(at: u)
+        }
+    }
+
+    /// Extra round 6 Point 1 (new password path, path-based IDs):
+    /// While backup #2 (with a new password) writes its temporary copy, today's file is moved to
+    /// `MyArchive.db.gz` and an unrelated 18-byte file is copied into `todayName` (getting the exact
+    /// same path-based ID). Raavu must leave the 18-byte file untouched under `todayName`, move
+    /// nothing, don't save, remove only this run's own `.tmp` file, and show
+    /// `backupFailedEarlierCopyUnchecked`.
+    func testExtraRoundPoint1PathIdReplacedFileDuringNewPasswordBackupIsLeftAlone() throws {
+        let storage = tempDir.appendingPathComponent("er6-p1-newpw", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try PathIdSwiftSafBridge(tempDir.appendingPathComponent("er6-p1-newpw-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key1 = Data(repeating: 0xE1, count: 32)
+        let salt1 = Data(repeating: 0xE2, count: 16)
+        let key2 = Data(repeating: 0xE3, count: 32)
+        let salt2 = Data(repeating: 0xE4, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let t2 = fixedDate("2026-11-16T14:15:00Z")
+        let folderUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu"
+        let todayName = "ring-phone-2026-11-16.db.gz"
+        let archiveName = "MyArchive.db.gz"
+        let otherFileBytes = Data("other-18-byte-file".utf8)
+        XCTAssertEqual(otherFileBytes.count, 18)
+
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Raavu",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        folder.resetPerRunTracking()
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+        let originalBackupBytes = try Data(contentsOf: folder.dir.appendingPathComponent(todayName))
+
+        // Backup #2 with a NEW password (set-aside path). While it writes the temp copy, move
+        // today's file to MyArchive.db.gz and place an unrelated 18-byte file at todayName!
+        folder.resetPerRunTracking()
+        var swapped = false
+        folder.onAfterCopyTemp = {
+            guard !swapped else { return }
+            swapped = true
+            let todayURL = folder.dir.appendingPathComponent(todayName)
+            let archiveURL = folder.dir.appendingPathComponent(archiveName)
+            try? FileManager.default.moveItem(at: todayURL, to: archiveURL)
+            try? otherFileBytes.write(to: todayURL, options: .atomic)
+        }
+        let res = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key2, saltBytes: salt2, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        folder.onAfterCopyTemp = nil
+
+        XCTAssertTrue(swapped, "Test setup must have swapped today's file while temp copy was written")
+        XCTAssertEqual(res.data?.saved, false, "Must NOT save when today's file changed during new-password backup")
+        XCTAssertNil(res.data?.setAsideName, "Must NOT move or name a set-aside file")
+        XCTAssertEqual(res.data?.problemCode, "not_saved")
+        XCTAssertEqual(res.data?.problemMessage, AndroidWording.backupFailedEarlierCopyUnchecked)
+
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.dir.path)
+        XCTAssertTrue(files.contains(todayName), "Other file must keep its name under \(todayName)")
+        XCTAssertEqual(try Data(contentsOf: folder.dir.appendingPathComponent(todayName)), otherFileBytes, "Other file must keep its exact bytes")
+        XCTAssertEqual(try Data(contentsOf: folder.dir.appendingPathComponent(archiveName)), originalBackupBytes, "MyArchive must keep its exact bytes")
+        XCTAssertFalse(files.contains { $0.contains(".set-aside-") }, "Must NOT create any set-aside file: \(files)")
+        XCTAssertFalse(files.contains { $0.hasPrefix(".") && $0.hasSuffix(".tmp") }, "Must remove this run's own temp file: \(files)")
+    }
+
+    /// Extra round 6 Point 1 (normal growth / `file_changed` fallback path, path-based IDs):
+    /// Same password, new reading added so trial import passes (`replace` path). While backup #2
+    /// writes its temporary copy, today's file is moved to `MyArchive.db.gz` and an unrelated
+    /// 18-byte file is copied into `todayName` (getting the exact same path-based ID). `replace`
+    /// throws `PhoneBackupFileChanged`, shared `PhoneBackupSave` falls back to `rename(todayName -> set-aside)`,
+    /// and Android folder access must refuse because the bytes no longer match the start of the run.
+    func testExtraRoundPoint1PathIdReplacedFileDuringNormalGrowthBackupIsLeftAlone() throws {
+        let storage = tempDir.appendingPathComponent("er6-p1-growth", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try PathIdSwiftSafBridge(tempDir.appendingPathComponent("er6-p1-growth-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key1 = Data(repeating: 0xE5, count: 32)
+        let salt1 = Data(repeating: 0xE6, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let t2 = fixedDate("2026-11-16T14:20:00Z")
+        let folderUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu"
+        let todayName = "ring-phone-2026-11-16.db.gz"
+        let archiveName = "MyArchive.db.gz"
+        let otherFileBytes = Data("other-18-byte-file".utf8)
+        XCTAssertEqual(otherFileBytes.count, 18)
+
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Raavu",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        folder.resetPerRunTracking()
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+        let originalBackupBytes = try Data(contentsOf: folder.dir.appendingPathComponent(todayName))
+
+        // Add a new reading (normal growth -> trial passes, replace path runs). While temp copy
+        // is written, move today's file to MyArchive.db.gz and write 18-byte other file at todayName!
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T09:31")!, value: 73)])
+        }
+        folder.resetPerRunTracking()
+        var swapped = false
+        folder.onAfterCopyTemp = {
+            guard !swapped else { return }
+            swapped = true
+            let todayURL = folder.dir.appendingPathComponent(todayName)
+            let archiveURL = folder.dir.appendingPathComponent(archiveName)
+            try? FileManager.default.moveItem(at: todayURL, to: archiveURL)
+            try? otherFileBytes.write(to: todayURL, options: .atomic)
+        }
+        let res = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        folder.onAfterCopyTemp = nil
+
+        XCTAssertTrue(swapped, "Test setup must have swapped today's file while temp copy was written")
+        XCTAssertEqual(res.data?.saved, false, "Must NOT save when today's file changed during normal-growth backup")
+        XCTAssertNil(res.data?.setAsideName, "Must NOT move or name a set-aside file after file_changed")
+        XCTAssertEqual(res.data?.problemCode, "not_saved")
+        XCTAssertEqual(res.data?.problemMessage, AndroidWording.backupFailedEarlierCopyUnchecked)
+
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.dir.path)
+        XCTAssertTrue(files.contains(todayName), "Other file must keep its name under \(todayName)")
+        XCTAssertEqual(try Data(contentsOf: folder.dir.appendingPathComponent(todayName)), otherFileBytes, "Other file must keep its exact bytes")
+        XCTAssertEqual(try Data(contentsOf: folder.dir.appendingPathComponent(archiveName)), originalBackupBytes, "MyArchive must keep its exact bytes")
+        XCTAssertFalse(files.contains { $0.contains(".set-aside-") }, "Must NOT create any set-aside file: \(files)")
+        XCTAssertFalse(files.contains { $0.hasPrefix(".") && $0.hasSuffix(".tmp") }, "Must remove this run's own temp file: \(files)")
+    }
+
+    /// Extra round 6 Point 1 invariant: A file that was ALREADY damaged before the backup started
+    /// (same length as recorded, 1 byte flipped beforehand) is still set aside cleanly as before.
+    func testExtraRoundPoint1AlreadyDamagedFileBeforeBackupStartsIsStillSetAside() throws {
+        let storage = tempDir.appendingPathComponent("er6-p1-predamaged", isDirectory: true)
+        try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
+        let dbPath = storage.appendingPathComponent("ring.db").path
+        let folder = try PathIdSwiftSafBridge(tempDir.appendingPathComponent("er6-p1-predamaged-folder", isDirectory: true))
+        let sealer = makeTestSealer()
+        let key1 = Data(repeating: 0xE7, count: 32)
+        let salt1 = Data(repeating: 0xE8, count: 16)
+        let t1 = fixedDate("2026-11-16T14:00:00Z")
+        let t2 = fixedDate("2026-11-16T14:25:00Z")
+        let folderUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu"
+        let todayName = "ring-phone-2026-11-16.db.gz"
+        let setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+
+        do {
+            let db = try RingDatabase(path: dbPath)
+            try db.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T08:00")!, value: 60)])
+        }
+        XCTAssertEqual(
+            AndroidBackupRuntime.checkAndSelectFolder(
+                storageDir: storage.path, dbPath: dbPath,
+                folderUri: folderUri, folderName: "Raavu",
+                timeZoneID: "America/Chicago", now: t1, folderAccess: folder
+            ).data?.accepted,
+            true
+        )
+        folder.resetPerRunTracking()
+        XCTAssertEqual(
+            AndroidBackupRuntime.runBackup(
+                storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+                timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+                keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t1,
+                folderAccess: folder, sealer: sealer
+            ).data?.saved,
+            true
+        )
+        // Flip 1 byte BEFORE backup #2 starts!
+        let todayURL = folder.dir.appendingPathComponent(todayName)
+        var damaged = try Data(contentsOf: todayURL)
+        damaged[damaged.count - 1] ^= 0x5A
+        try damaged.write(to: todayURL, options: .atomic)
+
+        folder.resetPerRunTracking()
+        let res = AndroidBackupRuntime.runBackup(
+            storageDir: storage.path, dbPath: dbPath, expectedFolderUri: folderUri,
+            timeZoneID: "America/Chicago", use24HourClock: true, localeID: "en-US",
+            keyBytes: key1, saltBytes: salt1, rounds: 600_000, now: t2,
+            folderAccess: folder, sealer: sealer
+        )
+        XCTAssertEqual(res.data?.saved, true, "Already-damaged file present when backup starts must still be set aside")
+        XCTAssertEqual(res.data?.setAsideName, setAside1)
+        XCTAssertEqual(try Data(contentsOf: folder.dir.appendingPathComponent(setAside1)), damaged)
     }
 }

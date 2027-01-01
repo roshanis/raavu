@@ -442,6 +442,8 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
     private var _sawNoSpace = false
     private var expectedTargetName: String?
     private var expectedOldDigest: String?
+    private var expectedInitialTodaySize: Int64?
+    private var expectedInitialTodayDigest: String?
     private var expectedNewDigest: String?
     private var expectedNewBytes: Int64 = -1
     private var setAsideOrdered: [String] = []
@@ -453,12 +455,14 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
     private var initialListedSetAsideNames: Set<String> = []
     private var movedOldToSetAside: String?
     private var _attemptedMoveOrReplaceOldCopy = false
+    private var _todayChangedBeforeSetAside = false
     private var createdTempEntries: [(name: String, digest: String)] = []
     private var expectedMarkerDigest: String?
     private var digestWorkDir: URL?
 
     var sawNoSpace: Bool { lock.withLock { _sawNoSpace } }
     var attemptedMoveOrReplaceOldCopy: Bool { lock.withLock { _attemptedMoveOrReplaceOldCopy } }
+    var todayChangedBeforeSetAside: Bool { lock.withLock { _todayChangedBeforeSetAside } }
 
     init(_ base: any PhoneBackupFolderAccess) {
         self.base = base
@@ -467,6 +471,8 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
     func configureExpectedWrite(
         targetName: String,
         oldDigest: String?,
+        initialTodaySize: Int64?,
+        initialTodayDigest: String?,
         newDigest: String,
         newBytes: Int64,
         setAsideNames: [String],
@@ -478,6 +484,8 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         lock.withLock {
             expectedTargetName = targetName
             expectedOldDigest = oldDigest
+            expectedInitialTodaySize = initialTodaySize
+            expectedInitialTodayDigest = initialTodayDigest
             expectedNewDigest = newDigest
             expectedNewBytes = newBytes
             setAsideOrdered = setAsideNames
@@ -489,6 +497,7 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
             initialListedSetAsideNames = []
             movedOldToSetAside = nil
             _attemptedMoveOrReplaceOldCopy = false
+            _todayChangedBeforeSetAside = false
             createdTempEntries = []
             expectedMarkerDigest = nil
             digestWorkDir = workDir
@@ -565,6 +574,30 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         defer { try? FileManager.default.removeItem(at: tmp) }
         guard (try? data.write(to: tmp, options: .atomic)) != nil else { return nil }
         return try? PhoneBackupSave.fileDigest(at: tmp)
+    }
+
+    private func readFileSizeAndDigest(of name: String) -> (size: Int64, digest: String)? {
+        guard let dg = try? base.digest(of: name), !dg.isEmpty else { return nil }
+        if let sz = try? base.size(of: name), sz >= 0 {
+            return (sz, dg)
+        }
+        guard let verified = base as? AndroidVerifiedReplaceFolderAccess,
+              let dir = lock.withLock({ digestWorkDir }) else {
+            return nil
+        }
+        let tmp = dir.appendingPathComponent("verify-today-\(UUID().uuidString).bin", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        guard (try? verified.copyToLocalFile(name, toPath: tmp.path, maxBytes: AndroidBackupStore.maxLockedBackupBytes)) != nil else {
+            return nil
+        }
+        var st = stat()
+        guard stat(tmp.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              Int64(st.st_size) >= 0,
+              (try? PhoneBackupSave.fileDigest(at: tmp)) == dg else {
+            return nil
+        }
+        return (Int64(st.st_size), dg)
     }
 
     private func recordIfNoSpace(_ error: Error) {
@@ -654,6 +687,8 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         let cfg = lock.withLock {
             (
                 targetName: expectedTargetName,
+                initialSize: expectedInitialTodaySize,
+                initialDigest: expectedInitialTodayDigest,
                 newDigest: expectedNewDigest,
                 newBytes: expectedNewBytes,
                 setAsides: setAsideCandidates,
@@ -661,14 +696,34 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
                 recordedDigests: recordedDigestsByFolder[activeFolder] ?? []
             )
         }
-        // Moving today's old copy out to a visible set-aside name on the set-aside path:
+        // Moving today's old copy out to a visible set-aside name (new-password / set-aside path,
+        // and the fallback path after `file_changed`):
         if let target = cfg.targetName, from == target, cfg.setAsides.contains(to) {
+            // Extra-round Point 1: Re-read today's file itself right before renaming it to a
+            // set-aside name. Path-based IDs stay identical when another file replaces today's
+            // file in place, so the bytes (size + SHA-256) decide: another size or digest (or
+            // unreadable file) leaves today's file untouched and stops without saving.
+            guard let wantSize = cfg.initialSize,
+                  let wantDigest = cfg.initialDigest,
+                  !wantDigest.isEmpty,
+                  let live = readFileSizeAndDigest(of: from),
+                  live.size == wantSize,
+                  live.digest == wantDigest else {
+                lock.withLock {
+                    _attemptedMoveOrReplaceOldCopy = true
+                    _todayChangedBeforeSetAside = true
+                }
+                throw AndroidBackupFolderError.failed("today_changed_before_set_aside")
+            }
             lock.withLock { _attemptedMoveOrReplaceOldCopy = true }
             do {
                 try base.rename(from, to: to)
                 lock.withLock { movedOldToSetAside = to }
                 return
             } catch {
+                if case AndroidBackupFolderError.failed(let code) = error, code == "source_bytes_changed" {
+                    lock.withLock { _todayChangedBeforeSetAside = true }
+                }
                 recordIfNoSpace(error)
                 throw error
             }
@@ -1415,6 +1470,58 @@ public enum AndroidBackupRuntime {
         }
         defer { try? FileManager.default.removeItem(at: workDir) }
 
+        // 2a. Extra-round Point 1: When today's file exists at the start of a backup, keep its
+        //     size and SHA-256 as read from the file itself. Path-based IDs stay identical when
+        //     another file replaces today's file in place, so right before any set-aside rename
+        //     we compare against these bytes and leave a changed file untouched.
+        var initialTodaySize: Int64? = nil
+        var initialTodayDigest: String? = nil
+        if checkPlan.replacesOwnCopy {
+            do {
+                let dg = try folderAccess.digest(of: checkPlan.name.fileName)
+                guard !dg.isEmpty else {
+                    throw AndroidBackupFolderError.failed("digest_empty")
+                }
+                let sz: Int64
+                do {
+                    sz = try folderAccess.size(of: checkPlan.name.fileName)
+                } catch {
+                    if isNoSpaceError(error) { throw error }
+                    guard let readable = folderAccess as? AndroidVerifiedReplaceFolderAccess else {
+                        throw error
+                    }
+                    let probeURL = workDir.appendingPathComponent("initial-today-\(UUID().uuidString).bin", isDirectory: false)
+                    defer { try? FileManager.default.removeItem(at: probeURL) }
+                    try readable.copyToLocalFile(
+                        checkPlan.name.fileName,
+                        toPath: probeURL.path,
+                        maxBytes: AndroidBackupStore.maxLockedBackupBytes
+                    )
+                    var st = stat()
+                    guard stat(probeURL.path, &st) == 0,
+                          (st.st_mode & S_IFMT) == S_IFREG,
+                          (try? PhoneBackupSave.fileDigest(at: probeURL)) == dg else {
+                        throw error
+                    }
+                    sz = Int64(st.st_size)
+                }
+                guard sz >= 0 else {
+                    throw AndroidBackupFolderError.failed("size_invalid")
+                }
+                initialTodaySize = sz
+                initialTodayDigest = dg
+            } catch {
+                recordFailure(storageDir: trimmedStorage, at: now)
+                let noSpace = isNoSpaceError(error)
+                return .success(BackupRunPayload(
+                    saved: false, skippedUnchanged: false, replacedOwnCopy: false, setAsideName: nil,
+                    lastBackupText: currentLastText,
+                    problemCode: noSpace ? "no_space_folder" : "not_saved",
+                    problemMessage: noSpace ? AndroidWording.backupNoSpaceInFolder : AndroidWording.backupProblem(.notSaved)
+                ))
+            }
+        }
+
         let plainPath = workDir.appendingPathComponent(PhoneBackupName(day: today).fileName, isDirectory: false).path
         let copy: PhoneBackupCopy
         do {
@@ -1666,6 +1773,8 @@ public enum AndroidBackupRuntime {
         trackedAccess.configureExpectedWrite(
             targetName: checkPlan.name.fileName,
             oldDigest: verifiedOldDigest,
+            initialTodaySize: initialTodaySize,
+            initialTodayDigest: initialTodayDigest,
             newDigest: lockedCopy.sha256,
             newBytes: lockedCopy.bytes,
             setAsideNames: setAsideNames,
@@ -1767,6 +1876,17 @@ public enum AndroidBackupRuntime {
         case .failure(let problem):
             trackedAccess.cleanupOwnTempFilesAfterFailure()
             recordFailure(storageDir: trimmedStorage, at: now)
+            if problem == .notSaved && trackedAccess.todayChangedBeforeSetAside {
+                return .success(BackupRunPayload(
+                    saved: false,
+                    skippedUnchanged: false,
+                    replacedOwnCopy: false,
+                    setAsideName: nil,
+                    lastBackupText: currentLastText,
+                    problemCode: "not_saved",
+                    problemMessage: AndroidWording.backupFailedEarlierCopyUnchecked
+                ))
+            }
             if problem == .notSaved && trackedAccess.attemptedMoveOrReplaceOldCopy {
                 switch trackedAccess.verifyEarlierCopyAfterFailure() {
                 case .keptAt(let confirmedSetAside):

@@ -305,8 +305,14 @@ data class BackupRestoreUiState(
  */
 object BackupAndRestoreHost {
     private val processId: String = java.util.UUID.randomUUID().toString()
+    private val lastWorkerError = AtomicReference<Throwable?>(null)
     private val executor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "raavu-backup-restore").apply { isDaemon = true }
+        Thread(r, "raavu-backup-restore").apply {
+            isDaemon = true
+            setUncaughtExceptionHandler { _, t ->
+                lastWorkerError.compareAndSet(null, t)
+            }
+        }
     }
     internal var keyStoreFactory: () -> BackupKeyStoreAccess = { BackupKeyStore() }
     internal var updateSettingsForReset: (String, String) -> EngineResult<local.example.raavu.engine.SettingsSnapshot> =
@@ -538,6 +544,7 @@ object BackupAndRestoreHost {
 
     fun resetForTest() {
         awaitIdle(timeoutMs = 5_000L)
+        lastWorkerError.set(null)
         val stagedToClean = synchronized(stateLock) {
             eraseBlocked = false
             pendingBackupFolderUri = null
@@ -551,6 +558,14 @@ object BackupAndRestoreHost {
             state = BackupRestoreUiState()
         }
     }
+
+    internal fun clearWorkerErrorForTest() {
+        lastWorkerError.set(null)
+    }
+
+    internal fun takeWorkerErrorForTest(): Throwable? = lastWorkerError.getAndSet(null)
+
+    internal fun awaitIdleForTest(timeoutMs: Long = 5_000L): Boolean = awaitIdle(timeoutMs)
 
     private fun awaitIdle(timeoutMs: Long): Boolean {
         val latch = CountDownLatch(1)
@@ -671,7 +686,7 @@ object BackupAndRestoreHost {
     }
 
     internal const val BACKUP_FOLDER_PHONE_ONLY_MESSAGE =
-        "Choose a folder on this phone. Raavu can't save backups straight to an online drive yet."
+        "Raavu can't save backups there. Choose a folder in this phone's own storage, such as a new one inside Documents."
 
     private fun rejectNonLocalBackupFolder(): BackupRestoreUiState = updateState {
         it.copy(
@@ -790,8 +805,8 @@ object BackupAndRestoreHost {
                         }
                         return@execute
                     }
-                    // Point 11d: Release persisted grants to any previously chosen folder(s).
-                    RestoreFileStaging.releaseUnusedPersistedTreePermissions(appCtx, keepUri = uriString)
+                    // Point 11d & Extra-round Point 3: Release persisted grants via the injectable callback.
+                    releaseUnusedTreePermissions(appCtx, uriString)
                     updateState {
                         it.copy(
                             backupLastTextOverride = null,

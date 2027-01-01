@@ -324,7 +324,7 @@ class BackupRestoreDeleteEmulatorTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             openSettingsFromMainTabs()
 
-            // Tap Choose a folder -> info alert mentions MB size, no password recovery, copies stay on phone.
+            // Tap Choose a folder -> info alert mentions MB size, no password recovery, and no uploads.
             composeRule.onNodeWithTag("backup_choose_folder_button").performScrollTo().performClick()
             composeRule.waitUntil(10_000L) {
                 composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
@@ -334,7 +334,7 @@ class BackupRestoreDeleteEmulatorTest {
             composeRule.onNode(hasText("Nobody can recover that password", substring = true) and inAlert).assertExists()
             composeRule.onNode(
                 hasText(
-                    "The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself.",
+                    "Raavu doesn't upload the copies. To be ready for a lost or broken phone, copy all the files in the folder to a computer or another safe place yourself, and keep every backup password you used for them.",
                     substring = true
                 ) and inAlert
             ).assertExists()
@@ -2413,6 +2413,17 @@ class BackupRestoreDeleteEmulatorTest {
             )
         }
         android.database.MatrixCursor(cols).apply {
+            addRow(arrayOf<Any?>("doc-1", "ring-phone-2026-11-16.db.gz", "application/octet-stream", 123L))
+            extras = android.os.Bundle().apply {
+                putString(android.provider.DocumentsContract.EXTRA_ERROR, "")
+            }
+        }.use { emptyErrorCursor ->
+            assertNull(
+                "Cursor with present-but-empty EXTRA_ERROR MUST also count as a failed listing (null)",
+                local.example.raavu.backup.parseChildDocumentsCursor(emptyErrorCursor, mkEntry)
+            )
+        }
+        android.database.MatrixCursor(cols).apply {
             addRow(arrayOf<Any?>("", "ring-phone-2026-11-16.db.gz", "application/octet-stream", 123L))
         }.use { emptyIdCursor ->
             assertNull(
@@ -2472,17 +2483,20 @@ class BackupRestoreDeleteEmulatorTest {
         TodayTestOverrides.allowLocalBackupFileUris = true
         TodayTestOverrides.deviceSecureOverride = false
 
-        val phoneStaySentence =
-            "The copies stay on this phone. To be ready for a lost or broken phone, copy the newest one to a computer or another safe place yourself."
+        val uploadAndKeepSentence =
+            "Raavu doesn't upload the copies. To be ready for a lost or broken phone, copy all the files in the folder to a computer or another safe place yourself, and keep every backup password you used for them."
         val phoneOnlyRefusal =
-            "Choose a folder on this phone. Raavu can't save backups straight to an online drive yet."
+            "Raavu can't save backups there. Choose a folder in this phone's own storage, such as a new one inside Documents."
 
         val nonLocalUri = Uri.parse("content://com.google.android.apps.docs.storage/tree/acc%3ARaavuBackups")
-        val bridgeCallsForNonLocal = java.util.concurrent.atomic.AtomicInteger(0)
+        val downloadsUri = Uri.parse("content://com.android.providers.downloads.documents/tree/downloads")
+        val bridgeCallsForRefused = java.util.concurrent.atomic.AtomicInteger(0)
         val prevFactory = BackupAndRestoreHost.folderBridgeFactory
         BackupAndRestoreHost.folderBridgeFactory = { appCtx, uriString, allowLocal ->
-            if (uriString.contains("com.google.android.apps.docs.storage")) {
-                bridgeCallsForNonLocal.incrementAndGet()
+            if (uriString.contains("com.google.android.apps.docs.storage") ||
+                uriString.contains("com.android.providers.downloads.documents")
+            ) {
+                bridgeCallsForRefused.incrementAndGet()
             }
             prevFactory(appCtx, uriString, allowLocal)
         }
@@ -2491,12 +2505,12 @@ class BackupRestoreDeleteEmulatorTest {
             ActivityScenario.launch(MainActivity::class.java).use {
                 openSettingsFromMainTabs()
 
-                // Verify backupFooterOff and aboutParagraphs show the updated phone-only text with no online drive wording.
-                composeRule.onNodeWithText(phoneStaySentence, substring = true)
+                // Verify backupFooterOff and aboutParagraphs show the updated texts with no online drive wording.
+                composeRule.onNodeWithText(uploadAndKeepSentence, substring = true)
                     .performScrollTo()
                     .assertIsDisplayed()
                 composeRule.onNodeWithText(
-                    "Raavu has no internet permission and never sends your data off this phone.",
+                    "Raavu has no internet permission, so it can't upload your data. Backups go only into the folder you choose.",
                     substring = true
                 ).performScrollTo().assertIsDisplayed()
                 assertTrue(
@@ -2515,7 +2529,7 @@ class BackupRestoreDeleteEmulatorTest {
                 }
                 composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
                     .assertTextContains(phoneOnlyRefusal, substring = false)
-                assertEquals("Non-local folder must never instantiate a bridge", 0, bridgeCallsForNonLocal.get())
+                assertEquals("Non-local folder must never instantiate a bridge", 0, bridgeCallsForRefused.get())
                 assertTrue(
                     "No folder should be saved after non-local refusal",
                     composeRule.onAllNodesWithTag("backup_folder_row").fetchSemanticsNodes().isEmpty()
@@ -2540,12 +2554,12 @@ class BackupRestoreDeleteEmulatorTest {
                         composeRule.onAllNodesWithTag("backup_folder_row").fetchSemanticsNodes().isNotEmpty() &&
                         composeRule.onAllNodesWithTag("backup_last_row").fetchSemanticsNodes().isNotEmpty()
                 }
-                composeRule.onNodeWithText(phoneStaySentence, substring = true)
+                composeRule.onNodeWithText(uploadAndKeepSentence, substring = true)
                     .performScrollTo()
                     .assertIsDisplayed()
 
-                // Tap Choose another folder and pick a non-local URI -> refused, earlier local folder STAYS chosen!
-                TodayTestOverrides.pickedBackupFolderUriOverride = { nonLocalUri }
+                // Tap Choose another folder and pick the Downloads provider URI -> refused, earlier local folder STAYS chosen!
+                TodayTestOverrides.pickedBackupFolderUriOverride = { downloadsUri }
                 composeRule.onNodeWithTag("backup_choose_another_button").performScrollTo().performClick()
                 composeRule.waitUntil(5_000L) {
                     composeRule.onAllNodesWithTag("backup_folder_alert_dialog").fetchSemanticsNodes().isNotEmpty()
@@ -2556,7 +2570,7 @@ class BackupRestoreDeleteEmulatorTest {
                 }
                 composeRule.onNodeWithTag("backup_problem_row").performScrollTo()
                     .assertTextContains(phoneOnlyRefusal, substring = false)
-                assertEquals("Non-local folder must never instantiate a bridge on change", 0, bridgeCallsForNonLocal.get())
+                assertEquals("Refused folder must never instantiate a bridge on change", 0, bridgeCallsForRefused.get())
                 composeRule.onNodeWithTag("backup_folder_row").performScrollTo()
                     .assertTextContains(backupDir.name, substring = true)
             }
