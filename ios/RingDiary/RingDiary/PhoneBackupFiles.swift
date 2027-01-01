@@ -7,8 +7,7 @@ import RingKit
 /// temporary name and the rename) is in RingStore and tested there; this file only does the file work,
 /// each change through `NSFileCoordinator`, off the main thread. No call overwrites a file unseen: `create` and
 /// `copy` fail when the name exists, `rename` fails when the new name exists, `replace` is used by `PhoneBackupSave`
-/// only for this install's own copy, and `remove` by `PhoneBackupClearing` only for its old ones. Both check the
-/// file's bytes first.
+/// only for this install's own copy and checks the file's bytes first. No call removes a file there.
 /// `copyOut` reads the folder and writes into the backup's own temporary folder.
 final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
     struct Failed: Error {}
@@ -157,23 +156,6 @@ final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
         return values.isUbiquitousItem != true || values.ubiquitousItemDownloadingStatus == .current
     }
 
-    func remove(_ name: String, expecting digest: String, while keeper: String, has keeperDigest: String) throws {
-        var failure: Error?
-        var coordinationError: NSError?
-        NSFileCoordinator().coordinate(readingItemAt: file(keeper), options: [], writingItemAt: file(name), options: .forDeleting,
-                                       error: &coordinationError) { newer, url in
-            do {
-                // Both are read, and the old one removed, inside this one coordinated access, as in `replace`.
-                guard (try? PhoneBackupSave.fileDigest(at: newer)) == keeperDigest else { throw PhoneBackupKeeperChanged() }
-                guard try PhoneBackupSave.fileDigest(at: url) == digest else { throw PhoneBackupFileChanged() }
-                try FileManager.default.removeItem(at: url)
-            } catch {
-                failure = error
-            }
-        }
-        if let error = coordinationError ?? failure { throw error }
-    }
-
     func size(of name: String) throws -> Int64 {
         guard let size = try file(name).resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw Failed() }
         return Int64(size)
@@ -226,12 +208,11 @@ enum PhoneBackupFiles {
     }
 
     /// What iCloud says about one file in the folder: its size (nil when it is not there), whether an upload
-    /// error is set, whether it is uploaded (nil when unknown, as in a folder that is not in iCloud), and whether it is in iCloud.
+    /// error is set, and whether it is uploaded (nil when unknown, as in a folder that is not in iCloud).
     struct UploadState: Sendable {
         var bytes: Int64?
         var uploadError: Bool
         var isUploaded: Bool?
-        var isInCloud: Bool?
     }
 
     /// Reads the upload state of the folder's file `name`: resource values only, so nothing is downloaded
@@ -239,13 +220,13 @@ enum PhoneBackupFiles {
     static func upload(bookmark: Data, name: String) -> Outcome<UploadState> {
         withFolder(bookmark) { (folder: PhoneBackupFolderOnDisk) -> Result<UploadState, PhoneBackupProblem> in
             let file = folder.folder.appendingPathComponent(name, isDirectory: false)
-            let keys: Set<URLResourceKey> = [.fileSizeKey, .ubiquitousItemIsUploadedKey, .ubiquitousItemUploadingErrorKey, .isUbiquitousItemKey]
+            let keys: Set<URLResourceKey> = [.fileSizeKey, .ubiquitousItemIsUploadedKey, .ubiquitousItemUploadingErrorKey]
             guard let values = try? file.resourceValues(forKeys: keys) else {
-                return .success(UploadState(bytes: nil, uploadError: false, isUploaded: nil, isInCloud: nil))
+                return .success(UploadState(bytes: nil, uploadError: false, isUploaded: nil))
             }
             return .success(UploadState(bytes: values.fileSize.map { Int64($0) },
                                         uploadError: values.ubiquitousItemUploadingError != nil,
-                                        isUploaded: values.ubiquitousItemIsUploaded, isInCloud: values.isUbiquitousItem))
+                                        isUploaded: values.ubiquitousItemIsUploaded))
         }
     }
 
@@ -258,19 +239,7 @@ enum PhoneBackupFiles {
             PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
                                  newFolder: UUID().uuidString, damage: damage,
                                  comparison: PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(), sealer: AESGCMBackupSealer(),
-                                                                   filesHeld: { BackupEntries.holdsAll(of: $0, in: $1, changedSince: false) }))
-        }
-    }
-
-    /// With "Back up once a day" on, once a new copy is on record: this install's own old copies go, for the sake of `keeper`, the
-    /// copy from before that one (`PhoneBackupClearing`). `snapshot`: the new copy, whose temporary folder takes the private ones.
-    static func clearOut(keeper: WrittenCopy, today: RingDay, snapshot: PhoneBackupCopy, bookmark: Data, owner: String,
-                         written: [WrittenCopy]) -> Outcome<PhoneBackupClearing.Cleared> {
-        withFolder(bookmark) { folder in
-            .success(PhoneBackupClearing.run(in: folder, keeper: keeper, owner: owner, written: written, today: today,
-                                             work: URL(fileURLWithPath: snapshot.path).deletingLastPathComponent(),
-                                             keys: BackupKeychain.all(), sealer: AESGCMBackupSealer(),
-                                             filesHeld: { BackupEntries.holdsAll(of: $0, in: $1, changedSince: true) }))
+                                                                   filesHeld: { BackupEntries.holdsAll(of: $0, in: $1) }))
         }
     }
 

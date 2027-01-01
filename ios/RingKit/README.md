@@ -287,14 +287,6 @@ when the folder is chosen, when the person taps Back up now and, if they leave t
   new copy and compares them row by row: the earlier one is replaced only when the new one lacks nothing of
   it. Past readings and nights count too, and the app compares its own files itself (`filesHeld`). When the
   earlier one can't be opened, or the new one lacks something, it is kept under a set-aside name.
-- `PhoneBackupClearing` removes this install's own old copies after a backup, when the app asks for it. Which ones have
-  no place any more says `PhoneBackupRetention.pastTheirPlace` (the newest 7 and one a week for 8 weeks stay). The app
-  names a keeper, the copy from before the one just saved, once that has left the phone. Each old copy is compared with
-  the keeper as above and needs the same key, the marker is read again, and
-  `PhoneBackupFolderAccess.remove(_:expecting:while:has:)` checks the bytes of both once more. A copy that holds more,
-  has another key or is marked `WrittenCopy.stays` is never removed.
-- `RingHistory.importPhoneBackup(atPath:now:)` brings a copy back by the same import, under
-  `withNoDeletes`, and records `HistoryImport.phoneBackupKind` ("phone-backup") in the ledger.
 - `BackupRecoveryCode` is a backup key as 28 letters and digits to keep: 16 random bytes and a 12-bit check, from
   which the 32-byte key is worked out. `BackupKeyChoice.forNewCopy` says which key locks a new copy: the saved
   code's, or none when that one is gone; without a saved code the key of the first copy, then that of the last, then

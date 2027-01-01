@@ -3,7 +3,7 @@
 // person has opened a copy in it and says that it is theirs, the marker gets this install's number.
 //
 // Rules:
-// - Only the marker changes. No copy is touched, and none of them is ever replaced or cleared out by this install: the app
+// - Only the marker changes. No copy is touched, and none of them is ever replaced by this install: the app
 //   records them as copies that stay (`WrittenCopy.stays`), so today's is set aside when this install saves its own.
 // - Only while the marker is the one that was there when the person looked into the folder (`Seen`): the phone that stops is
 //   the one they meant. Right before their yes counts, the app looks once more (`lookAgain`): with a newer backup there, the

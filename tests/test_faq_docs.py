@@ -25,9 +25,7 @@ def test_faq_covers_storage_backups_privacy_and_scope():
     assert "sqlite3_backup_init" in text
     assert "ring-phone-YYYY-MM-DD.db.gz" in text
     assert "AES-256-GCM" in text
-    # Which old copies Raavu clears out since 0.7.6, and that it is off with the switch (promise D10).
-    assert "it deletes a copy only if this phone made it" in lower and "newest 7 stay, and one a week for the 8 weeks" in lower
-    assert "with the switch off, raavu deletes nothing there" in lower
+    assert "never deletes old backup files" in lower
     assert "not a medical device" in lower
     assert "your own history" in lower
     # Recovery caveats and accurate scope (Codex & Claude review on PR 69).

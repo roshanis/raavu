@@ -14,9 +14,9 @@ enum BackupEntries {
         return SavedEntries.damage(in: folder, others: [SleepTimes.fileName: times])
     }
 
-    static func holdsAll(of earlier: [String: Data], in new: [String: Data], changedSince: Bool = false) -> Bool {
-        SavedEntries.holdsAll(of: earlier, in: new, changedSince: changedSince, others: [
-            SleepTimes.fileName: { SleepTimes.holdsAll(of: $0, in: $1, changedSince: changedSince) },
+    static func holdsAll(of earlier: [String: Data], in new: [String: Data]) -> Bool {
+        SavedEntries.holdsAll(of: earlier, in: new, others: [
+            SleepTimes.fileName: { SleepTimes.holdsAll(of: $0, in: $1) },
         ])
     }
 }

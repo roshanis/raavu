@@ -108,19 +108,7 @@ final class DirectoryFolder: PhoneBackupFolderAccess {
 
     /// Files whose bytes aren't on the phone.
     var onlyInTheCloud: Set<String> = []
-    /// Runs between the clearing's look into a file and its removal.
-    var beforeRemove: (() throws -> Void)?
-
     func isOnThisPhone(_ name: String) -> Bool { exists(name) && !onlyInTheCloud.contains(name) }
-
-    func remove(_ name: String, expecting digest: String, while keeper: String, has keeperDigest: String) throws {
-        try beforeRemove?()
-        guard exists(name) else { throw Refused() }
-        guard (try? PhoneBackupSave.fileDigest(at: file(keeper))) == keeperDigest else { throw PhoneBackupKeeperChanged() }
-        guard try PhoneBackupSave.fileDigest(at: file(name)) == digest else { throw PhoneBackupFileChanged() }
-        try FileManager.default.removeItem(at: file(name))
-        changes.append("remove \(name)")
-    }
 
     func size(of name: String) throws -> Int64 {
         guard let n = try FileManager.default.attributesOfItem(atPath: file(name).path)[.size] as? NSNumber else {

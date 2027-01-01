@@ -6,8 +6,7 @@ import Foundation
 /// anything that does not decode) is the state before the first backup.
 ///
 /// A backup is saved when the person chooses a folder or taps Back up now, and with "Back up once a day" on, by itself after
-/// a sync (`PhoneBackupPolicy.byItself`). Only then are this install's own old copies cleared out (RingKit's
-/// `PhoneBackupClearing`).
+/// a sync (`PhoneBackupPolicy.byItself`).
 public struct PhoneBackupState: Codable, Equatable, Sendable {
     /// One copy this install wrote: the marker's folder number, the day in its name ("YYYY-MM-DD"), its
     /// size right after the write, and optionally the SHA-256 of the verified SQLite snapshot. The same
@@ -24,7 +23,7 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         public var damage: String?
         /// The id of the key that locked it, in hex. Absent on records from before 0.7.6.
         public var keyID: String?
-        /// True for a copy that is never replaced or cleared out (`WrittenCopy.stays`). Absent otherwise.
+        /// True for a copy that is never replaced (`WrittenCopy.stays`). Absent otherwise.
         public var stays: Bool?
 
         public init(folder: String, day: String, bytes: Int64, contentSHA256: String? = nil, fileSHA256: String? = nil,
@@ -153,19 +152,8 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         return next.recordingRestore()
     }
 
-    /// Old copies were cleared out of `folder`: those of the days `removed` are gone, those of the days `staying` are left
-    /// alone from now on.
-    public func recordingCleared(folder: String, removed: [String], staying: [String]) -> PhoneBackupState {
-        var next = self
-        next.written.removeAll { $0.folder == folder && removed.contains($0.day) }
-        for i in next.written.indices where next.written[i].folder == folder && staying.contains(next.written[i].day) {
-            next.written[i].stays = true
-        }
-        return next
-    }
-
     /// A backup was restored on this phone, whatever became of it. From here on its answers can be older than those in the
-    /// copies written so far, so none of these is ever replaced or cleared out.
+    /// copies written so far, so none of these is ever replaced.
     public func recordingRestore() -> PhoneBackupState {
         var next = self
         for i in next.written.indices { next.written[i].stays = true }
@@ -260,15 +248,6 @@ public enum PhoneBackupPolicy {
         return uploadError ? .failed : isUploaded == false ? .waiting : .nothingToSay
     }
 
-    /// Whether old copies may go for the sake of `lastCopy`, the one from before a new one, which has everything that is in them
-    /// (RingKit's `PhoneBackupClearing`). From the answers about its file: it is there and, unless the folder is only on this
-    /// phone (`isInCloud` false), it is uploaded. A full iCloud takes no new copies but still takes deletions, so day by day it
-    /// would lose the ones it has. An answer that is missing is a no.
-    public static func clearsOut(lastCopy: PhoneBackupState.Copy?, fileBytes: Int64?, isInCloud: Bool?, uploadError: Bool,
-                                 isUploaded: Bool?) -> Bool {
-        guard let lastCopy, fileBytes == lastCopy.bytes else { return false }
-        return isInCloud == false || (isUploaded == true && !uploadError)
-    }
 }
 
 /// Every text of Ring tab > Settings > Your backups. Wellness wording only.
@@ -296,8 +275,8 @@ public enum PhoneBackupWording {
     /// The alert's message, with the size of the phone's database now. `daily`: whether one a day will be on.
     public static func alertMessage(databaseBytes: Int64, daily: Bool) -> String {
         let when = daily
-            ? "once when you choose it, then once a day after a sync, and each time you tap Back up now. With the daily one on, it also deletes its own old copies: the newest 7 stay, and one a week for the 8 weeks before them. You can turn that off."
-            : "once when you choose it, and each time you tap Back up now. \"Back up once a day\" stays off until you turn it on, so Raavu deletes no copy there."
+            ? "once when you choose it, then once a day after a sync, and each time you tap Back up now. You can turn the daily one off. Raavu deletes no earlier copy there."
+            : "once when you choose it, and each time you tap Back up now. \"Back up once a day\" stays off until you turn it on. Raavu deletes no earlier copy there."
         return "Raavu will save a locked copy of your ring history, tags, morning check-ins, experiments and corrected sleep times in the folder you choose: \(when) Each copy is about \(megabytes(databaseBytes)) MB. With iCloud Keychain on, the key also reaches your next iPhone. Raavu then shows you a recovery code, which opens the copies without it. If the folder belongs to a cloud service, that service uploads the copies, and may use mobile data. Make a new folder that only you use: anyone you share it with can see the files."
     }
 
@@ -317,16 +296,13 @@ public enum PhoneBackupWording {
     private static let whatIsIn =
         "Each copy holds this phone's ring history, with your tags, morning check-ins, experiments and corrected sleep times. Dreams and settings aren't in it."
     private static let locked = "The copies are locked: Raavu opens them with the key in your keychain or with your recovery code."
-    /// With "Back up once a day" off. The finer rules are in docs/IPHONE.md.
+    /// The finer rules are in docs/IPHONE.md.
     public static let footerOn =
         "\(whatIsIn) A second copy on the same day replaces the first only if everything in the first is in the second too. Raavu deletes nothing else in this folder. \(locked)"
-    /// With "Back up once a day" on (promise D10).
-    public static let footerOnDaily =
-        "\(whatIsIn) Raavu deletes a copy only if this phone made it and everything in it is also in a newer one that stays, apart from answers you have changed since. \(locked)"
 
     public static let daily = "Back up once a day"
     public static let dailyNote =
-        "After a sync, while Raavu is open. Raavu then clears out its old copies: the newest 7 stay, and one a week for the 8 weeks before them."
+        "After a sync, while Raavu is open. Raavu deletes no old copies, so remove some in the Files app when the folder gets too big."
 
     /// The quiet line on Today (`PhoneBackupPolicy.overdue`). `saved`: there is a backup in the folder in use.
     public static func overdue(days: Int, saved: Bool) -> String {

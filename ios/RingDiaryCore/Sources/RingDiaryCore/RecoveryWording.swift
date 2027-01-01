@@ -146,7 +146,7 @@ public enum RestoreWording {
     public static let keepFolder = "Go on saving backups in this folder"
     /// `daily`: whether one a day will be on (`PhoneBackupWording.alertMessage`).
     public static func keepFolderNote(daily: Bool) -> String {
-        (daily ? "Raavu then saves a copy there once a day, after a sync, and deletes its own old ones."
+        (daily ? "Raavu then saves a copy there once a day, after a sync."
             : "Raavu then saves a copy there now, and each time you tap Back up now.")
             + " If another phone saves its backups there, that one stops."
     }

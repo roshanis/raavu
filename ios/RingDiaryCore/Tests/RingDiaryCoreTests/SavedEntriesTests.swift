@@ -267,33 +267,6 @@ final class SavedEntriesTests: XCTestCase {
         XCTAssertFalse(SavedEntries.holdsAll(of: ordered("before"), in: ordered("after")))
     }
 
-    /// Before an old copy is cleared out: an answer changed since is no reason to keep it, a missing day or experiment is.
-    func test_D10_anAnswerChangedSinceDoesntKeepAnOldCopy() {
-        var changed = ["day-tags.json": tags(["2026-12-01": ["nothing"], "2026-12-02": ["travel"]]),
-                       "morning-checkins.json": checkIns(["2026-12-01": .great, "2026-12-02": .low]),
-                       "experiments.json": experiments([alcohol("2026-12-01", ended: "2026-12-03"), alcohol("2026-11-01")])]
-        XCTAssertFalse(SavedEntries.holdsAll(of: whole(), in: changed))
-        XCTAssertTrue(SavedEntries.holdsAll(of: whole(), in: changed, changedSince: true))
-        let less = ["day-tags.json": tags(["2026-12-02": ["travel"]]), "morning-checkins.json": checkIns(["2026-12-01": .good]),
-                    "experiments.json": experiments([alcohol("2026-11-01")])]
-        for kind in SavedEntries.Kind.allCases {
-            let was = changed[kind.fileName]
-            for now in [less[kind.fileName], Data("{".utf8), nil] {
-                changed[kind.fileName] = now
-                XCTAssertFalse(SavedEntries.holdsAll(of: whole(), in: changed, changedSince: true), kind.rawValue)
-            }
-            changed[kind.fileName] = was
-            // The old one can't be read: it stays.
-            XCTAssertFalse(SavedEntries.holdsAll(of: whole().merging([kind.fileName: Data("{".utf8)]) { $1 }, in: changed, changedSince: true))
-        }
-        // Whether the check-in came before or after the score is part of the answer.
-        func ordered(_ order: String) -> [String: Data] {
-            ["morning-checkins.json": Data(#"{"days":{"2026-12-01":"good"},"kind":"ring-diary-morning-checkins","order":{"2026-12-01":"\#(order)"},"schema":1}"#.utf8)]
-        }
-        XCTAssertFalse(SavedEntries.holdsAll(of: ordered("before"), in: ordered("after")))
-        XCTAssertTrue(SavedEntries.holdsAll(of: ordered("before"), in: ordered("after"), changedSince: true))
-    }
-
     /// The history of the finding: the newer answer is only in today's copy, the phone has the older one from a restore.
     func test_D3_anOlderAnswerFromARestoreDoesntHoldTheNewerOne() throws {
         XCTAssertEqual(SavedEntries.restore(whole(), to: folder).count, 3)

@@ -12,11 +12,11 @@ struct PickedBackupFolder: Equatable, Sendable {
 /// Ring tab > Settings > Your backups: a copy of the phone's ring history, with the app's own files
 /// (`BackupEntries`), in a folder its owner chose, saved when the folder is chosen, each time the person taps Back up
 /// now and, with "Back up once a day" on, by itself after a sync. Nothing starts in the background, the ring is never
-/// asked for anything, and only this install's own old copies are ever removed, with that switch on.
+/// asked for anything, and nothing in the folder is ever removed.
 ///
 /// The steps: the folder check (reads only), then the snapshot on the store's actor (SQLite's own backup of
 /// the store's writing connection; it changes no row), then the copy into the folder through a temporary name and a
-/// rename. The rules are in RingStore (`PhoneBackupSave`, `PhoneBackupClearing`, `PhoneBackupFolder`,
+/// rename. The rules are in RingStore (`PhoneBackupSave`, `PhoneBackupFolder`,
 /// `RingDatabase.writeBackup`) and RingDiaryCore (`PhoneBackupState`, `PhoneBackupPolicy`,
 /// `PhoneBackupWording`), with tests; this model only connects them.
 ///
@@ -29,7 +29,7 @@ final class PhoneBackupModel: ObservableObject {
     @Published private(set) var folderName: String?
     @Published private(set) var lastBackupAt: Date?
     /// "Back up once a day". On for the first folder chosen since 0.7.6, whose alert says so. For one from before it is off until the
-    /// person turns it on: they were told that nothing is saved by itself and nothing is ever deleted there. Once it is off, it
+    /// person turns it on: they were told that nothing is saved by itself there. Once it is off, it
     /// is off in another folder too.
     @Published private(set) var daily = false
     @Published private(set) var isSaving = false
@@ -109,11 +109,11 @@ final class PhoneBackupModel: ObservableObject {
         return made
     }
 
-    private var written: [WrittenCopy] { state.written.map(Self.written) }
-
-    nonisolated private static func written(_ copy: PhoneBackupState.Copy) -> WrittenCopy {
-        WrittenCopy(folder: copy.folder, day: copy.day, bytes: copy.bytes, contentSHA256: copy.contentSHA256, fileSHA256: copy.fileSHA256,
-                    damage: copy.damage, stays: copy.stays)
+    private var written: [WrittenCopy] {
+        state.written.map {
+            WrittenCopy(folder: $0.folder, day: $0.day, bytes: $0.bytes, contentSHA256: $0.contentSHA256, fileSHA256: $0.fileSHA256,
+                        damage: $0.damage, stays: $0.stays)
+        }
     }
 
     private func keep(_ next: PhoneBackupState) {
@@ -349,13 +349,11 @@ final class PhoneBackupModel: ObservableObject {
         Task { await refreshUploadNotice() }
     }
 
-    /// The last copy, if old ones may go for its sake after the next backup (`PhoneBackupPolicy.clearsOut`).
-    @discardableResult
-    private func refreshUploadNotice() async -> WrittenCopy? {
+    private func refreshUploadNotice() async {
         guard let copy = state.lastCopy, let day = RingDay(iso: copy.day),
               let bookmark = defaults.data(forKey: Key.bookmark) else {
             uploadNotice = nil
-            return nil
+            return
         }
         let name = PhoneBackupName(day: day, compressed: copy.contentSHA256 != nil).fileName
         let read = await SummaryModel.runBlockingIO {
@@ -364,17 +362,14 @@ final class PhoneBackupModel: ObservableObject {
         refresh(read.freshBookmark, replacing: bookmark)
         let expectedBookmark = read.freshBookmark ?? bookmark
         guard hasFolder, defaults.data(forKey: Key.bookmark) == expectedBookmark, state.lastCopy == copy else {
-            return nil
+            return
         }
         guard case .success(let upload) = read.result else {
             uploadNotice = nil
-            return nil
+            return
         }
         uploadNotice = PhoneBackupWording.upload(PhoneBackupPolicy.upload(
             lastCopy: copy, fileBytes: upload.bytes, uploadError: upload.uploadError, isUploaded: upload.isUploaded))
-        let clearsOut = PhoneBackupPolicy.clearsOut(lastCopy: copy, fileBytes: upload.bytes, isInCloud: upload.isInCloud,
-                                                    uploadError: upload.uploadError, isUploaded: upload.isUploaded)
-        return clearsOut ? Self.written(copy) : nil
     }
 
     // MARK: Back up now
@@ -438,7 +433,7 @@ final class PhoneBackupModel: ObservableObject {
                 return
             }
             // What iCloud says about the last copy (read only); the line never stops this backup.
-            let keeper = await refreshUploadNotice()
+            await refreshUploadNotice()
             // 2. The snapshot, on the store's actor; a snapshot left behind by a backup that was stopped
             // midway (the app closed) goes first.
             await SummaryModel.runBlockingIO {
@@ -512,17 +507,12 @@ final class PhoneBackupModel: ObservableObject {
                                                   bytes: s.written.bytes, contentSHA256: s.written.contentSHA256,
                                                   fileSHA256: s.written.fileSHA256, damage: s.written.damage, keyID: keyID.hexText,
                                                   stays: s.written.stays)
-                // Before the clearing out, which can take a while: a copy that isn't on record would never count as this
-                // phone's own again, and nothing more could be saved that day.
                 keep(state.recordingSuccess(at: Date(), day: s.written.day, copy: entry))
                 keptNotice = s.setAsideName.map(PhoneBackupWording.kept)
                 codeKeyMissing = false
                 newKeyID = isNew && isFirstCopy ? keyID : nil
                 offersCode = isFirstCopy && self.codeKeyID == nil
                 isFirstCopy = false
-                if daily, let keeper {
-                    await clearOut(keeper: keeper, today: day, snapshot: copy, bookmark: saved.freshBookmark ?? bookmarkNow)
-                }
                 isSaving = false
                 checkUpload()
             case .failure(let p):
@@ -531,17 +521,6 @@ final class PhoneBackupModel: ObservableObject {
         }
         saving = task
         return task
-    }
-
-    /// 5. This install's own old copies go that `keeper` holds all of. What became of them is on record afterwards; one that can't
-    /// be reached waits.
-    private func clearOut(keeper: WrittenCopy, today: RingDay, snapshot: PhoneBackupCopy, bookmark: Data) async {
-        let written = self.written, owner = self.owner
-        let cleared = await SummaryModel.runBlockingIO {
-            PhoneBackupFiles.clearOut(keeper: keeper, today: today, snapshot: snapshot, bookmark: bookmark, owner: owner, written: written)
-        }
-        guard case .success(let done) = cleared.result else { return }
-        keep(state.recordingCleared(folder: keeper.folder, removed: done.removed.map(\.day), staying: done.staying.map(\.day)))
     }
 
     private func finish(failed: PhoneBackupProblem) {

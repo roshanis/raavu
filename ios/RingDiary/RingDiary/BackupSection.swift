@@ -76,7 +76,7 @@ struct BackupSection: View {
             Text(PhoneBackupWording.sectionHeader).foregroundStyle(Ink.secondary)
         } footer: {
             Text(!backups.hasFolder ? PhoneBackupWording.footerOff
-                 : backups.daily ? PhoneBackupWording.footerOnDaily : PhoneBackupWording.footerOn)
+                 : PhoneBackupWording.footerOn)
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)

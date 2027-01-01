@@ -96,7 +96,7 @@ public enum FeatureTour {
                     line: "Keep a locked copy of your history in a folder you choose.",
                     place: "Ring tab > Settings > Your backups", symbol: "externaldrive"),
             Feature(id: "daily-backups", title: "A backup once a day",
-                    line: "With \"Back up once a day\" on, Raavu saves one after a sync and clears out its old ones.",
+                    line: "With \"Back up once a day\" on, Raavu saves one by itself after a sync.",
                     place: "Ring tab > Settings > Your backups", symbol: "clock.arrow.circlepath", since: "0.7.6"),
             Feature(id: "recovery-code", title: "Recovery code",
                     line: "A code that opens your backups on a new phone. Keep it somewhere safe.",

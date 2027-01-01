@@ -1513,8 +1513,7 @@ def test_backup_code_never_talks_to_the_ring():
 def test_backup_code_changes_files_only_through_its_rules():
     # In the app, each file change has one place: the marker and the copy are created only under a new
     # name, a rename never goes over an existing name, the swap is only `replace` (which RingStore calls
-    # for this install's own copy only), and there are two removals: the snapshot's own temporary folder, and
-    # `remove` (which RingStore's clearing calls for this install's own old copies only).
+    # for this install's own copy only), and the only removal is the snapshot's own temporary folder.
     code = _code(APP / "PhoneBackupFiles.swift")
     # Reading a copy back out of the folder is no change to it: a coordinated read, to a local path.
     out = _function(code, "copyOut")
@@ -1522,23 +1521,18 @@ def test_backup_code_changes_files_only_through_its_rules():
     assert out.count("copyItem(") == 1 and "copyItem(at: url, to: URL(fileURLWithPath: path))" in out
     code = code.replace(out, "")
     for call, owner in (("contents.write(", "create"), ("copyItem(", "copy"), ("moveItem(", "rename"),
-                        ("replaceItemAt(", "replace"), ("removeItem(at: url)", "remove"), ("removeItem(at: work)", "removeSnapshot")):
+                        ("replaceItemAt(", "replace"), ("removeItem(", "removeSnapshot")):
         assert len(re.findall(r"(?<!\w)" + re.escape(call), code)) == 1, call
         assert re.search(r"(?<!\w)" + re.escape(call), _function(code, owner)), (call, owner)
     assert ".withoutOverwriting" in _function(code, "create")
-    assert len(re.findall(r"(?<!\w)removeItem\(", code)) == 2 and code.count(".forDeleting") == 1
+    assert ".forDeleting" not in code
     assert "removeItem(" not in _code(APP / "PhoneBackupModel.swift")
     assert "removeItem(" not in _code(APP / "BackupSection.swift")
-    # The save never writes the real name directly: it copies to the temporary name and renames, or swaps only
-    # after `isOwnCopy`. It removes nothing.
+    # RingStore's folder access has no call that removes a file, and the save never writes the real name
+    # directly: it copies to the temporary name and renames, or swaps only after `isOwnCopy`.
     save = _code(RINGSTORE / "PhoneBackupSave.swift")
     protocol = save[save.index("public protocol PhoneBackupFolderAccess"):save.index("public enum PhoneBackupProblem")]
-    # One call removes a file, and it names its digest and the digest of the copy that holds all of it. A folder that doesn't
-    # implement it removes nothing.
-    named = "func remove(_ name: String, expecting digest: String, while keeper: String, has keeperDigest: String) throws"
-    assert re.findall(r"(?i)func (?:remove|delete)\w*\(.*", protocol) == [named, named + " {"]
-    assert named + " {\n        throw PhoneBackupCannot()\n    }" in protocol
-    assert ".remove(" not in save
+    assert not re.search(r"(?i)func (remove|delete)", protocol)
     body = _function(save, "save")
     assert "access.copy(localFile: copy.path, to: temp)" in body
     assert "access.rename(temp, to: plan.name.fileName)" in body
@@ -1553,47 +1547,10 @@ def test_backup_code_changes_files_only_through_its_rules():
     assert "isOwnCopy" in _function(save, "plan")
 
 
-def test_D10_a_backup_is_deleted_in_one_place_only_and_with_its_bytes_checked():
-    # The removal checks the bytes of the file and of the newer copy inside its own coordinated access, right before it.
-    files = _code(APP / "PhoneBackupFiles.swift")
-    remove = _function(files, "remove")
-    assert "coordinate(readingItemAt: file(keeper), options: [], writingItemAt: file(name), options: .forDeleting" in remove
-    assert (remove.index("coordinate(") < remove.index("fileDigest(at: newer)) == keeperDigest else { throw PhoneBackupKeeperChanged() }")
-            < remove.index("fileDigest(at: url) == digest else { throw PhoneBackupFileChanged() }")
-            < remove.index("removeItem(at: url)"))
-    # One caller in RingStore, after the place, the record and everything in the copy were looked at.
-    callers = {p.name: _code(p).count(".remove(name") for p in sorted((HERE / "ios").glob("*/Sources/**/*.swift"))}
-    callers |= {p.name: _code(p).count(".remove(") for p in (APP / "PhoneBackupFiles.swift", APP / "PhoneBackupModel.swift")}
-    assert {name: n for name, n in callers.items() if n} == {"PhoneBackupClearing.swift": 1}
-    clearing = _code(RINGSTORE / "PhoneBackupClearing.swift")
-    run = clearing[clearing.index("func run("):]
-    steps = ["PhoneBackupRetention.pastTheirPlace(", "$0.stays != true && $0.day < keeper.day",
-             "PhoneBackupComparison(keeper: keeperName, digest: keeperDigest, in: access,", "let digest = copy.fileSHA256, !digest.isEmpty",
-             "copy.damage == keeper.damage", "access.isOnThisPhone(name)", "comparison.look(into: name, digest: digest", "case .held:",
-             "guard isStillOurs() else { return cleared }", "access.remove(name, expecting: digest, while: keeperName, has: keeperDigest)"]
-    assert [run.index(step) for step in steps] == sorted(run.index(step) for step in steps)
-    # Only there an answer changed since doesn't count.
-    clear, save = _function(files, "clearOut"), _function(files, "save")
-    assert files.count("PhoneBackupClearing.run(") == 1 and "PhoneBackupClearing.run(" in clear
-    assert "changedSince: true)" in clear and "changedSince: false)" in save and files.count("changedSince: true") == 1
-    # The app runs it only with the switch on, only for the sake of the copy from before the new one, once that has left the
-    # phone, and only once the new copy is on record: without a record that copy would never count as this phone's own again,
-    # and closing the app in between would shut the whole day.
+def test_a_restore_marks_what_was_saved_before_it():
+    # Before it adds anything: from then on the phone's answers can be older than those in the copies.
     model = _code(APP / "PhoneBackupModel.swift")
-    saving = _function(model, "save")
-    assert (saving.index("PhoneBackupFiles.save(") < saving.index("keep(state.recordingSuccess(") < saving.index("if daily, let keeper {") < saving.index("await clearOut(keeper: keeper,")
-            < saving.index("isSaving = false", saving.index("await clearOut(")))
-    assert saving.index("let keeper = await refreshUploadNotice()") < saving.index("store.writeBackup(")
-    upload = _function(model, "refreshUploadNotice")
-    assert "PhoneBackupPolicy.clearsOut(lastCopy: copy, fileBytes: upload.bytes, isInCloud: upload.isInCloud," in upload
-    assert "return clearsOut ? Self.written(copy) : nil" in upload and upload.count("return ") == upload.count("return nil") + 1
-    # Whether the folder is in iCloud is iOS's answer. None is not "no".
-    state = _function(files, "upload")
-    assert ".isUbiquitousItemKey]" in state and "isInCloud: values.isUbiquitousItem)" in state and "isInCloud: nil)" in state
-    assert model.count("await clearOut(") == 1 and model.count("PhoneBackupFiles.clearOut(") == 1
-    # What stays is written down, and a restore marks everything saved before it, before it adds anything.
-    assert "state.recordingCleared(folder: keeper.folder, removed: done.removed.map(\\.day), staying: done.staying.map(\\.day))" in model
-    assert "stays: copy.stays)" in model and "stays: s.written.stays)" in model
+    assert "stays: $0.stays)" in model and "stays: s.written.stays)" in model
     restore = _function(_code(APP / "RingSyncModel.swift"), "restorePhoneBackup")
     assert restore.index("backups.noteRestore()") < restore.index("store.importPhoneBackup(")
     assert "keep(state.recordingRestore())" in _function(model, "noteRestore")
@@ -1624,10 +1581,6 @@ def test_a_backup_by_itself_comes_once_a_day_after_a_sync():
     assert "var dailyOnceChosen: Bool { defaults.object(forKey: Key.daily) as? Bool ?? true }" in model
     section = _code(APP / "BackupSection.swift")
     assert "Toggle(PhoneBackupWording.daily, isOn: Binding(get: { backups.daily }, set: { backups.setDaily($0) }))" in section
-    # Not while one is being saved: the clearing out after it goes by the switch.
-    toggle = section[section.index("Toggle(PhoneBackupWording.daily"):section.index("                codeRows\n")]
-    assert ".disabled(backups.isSaving)" in toggle
-    assert "backups.daily ? PhoneBackupWording.footerOnDaily : PhoneBackupWording.footerOn" in section
     assert "alertMessage(databaseBytes: databaseBytes, daily: backups.dailyOnceChosen)" in section
 
 
@@ -1657,8 +1610,8 @@ def test_a_backup_never_takes_the_place_of_a_fuller_one():
     # The save looks into the earlier copy, with the unlocked snapshot and every key this phone holds.
     save = _function(_code(APP / "PhoneBackupFiles.swift"), "save")
     assert "PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all()," in save
-    assert "BackupEntries.holdsAll(of: $0, in: $1, changedSince: false)" in save
-    # The unlocked snapshot is still there then, and for the clearing out: only the backup's own end removes it.
+    assert "BackupEntries.holdsAll(of: $0, in: $1)" in save
+    # The unlocked snapshot is still there then: only the backup's own end removes it.
     assert (backup.index("return", backup.index("codeKeyMissing = true")) < backup.index("defer { PhoneBackupFiles.removeSnapshot(copy) }")
             < backup.index("PhoneBackupFiles.save(locked"))
     # A copy that was kept is named once under "Last backup", until the next backup starts.
