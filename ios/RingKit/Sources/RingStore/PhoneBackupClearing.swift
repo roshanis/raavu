@@ -2,18 +2,21 @@
 // Nothing else in Raavu removes a file from the folder the person chose.
 //
 // Rules:
-// - Only right after a backup was saved, or was skipped because the newest copy is the same: the snapshot is at hand and
-//   a proven copy with everything in it is in the folder.
+// - Only right after a backup was saved, or was skipped because nothing had changed.
+// - Only for the sake of a newer copy that stays in the folder, the keeper. It is the copy from before that backup, and the
+//   app names one only when it has left the phone, if the folder is in iCloud: the copy just saved never has. So nothing
+//   goes that is then only on this phone.
 // - Only a copy that has no place any more (`PhoneBackupRetention.pastTheirPlace`): not one of the newest, not its week's.
 // - Only a copy this install wrote itself, proven by its bytes: the SHA-256 on record is checked again inside the same
 //   exclusive access as the removal. An earlier install's copies, a set-aside file, the marker, a temporary name and
 //   anything else in the folder stay.
-// - Only while the newest copy, for whose sake it goes, still has the bytes that were saved, read in that same access, and
-//   the folder's marker still has this install's number. Otherwise the clearing out ends there.
-// - Only when nothing in it is missing from the new snapshot, row by row (`PhoneBackupComparison`). A copy that has
-//   something more, that can't be opened or whose app files had seen other damage (`damage`) stays for good, and isn't
-//   looked into again (`WrittenCopy.stays`). So do all copies from before a restore: the phone's answers can be the older
-//   ones then.
+// - Only while the keeper still has the bytes that were saved, read in that same access, and the folder's marker still has
+//   this install's number. Otherwise the clearing out ends there.
+// - Only when the keeper opens with the same key, and nothing in the old copy is missing from it, row by row
+//   (`PhoneBackupComparison`). A copy with another key may be the one that a recovery code somebody kept opens. That one, a
+//   copy that has something more, that can't be opened or whose app files had seen other damage (`WrittenCopy.damage`)
+//   stays for good, and isn't looked into again (`WrittenCopy.stays`). So do all copies from before a restore: the phone's
+//   answers can be the older ones then.
 // - A copy that is only in the cloud now isn't downloaded for this. It stays until it is on the phone again.
 // - At most `mostPerBackup` copies are looked into after one backup.
 import Foundation
@@ -35,25 +38,32 @@ public enum PhoneBackupClearing {
         }
     }
 
-    /// Clears out after `saved`. `written` is the list from before that backup; `damage` the mark it was made with.
-    public static func run(in access: PhoneBackupFolderAccess, after saved: PhoneBackupSaved, owner: String, written: [WrittenCopy],
-                           today: RingDay, damage: String, comparison: PhoneBackupComparison,
+    /// Clears out for the sake of `keeper`. `written` is the list with the backup just saved, `work` a folder of the app's own
+    /// for private copies, `keys` every key this phone holds, and `filesHeld` as in `PhoneBackupComparison`.
+    public static func run(in access: PhoneBackupFolderAccess, keeper: WrittenCopy, owner: String, written: [WrittenCopy],
+                           today: RingDay, work: URL, keys: [Data], sealer: BackupSealer,
+                           filesHeld: @escaping (_ earlier: [String: Data], _ new: [String: Data]) -> Bool,
                            keep: PhoneBackupKeep = .standard) -> Cleared {
         var cleared = Cleared()
-        let newest = saved.written
-        guard let newestDay = RingDay(iso: newest.day), let newestDigest = newest.fileSHA256, !newestDigest.isEmpty,
+        guard let keeperDay = RingDay(iso: keeper.day), let keeperDigest = keeper.fileSHA256, !keeperDigest.isEmpty,
               let listing = try? access.list() else { return cleared }
         let names = listing.map(\.name)
         func isStillOurs() -> Bool {
             PhoneBackupFolder.verdict(names: names, marker: access.readMarker(listed: names), owner: owner)
-                == .ready(writeMarker: false, folder: newest.folder)
+                == .ready(writeMarker: false, folder: keeper.folder)
         }
-        let all = written.filter { $0.folder != newest.folder || $0.day != newest.day } + [newest]
-        let past = PhoneBackupRetention.pastTheirPlace(listing: listing, written: all, folder: newest.folder, today: today, keep: keep)
+        let past = PhoneBackupRetention.pastTheirPlace(listing: listing, written: written, folder: keeper.folder, today: today, keep: keep)
+            .filter { $0.stays != true && $0.day < keeper.day }
+        let keeperName = PhoneBackupName(day: keeperDay).fileName
+        let own = work.appendingPathComponent("keeper-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: own) }
+        guard !past.isEmpty, access.isOnThisPhone(keeperName),
+              let comparison = PhoneBackupComparison(keeper: keeperName, digest: keeperDigest, in: access, own: own, keys: keys,
+                                                     sealer: sealer, filesHeld: filesHeld) else { return cleared }
         var looked = 0
-        for copy in past where copy.stays != true && copy != newest {
+        for copy in past {
             guard looked < mostPerBackup else { break }
-            guard let day = RingDay(iso: copy.day), let digest = copy.fileSHA256, !digest.isEmpty, copy.damage == damage else {
+            guard let day = RingDay(iso: copy.day), let digest = copy.fileSHA256, !digest.isEmpty, copy.damage == keeper.damage else {
                 cleared.staying.append(copy)
                 continue
             }
@@ -66,7 +76,7 @@ public enum PhoneBackupClearing {
             case .held:
                 guard isStillOurs() else { return cleared }
                 do {
-                    try access.remove(name, expecting: digest, while: PhoneBackupName(day: newestDay).fileName, has: newestDigest)
+                    try access.remove(name, expecting: digest, while: keeperName, has: keeperDigest)
                     cleared.removed.append(copy)
                 } catch is PhoneBackupFileChanged {
                     cleared.staying.append(copy)

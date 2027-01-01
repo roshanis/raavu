@@ -38,6 +38,7 @@ final class FeatureTourTests: XCTestCase {
         XCTAssertTrue(FeatureTour.all.contains { $0.place.hasSuffix(DreamWording.switchTitle) })
         XCTAssertTrue(titles.contains { $0.contains(AppLockWording.switchTitle) })
         XCTAssertTrue(FeatureTour.all.contains { $0.line.hasPrefix(NearbyWording.entry) })
+        XCTAssertTrue(FeatureTour.all.contains { $0.id == "daily-backups" && $0.line.contains("With \"\(PhoneBackupWording.daily)\" on") })
         let display = FeatureTour.all.first { $0.id == "display" }?.line ?? ""
         for look in AmbientLook.Look.allCases { XCTAssertTrue(display.contains(look.label), look.label) }
     }

@@ -24,6 +24,9 @@ public struct PhoneBackupComparison {
     let sealer: BackupSealer
     /// Whether the app's files in the new copy hold everything that those in the earlier copy do.
     let filesHeld: (_ earlier: [String: Data], _ new: [String: Data]) -> Bool
+    /// Set when the newer copy is the folder's own (`init(keeper:)`): the earlier one has to be locked with this key too, or
+    /// both with none.
+    private var keeperKey: (id: Data?, Void)?
 
     public init(snapshotPath: String, keys: [Data], sealer: BackupSealer,
                 filesHeld: @escaping (_ earlier: [String: Data], _ new: [String: Data]) -> Bool) {
@@ -31,6 +34,23 @@ public struct PhoneBackupComparison {
         self.keys = keys
         self.sealer = sealer
         self.filesHeld = filesHeld
+    }
+
+    /// With the folder's file `keeper` in the place of the new snapshot, for the clearing out. Nil unless it still has the
+    /// SHA-256 `digest` and opens. Its private copies lie in the new folder `own`, which the caller removes.
+    init?(keeper: String, digest: String, in access: PhoneBackupFolderAccess, own: URL, keys: [Data], sealer: BackupSealer,
+          filesHeld: @escaping (_ earlier: [String: Data], _ new: [String: Data]) -> Bool) {
+        let file = own.appendingPathComponent("keeper.db.gz")
+        self.init(snapshotPath: file.path, keys: keys, sealer: sealer, filesHeld: filesHeld)
+        do {
+            try FileManager.default.createDirectory(at: own, withIntermediateDirectories: false)
+            try access.copyOut(keeper, toNewFileAt: file.path)
+            guard try PhoneBackupSave.fileDigest(at: file) == digest, let plain = try opened(file, in: own) else { return nil }
+            self.init(snapshotPath: plain, keys: keys, sealer: sealer, filesHeld: filesHeld)
+            keeperKey = (try Self.keyID(ofFileAt: file), ())
+        } catch {
+            return nil
+        }
     }
 
     /// Whether the new snapshot holds everything that the folder's file `name` holds, while that file still
@@ -51,6 +71,7 @@ public struct PhoneBackupComparison {
     func look(into name: String, digest: String, in access: PhoneBackupFolderAccess) -> Look {
         do {
             return try withEarlierCopy(name, digest: digest, in: access) { file, work in
+                if let keeperKey, try Self.keyID(ofFileAt: file) != keeperKey.id { return false }
                 guard let plain = try opened(file, in: work) else { return false }
                 let earlierPath = work.appendingPathComponent("earlier.db").path
                 let newPath = work.appendingPathComponent("new.db").path

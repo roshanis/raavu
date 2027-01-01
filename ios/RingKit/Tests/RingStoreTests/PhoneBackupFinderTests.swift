@@ -321,11 +321,55 @@ final class PhoneBackupAdoptionTests: XCTestCase {
         let record = WrittenCopy(folder: adopted.folder, day: today.iso, bytes: try XCTUnwrap(adopted.todaysBytes), stays: true)
         XCTAssertEqual(try backUp(new, owner: "new", written: [record]).get().setAsideName, aside)
         XCTAssertEqual(RingSHA256.hex(try bytes(aside)), todays.written.fileSHA256)
-        // Only its stand-in is on this phone: nothing is on record, and today's place is taken.
+    }
+
+    /// Today's copy is only in iCloud: this install could save nothing today, so the other phone isn't stopped for it.
+    func testAFolderWhoseCopyOfTodayIsStillInICloudIsNotTakenOver() throws {
+        let theirs = PhoneBackupFolder.markerData(owner: "old", folder: "theirs")
+        try put(PhoneBackupFolder.markerName, theirs)
         try put("." + file + ".icloud", Data())
-        try FileManager.default.removeItem(at: folder.url.appendingPathComponent(file))
-        XCTAssertNil(try PhoneBackupAdoption.adopt(folder, seen: marker(), owner: "new", today: today, newFolder: "made").get().todaysBytes)
-        XCTAssertEqual(try backUp(new, owner: "new", written: []), .failure(.todayTaken))
+        XCTAssertEqual(try adopt(), .failure(.notReadable))
+        XCTAssertEqual(try bytes(PhoneBackupFolder.markerName), theirs)
+        XCTAssertEqual(folder.changes, [])
+        // Yesterday's is no hindrance.
+        try put(".ring-phone-2026-11-18.db.gz.icloud", Data())
+        try FileManager.default.moveItem(at: folder.url.appendingPathComponent("." + file + ".icloud"), to: folder.url.appendingPathComponent(file))
+        XCTAssertEqual(try adopt(), .success("theirs"))
+    }
+
+    /// Right before "Yes, bring it back" counts: a newer backup, or another one under the name of the one that was opened, makes
+    /// the dates on the screen old. A download that ends, or a file that isn't a backup, doesn't.
+    func testTheLastLookBeforeTheHistoryComesBack() throws {
+        typealias A = PhoneBackupAdoption
+        let old = Data("a copy".utf8), digest = RingSHA256.hex(old), other = ".ring-phone-2026-11-17.db.gz.icloud"
+        try put(file, old)
+        try put(other, Data())
+        let seen = A.Seen(marker: try marker(), names: try names())
+        func now(_ since: A.Seen) -> A.Seen? { A.lookAgain(folder, since: since, opened: file, digest: digest) }
+        XCTAssertEqual(now(seen), seen)
+        try FileManager.default.moveItem(at: folder.url.appendingPathComponent(other), to: folder.url.appendingPathComponent("ring-phone-2026-11-17.db.gz"))
+        try put("notes.txt", old)
+        XCTAssertEqual(now(seen), seen)
+        // A marker that arrives now is taken as it is; one that changed is left for `adopt` to refuse.
+        let theirs = PhoneBackupFolder.markerData(owner: "old", folder: "theirs")
+        try put(PhoneBackupFolder.markerName, theirs)
+        XCTAssertEqual(now(seen), seen)
+        let late = now(A.Seen(marker: .notDownloaded, names: try names()))
+        XCTAssertEqual(late?.marker, .bytes(theirs))
+        XCTAssertEqual(try adopt(seen: XCTUnwrap(late).marker), .success("theirs"))
+
+        try put(file, Data("b copy".utf8))
+        XCTAssertNil(now(seen))
+        folder.onlyInTheCloud = [file]
+        XCTAssertEqual(now(seen), seen, "nothing is downloaded for this")
+        folder.onlyInTheCloud = []
+        try put(file, old)
+        XCTAssertEqual(now(seen), seen)
+        try put("ring-phone-2026-11-20.db.gz", old)
+        XCTAssertNil(now(seen))
+        // The folder is gone: what was opened is a private copy.
+        try FileManager.default.removeItem(at: folder.url)
+        XCTAssertEqual(now(seen), seen)
     }
 
     /// Between the look into the folder and "Yes, bring it back", another phone took it over, or it got a marker, or lost it.

@@ -134,7 +134,7 @@ public struct BackupRecoveryCode: Hashable, Sendable {
 }
 
 /// Which key locks a new copy. Once the person has saved a recovery code, every copy is locked with its key. Before that it is
-/// the key of the copy before, or of the one that the person brought back: its code may be written down somewhere. Never just
+/// the key of the first copy, or of the one that the person brought back: its code may be written down somewhere. Never just
 /// the newest: another phone on the same Apple account can add a newer one, and the code wouldn't open those copies.
 public enum BackupKeyChoice: Equatable, Sendable {
     case use(Data)
@@ -145,10 +145,10 @@ public enum BackupKeyChoice: Equatable, Sendable {
     case codeKeyMissing
 
     /// `held`: every key this phone holds, newest first. `codeKeyID`: the id of the key whose code the person saved.
-    /// `lastKeyID`: of the key in use without one.
-    public static func forNewCopy(held: [Data], codeKeyID: Data?, lastKeyID: Data?) -> BackupKeyChoice {
+    /// `inUse`: of the keys in use without one, the first that is here counts. With none of them here it is the newest.
+    public static func forNewCopy(held: [Data], codeKeyID: Data?, inUse: [Data]) -> BackupKeyChoice {
         func key(_ id: Data) -> Data? { held.first { BackupLock.keyID($0) == id } }
         if let codeKeyID { return key(codeKeyID).map(BackupKeyChoice.use) ?? .codeKeyMissing }
-        return (lastKeyID.flatMap(key) ?? held.first).map(BackupKeyChoice.use) ?? .makeNew
+        return (inUse.lazy.compactMap(key).first ?? held.first).map(BackupKeyChoice.use) ?? .makeNew
     }
 }

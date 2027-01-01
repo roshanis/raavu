@@ -1926,8 +1926,17 @@ final class RingSyncModel: ObservableObject {
         backups.backUpNow(store: store, hasData: phoneHasData, busy: busyForBackup, unavailable: backupUnavailableLine)
     }
 
+    /// A recovery code was saved, or its key brought back: a copy that it opens comes right after, once one that is being saved
+    /// now is done. When that can't be, Your backups says so, and with "Back up once a day" on the next sync tries again.
+    func backUpForCode() {
+        Task {
+            await backups.whenSaved()
+            if backups.needsCopyForCode { backUpNow() }
+        }
+    }
+
     /// At the end of a sync that was to read more than the steps: once a day, only with the app on the screen
-    /// (`PhoneBackupPolicy.byItself`). `synced`: whether it read anything.
+    /// (`PhoneBackupPolicy.byItself`). `synced`: whether it didn't fail.
     private func backUpByItself(synced: Bool) {
         guard !isDemo, !DeleteAllRun.shared.blocksWork, !Self.pretendsRings else { return }
         backups.backUpByItself(store: store, synced: synced, hasData: phoneHasData, busy: busyForBackup)

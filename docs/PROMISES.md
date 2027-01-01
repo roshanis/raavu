@@ -111,12 +111,14 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   in Health then is not changed or removed by a later export, also what Raavu has no record of. If you
   delete the app itself and install it again, it leaves everything in Health up to the day of the new
   install as it is. (Both go by the phone's date, so they hold while that is right.)
-- **D9** Once you have saved a recovery code, every new backup is locked so that this code opens it. When its key
-  is gone from the phone, nothing is saved until the key is back or you make a new code, and Raavu says so.
-- **D10** Raavu deletes a backup only if this phone made it, nobody has changed the file since, and nothing in it is
-  missing from the newest copy, apart from answers you have changed since. The newest 7 stay, one a week for the
-  8 weeks before them, and every copy from before a restore. With "Back up once a day" off it deletes none. A
-  second backup on the same day takes the place of the first only if it has everything in it, with the same answers.
+- **D9** Once you have saved a recovery code, every backup that starts after that is locked so that this code opens
+  it. When its key is gone from the phone, nothing is saved until the key is back or you make a new code, and
+  Raavu says so.
+- **D10** Raavu deletes a backup only if this phone made it, nobody has changed the file since, and everything in it
+  is also in a newer backup that stays there and opens with the same key, apart from answers you have changed
+  since. In iCloud Drive that newer one has to be uploaded first. The newest 7 stay, one a week for the 8 weeks
+  before them, and every copy from before a restore. With "Back up once a day" off it deletes none. A second backup
+  on the same day takes the place of the first only if it has everything in it, with the same answers.
 
 ## Privacy
 
@@ -159,7 +161,7 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
 | D1 to D7 | `tests/test_promises_safety.py` (D1) | `PromiseIngestTests` (D1), `PromiseRestoreTests` (D2, D7), `SavedEntriesTests.test_D7_…` (tags, check-ins and experiments), `SleepTimesBackupTests.test_D7_…` (corrected sleep times), `PhoneBackupSaveTests.test_D3_…`, `PromiseDataTests` (D4 incl. the read-back, D5 incl. a restore's copies, D7 wording), `PromiseExportTests` (D6, incl. 0 and below left empty) |
 | D8 | `tests/test_delete_all.py` (every storage place is covered, every start and save is stopped) | `DeleteAllFlowTests` (a stop at each step, late writes, unknown marks, failures), `HealthExporterTests.test_D8_…` (entries left in Health) |
 | D9 | `tests/test_recovery_code.py` (the app locks with the saved code's key and never takes an unreadable keychain for an empty one) | `BackupRecoveryCodeTests.test_D9_…` (another phone's newer key, a key that is gone) |
-| D10 | `tests/test_ios_project.py` (one place deletes a copy, after every check, with its bytes read again in the same step) | `PhoneBackupClearingTests.test_D10_…` (ten weeks of daily copies, files of other phones, changed ones, copies that hold more), `SavedEntriesTests.test_D10_…` (answers changed since), `PhoneBackupsTests.test_D10_…` (after a restore) |
+| D10 | `tests/test_ios_project.py` (one place deletes a copy, after every check, with its bytes read again in the same step) | `PhoneBackupClearingTests.test_D10_…` (ten weeks of daily copies, files of other phones, changed ones, copies that hold more or have another key, nothing for the sake of a copy just saved), `SavedEntriesTests.test_D10_…` (answers changed since), `PhoneBackupsTests.test_D10_…` (after a restore, and only for a copy that has left the phone) |
 | P1, P3, P4 | `tests/test_promises_safety.py`, `test_repo_privacy.py` (P3 text patterns and exact binary assets) and `test_release_safety.py` (P1 local packages only; P3 no logging outside `#if DEBUG`, nothing logged as public; Release builds carry no test flags) | `HealthExporterTests.test_P1_…` (production writer, mid-run changes, correction retries and explicit removal) |
 | P2 | `tests/test_privacy_mode_switch.py` (Today, Trends and the report preview draw the cover, not the readings) | `PromiseDisplayTests.test_P2_…` (the cover has no number; the widget's entry holds no score; a refused write removes the old scores) |
 | V1, V2, V4, V5 | Display wiring tests | `PromiseDisplayTests` (comparison words, skip during loading and day changes, all nine card keys) |

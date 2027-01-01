@@ -103,6 +103,9 @@ final class SetupCheckTests: XCTestCase {
             XCTAssertTrue(SetupCheck.lines(facts(code: code), now: now)
                 .contains(SetupCheck.Line(.check, "Backups", "last copy saved 24 hours ago; " + words)), words)
         }
+        // Nothing saved yet, and nothing can be.
+        XCTAssertTrue(SetupCheck.lines(facts(backup: nil, code: .keyMissing), now: now).contains(SetupCheck.Line(
+            .check, "Backups", "folder chosen, no copy saved yet; the key for your recovery code is gone, so none can be saved")))
     }
 
     /// The whole text, word for word, so a name, a reading or a path added to any line fails here.

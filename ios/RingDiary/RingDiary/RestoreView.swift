@@ -49,7 +49,7 @@ struct RestoreView: View {
         }
         .interactiveDismissDisabled(!model.canLeave)
         .modifier(CodeOffer(backups: ring.backups, ready: model.stage == .done) { showsCode = true })
-        .sheet(isPresented: $showsCode) { RecoveryCodeSheet(purpose: .first) { BackupSection.codeSaved(ring) } }
+        .sheet(isPresented: $showsCode) { RecoveryCodeSheet(purpose: .first) { ring.backUpForCode() } }
         .onAppear { model.lookIntoRefusedFolder() }
         .onChange(of: model.stage) { typed = "" }
         .onDisappear { model.close() }

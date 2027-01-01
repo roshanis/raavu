@@ -114,8 +114,8 @@ final class BackupRecoveryCodeTests: XCTestCase {
     func test_D9_aCopyIsLockedWithTheKeyOfTheSavedCode() {
         let mine = BackupRecoveryCode.new().key, newer = BackupRecoveryCode.new().key
         // Another phone on the same Apple account made a newer key.
-        for last in [nil, BackupLock.keyID(newer)] {
-            XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [newer, mine], codeKeyID: BackupLock.keyID(mine), lastKeyID: last), .use(mine))
+        for last in [[], [BackupLock.keyID(newer)]] {
+            XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [newer, mine], codeKeyID: BackupLock.keyID(mine), inUse: last), .use(mine))
         }
     }
 
@@ -124,18 +124,22 @@ final class BackupRecoveryCodeTests: XCTestCase {
     func test_D9_withoutASavedCodeTheKeyInUseStays() {
         let mine = BackupRecoveryCode.new().key, other = BackupRecoveryCode.new().key
         for held in [[other, mine], [mine, other]] {
-            XCTAssertEqual(BackupKeyChoice.forNewCopy(held: held, codeKeyID: nil, lastKeyID: BackupLock.keyID(mine)), .use(mine))
-            XCTAssertEqual(BackupKeyChoice.forNewCopy(held: held, codeKeyID: nil, lastKeyID: nil), .use(held[0]))
+            XCTAssertEqual(BackupKeyChoice.forNewCopy(held: held, codeKeyID: nil, inUse: [BackupLock.keyID(mine)]), .use(mine))
+            XCTAssertEqual(BackupKeyChoice.forNewCopy(held: held, codeKeyID: nil, inUse: []), .use(held[0]))
         }
+        // It is gone for a while: the other one stays the same meanwhile, and it is used again once it is back.
+        let third = BackupRecoveryCode.new().key, inUse = [mine, other].map(BackupLock.keyID)
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [third, other], codeKeyID: nil, inUse: inUse), .use(other))
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [third, other, mine], codeKeyID: nil, inUse: inUse), .use(mine))
         // It is gone, and no code is saved that would need it.
-        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [other], codeKeyID: nil, lastKeyID: BackupLock.keyID(mine)), .use(other))
-        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [], codeKeyID: nil, lastKeyID: BackupLock.keyID(mine)), .makeNew)
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [other], codeKeyID: nil, inUse: [BackupLock.keyID(mine)]), .use(other))
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [], codeKeyID: nil, inUse: [BackupLock.keyID(mine)]), .makeNew)
     }
 
     /// Never another key without a word: the person counts on their code.
     func test_D9_withoutTheKeyOfTheSavedCodeNothingIsLocked() {
         let gone = BackupLock.keyID(BackupRecoveryCode.new().key)
-        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [BackupRecoveryCode.new().key], codeKeyID: gone, lastKeyID: nil), .codeKeyMissing)
-        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [], codeKeyID: gone, lastKeyID: gone), .codeKeyMissing)
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [BackupRecoveryCode.new().key], codeKeyID: gone, inUse: []), .codeKeyMissing)
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [], codeKeyID: gone, inUse: [gone]), .codeKeyMissing)
     }
 }

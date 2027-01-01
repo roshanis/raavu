@@ -210,7 +210,10 @@ public enum SetupCheck {
 
     static func backups(_ f: Facts, now: Date) -> Line {
         guard f.backupFolderChosen else { return Line(.check, "Backups", "no folder chosen (Ring tab > Settings > Your backups)") }
-        guard let last = f.lastBackupAt else { return Line(.check, "Backups", "folder chosen, no copy saved yet") }
+        guard let last = f.lastBackupAt else {
+            return Line(.check, "Backups", "folder chosen, no copy saved yet"
+                        + (f.recoveryCode == .keyMissing ? "; the key for your recovery code is gone, so none can be saved" : ""))
+        }
         let code: String
         switch f.recoveryCode {
         case .opensLastCopy: code = ""

@@ -38,7 +38,7 @@ struct BackupSection: View {
                 keptRow
                 savingRow
                 Button {
-                    Self.backUp(ring)
+                    ring.backUpNow()
                 } label: {
                     Label(PhoneBackupWording.backUpNow, systemImage: "square.and.arrow.up")
                 }
@@ -80,15 +80,6 @@ struct BackupSection: View {
                 .foregroundStyle(Ink.secondary)
         }
         .listRowBackground(Surface.card)
-    }
-
-    /// The person's tap on Back up now, or on the last button of a recovery code that the last copy doesn't open with.
-    static func backUp(_ ring: RingSyncModel) { ring.backUpNow() }
-
-    /// A recovery code was saved, or its key brought back. A copy that it doesn't open would be the only one there.
-    static func codeSaved(_ ring: RingSyncModel) {
-        let backups = ring.backups
-        if backups.hasFolder, let id = backups.codeKeyID, !backups.lastCopyOpens(with: id) { backUp(ring) }
     }
 
     private func note(_ text: String, symbol: String) -> some View {
@@ -242,7 +233,7 @@ struct BackupSheets: ViewModifier {
             .sheet(item: $sheet) { sheet in
                 switch sheet {
                 case .code(let purpose):
-                    RecoveryCodeSheet(purpose: purpose) { BackupSection.codeSaved(ring) }
+                    RecoveryCodeSheet(purpose: purpose) { ring.backUpForCode() }
                 case .restore(let folder):
                     RestoreView(place: .settings, folder: folder)
                 }

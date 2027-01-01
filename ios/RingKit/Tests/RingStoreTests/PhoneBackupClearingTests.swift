@@ -15,6 +15,8 @@ final class PhoneBackupClearingTests: XCTestCase {
     private var phone: RingDatabase!
     private var written: [WrittenCopy] = []
     private var cleared = PhoneBackupClearing.Cleared()
+    /// The copy from before the last one, for whose sake others went.
+    private var keeper: WrittenCopy?
     /// Runs between the save and the clearing out: another writer in the folder.
     private var beforeClearing: (() throws -> Void)?
 
@@ -48,16 +50,19 @@ final class PhoneBackupClearingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: work) }
         let plain = try (phone ?? self.phone).writeBackup(toPath: work.appendingPathComponent(file(n)).path, files: files)
         let locked = try BackupLock.lockCopy(plain, key: key, sealer: XORSealer())
-        let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: keys ?? [key], sealer: XORSealer()) { earlier, new in
-            Set(earlier.keys).isSubset(of: new.keys)
-        }
+        func filesHeld(_ earlier: [String: Data], _ new: [String: Data]) -> Bool { Set(earlier.keys).isSubset(of: new.keys) }
+        let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: keys ?? [key], sealer: XORSealer(), filesHeld: filesHeld)
+        keeper = written.last   // `PhoneBackupState.lastCopy`
         let saved = try PhoneBackupSave.save(locked, day: day(n), into: folder, owner: "me", written: written, newFolder: "folder-1",
                                              damage: damage, comparison: comparison).get()
         try beforeClearing?()
-        cleared = clears ? PhoneBackupClearing.run(in: folder, after: saved, owner: "me", written: written, today: day(n),
-                                                   damage: damage, comparison: comparison, keep: keep) : .init()
         written.removeAll { $0.folder == saved.written.folder && $0.day == saved.written.day }
         written.append(saved.written)
+        cleared = .init()
+        if clears, let keeper {
+            cleared = PhoneBackupClearing.run(in: folder, keeper: keeper, owner: "me", written: written, today: day(n), work: work,
+                                              keys: keys ?? [key], sealer: XORSealer(), filesHeld: filesHeld, keep: keep)
+        }
         // As `PhoneBackupState.recordingCleared`.
         written.removeAll(where: cleared.removed.contains)
         for i in written.indices where cleared.staying.contains(written[i]) { written[i].stays = true }
@@ -155,7 +160,7 @@ final class PhoneBackupClearingTests: XCTestCase {
     /// Files of the same kind that this install didn't write, or can't prove it did, stay, whatever their name says.
     func test_D10_onlyFilesThisInstallCanProveItWroteGo() throws {
         let keep = PhoneBackupKeep(newest: 1, weeks: 0)
-        for n in 0..<3 {
+        for n in 0..<4 {
             try live(phone, n)
             try backUp(n, clears: false)
         }
@@ -166,9 +171,9 @@ final class PhoneBackupClearingTests: XCTestCase {
         let others = ["ring-phone-2026-01-01.db.gz", "ring-phone-2026-01-02.db", "ring-phone-2026-10-05.set-aside-1.db.gz",
                       ".ring-phone-2026-01-03.db.gz.tmp", ".ring-phone-2026-01-04.db.gz.icloud", "holiday.jpg"]
         for name in others { try put(name, name) }
-        try live(phone, 3)
-        try backUp(3, keep: keep)
-        XCTAssertEqual(try names(), Set(others + [file(0), file(3)]))
+        try live(phone, 4)
+        try backUp(4, keep: keep)
+        XCTAssertEqual(try names(), Set(others + [0, 3, 4].map(file)))
         XCTAssertEqual(cleared.removed.map(\.day), [day(1).iso, day(2).iso])
         XCTAssertEqual(cleared.staying.map(\.day), [day(0).iso])
         for name in others { XCTAssertEqual(try Data(contentsOf: folderURL.appendingPathComponent(name)), Data(name.utf8)) }
@@ -178,56 +183,72 @@ final class PhoneBackupClearingTests: XCTestCase {
     }
 
     /// The history was lost and partly synced again: the copies with the whole of it stay for good.
-    func test_D10_aCopyWithSomethingTheNewestLacksStays() throws {
+    func test_D10_aCopyWithSomethingTheNewerOneLacksStays() throws {
         let keep = PhoneBackupKeep(newest: 1, weeks: 0)
         for n in 0..<3 {
             try live(phone, n)
             try backUp(n, clears: false)
         }
         let after = try RingDatabase(path: root.appendingPathComponent("after.db").path)
-        for n in 2..<5 { try live(after, n) }
+        for n in 2..<4 { try live(after, n) }
+        try backUp(3, after, clears: false)
+        try live(after, 4)
         try backUp(4, after, keep: keep)
         XCTAssertEqual(cleared.removed, [])
         XCTAssertEqual(cleared.staying.count, 3)
-        XCTAssertEqual(try names(), Set([0, 1, 2, 4].map(file)))
+        XCTAssertEqual(try names(), Set((0...4).map(file)))
         // They aren't looked into again, also when the newest copy has everything.
         for n in 0..<6 { try live(after, n) }
         let looks = folder.copiesOut
         try backUp(5, after, keep: keep)
-        XCTAssertEqual(folder.copiesOut, looks + 1)
-        XCTAssertEqual(try names(), Set([0, 1, 2, 5].map(file)))
+        XCTAssertEqual(folder.copiesOut, looks + 2)
+        XCTAssertEqual(try names(), Set([0, 1, 2, 4, 5].map(file)))
         XCTAssertEqual(try restored(file(2)), 12)
     }
 
-    /// The same for what the app's own files hold, and for damage they had seen.
-    func test_D10_aCopyWithFilesTheNewestLacksStays() throws {
-        let keep = PhoneBackupKeep(newest: 1, weeks: 0)
-        try live(phone, 0)
-        try backUp(0, files: [tags: Data("a".utf8)])
-        try live(phone, 1)
-        try backUp(1, damage: "")
-        try live(phone, 2)
-        try backUp(2, damage: "7f", keep: keep)
-        XCTAssertEqual(cleared.removed, [])
-        XCTAssertEqual(try names(), Set([0, 1, 2].map(file)))
+    /// The copy just saved has everything, but it is only on this phone yet. The one before it, which may have left the phone,
+    /// lacks a day, so the old copies with that day stay.
+    func test_D10_nothingGoesForTheSakeOfTheCopyJustSaved() throws {
+        for n in 0..<3 {
+            try live(phone, n)
+            try backUp(n, clears: false)
+        }
+        let partly = try RingDatabase(path: root.appendingPathComponent("partly.db").path)
+        try live(partly, 3)
+        try backUp(3, partly, clears: false)
         try live(phone, 3)
-        try backUp(3, damage: "7f", keep: keep)
-        XCTAssertEqual(cleared.removed.map(\.day), [day(2).iso])
-        XCTAssertEqual(try names(), Set([0, 1, 3].map(file)))
+        try live(phone, 4)
+        try backUp(4, keep: PhoneBackupKeep(newest: 1, weeks: 0))
+        XCTAssertEqual(cleared.removed, [])
+        XCTAssertEqual(try names(), Set((0...4).map(file)))
     }
 
-    func test_D10_aCopyThatCantBeOpenedStays() throws {
+    /// The same for what the app's own files hold, and for damage they had seen.
+    func test_D10_aCopyWithFilesTheNewerOneLacksStays() throws {
+        let keep = PhoneBackupKeep(newest: 1, weeks: 0)
+        let days: [(files: [String: Data], damage: String, there: [Int])] = [
+            ([tags: Data("a".utf8)], "", [0]), ([:], "", [0, 1]), ([:], "7f", [0, 1, 2]), ([:], "7f", [0, 1, 2, 3]), ([:], "7f", [0, 1, 3, 4]),
+        ]
+        for (n, day) in days.enumerated() {
+            try live(phone, n)
+            try backUp(n, files: day.files, damage: day.damage, keep: keep)
+            XCTAssertEqual(try names(), Set(day.there.map(file)), "\(n)")
+        }
+    }
+
+    func test_D10_aCopyWithAnotherKeyStays() throws {
         let keep = PhoneBackupKeep(newest: 1, weeks: 0), newKey = Data((0..<32).map { UInt8(200 - $0) })
-        try live(phone, 0)
-        try backUp(0)
-        try live(phone, 1)
-        try backUp(1, key: newKey, keep: keep)
-        XCTAssertEqual(cleared.staying.map(\.day), [day(0).iso])
-        XCTAssertEqual(try names(), Set([0, 1].map(file)))
-        // With both keys at hand it would have been cleared out.
-        try live(phone, 2)
-        try backUp(2, keys: [newKey, key], keep: keep)
-        XCTAssertEqual(cleared.removed.map(\.day), [day(1).iso])
+        // Also with both keys at hand: somebody may have kept the recovery code of the first one.
+        for keys in [[newKey], [newKey, key]] {
+            try tearDownWithError()
+            try setUpWithError()
+            for n in 0..<4 {
+                try live(phone, n)
+                try backUp(n, key: n == 0 ? key : newKey, keys: n == 0 ? [key] : keys, keep: keep)
+            }
+            XCTAssertEqual(try names(), Set([0, 2, 3].map(file)))
+            XCTAssertEqual(written.filter { $0.stays == true }.map(\.day), [day(0).iso])
+        }
     }
 
     func test_D10_copiesFromBeforeARestoreStay() throws {
@@ -241,79 +262,88 @@ final class PhoneBackupClearingTests: XCTestCase {
             try live(phone, n)
             try backUp(n, keep: PhoneBackupKeep(newest: 1, weeks: 0))
         }
-        XCTAssertEqual(try names(), Set([0, 1, 2, 5].map(file)))
+        XCTAssertEqual(try names(), Set([0, 1, 2, 4, 5].map(file)))
     }
 
     /// Another writer changes the file between the look into it and the removal.
     func test_D10_aFileChangedInTheMeantimeStays() throws {
-        try live(phone, 0)
-        try backUp(0)
-        try live(phone, 1)
+        for n in 0..<2 {
+            try live(phone, n)
+            try backUp(n)
+        }
+        try live(phone, 2)
         folder.beforeRemove = { try self.put(self.file(0), "something else") }
-        try backUp(1, keep: PhoneBackupKeep(newest: 1, weeks: 0))
+        try backUp(2, keep: PhoneBackupKeep(newest: 1, weeks: 0))
         XCTAssertEqual(cleared.staying.map(\.day), [day(0).iso])
         XCTAssertEqual(try Data(contentsOf: folderURL.appendingPathComponent(file(0))), Data("something else".utf8))
     }
 
-    /// The newest copy is the reason why an old one can go. When another writer changes or removes it after the save, at the
-    /// latest right before the removal, nothing goes.
-    func test_D10_nothingGoesWhenTheNewestCopyIsNoLongerTheOneThatWasSaved() throws {
-        let keep = PhoneBackupKeep(newest: 1, weeks: 0)
-        for n in 0..<3 {
+    /// The newer copy is the reason why an old one can go. When another writer changes or removes it, at the latest right
+    /// before the removal, nothing goes.
+    func test_D10_nothingGoesWhenTheNewerCopyIsNoLongerTheOneThatWasSaved() throws {
+        let keep = PhoneBackupKeep(newest: 1, weeks: 0), newer = folderURL.appendingPathComponent(file(3))
+        for n in 0..<4 {
             try live(phone, n)
             try backUp(n, clears: false)
         }
-        let changes: [() throws -> Void] = [
-            { try self.put(self.file(3), "another phone's") },
-            { try FileManager.default.removeItem(at: self.folderURL.appendingPathComponent(self.file(3))) },
-        ]
+        try live(phone, 4)
+        let before = written, bytes = try Data(contentsOf: newer)
+        func again() throws {
+            written = before
+            try bytes.write(to: newer)
+            try? FileManager.default.removeItem(at: folderURL.appendingPathComponent(file(4)))
+            try backUp(4, keep: keep)
+        }
+        let changes: [() throws -> Void] = [{ try self.put(self.file(3), "another phone's") }, { try FileManager.default.removeItem(at: newer) }]
         for change in changes {
             for late in [false, true] {
-                try live(phone, 3)
-                try? FileManager.default.removeItem(at: folderURL.appendingPathComponent(file(3)))
                 if late { folder.beforeRemove = change } else { beforeClearing = change }
-                try backUp(3, keep: keep)
+                try again()
                 XCTAssertEqual(cleared, .init())
                 XCTAssertTrue(try names().isSuperset(of: [0, 1, 2].map(file)))
                 folder.beforeRemove = nil; beforeClearing = nil
             }
         }
         // And what stays is tried again: none of them is marked as one that stays for good.
-        try? FileManager.default.removeItem(at: folderURL.appendingPathComponent(file(3)))
-        try backUp(3, keep: keep)
-        XCTAssertEqual(try names(), [file(3)])
+        try again()
+        XCTAssertEqual(try names(), Set([3, 4].map(file)))
     }
 
     /// Another phone took the folder over in the meantime, or its marker can't be read now.
     func test_D10_nothingGoesInAFolderThatIsNoLongerThisInstalls() throws {
-        try live(phone, 0)
-        try backUp(0)
+        for n in 0..<2 {
+            try live(phone, n)
+            try backUp(n)
+        }
         let markers: [PhoneBackupFolder.MarkerRead] = [
             .bytes(PhoneBackupFolder.markerData(owner: "another", folder: "folder-1")), .notDownloaded, .absent,
             .bytes(PhoneBackupFolder.markerData(owner: "me", folder: "folder-2")),
         ]
         for (i, marker) in markers.enumerated() {
-            try live(phone, i + 1)
+            try live(phone, i + 2)
             beforeClearing = { self.folder.markerOverride = marker }
-            try backUp(i + 1, keep: PhoneBackupKeep(newest: 1, weeks: 0))
+            try backUp(i + 2, keep: PhoneBackupKeep(newest: 1, weeks: 0))
             XCTAssertEqual(cleared, .init(), "\(marker)")
             folder.markerOverride = nil
         }
-        XCTAssertEqual(try names(), Set((0...markers.count).map(file)))
+        XCTAssertEqual(try names(), Set((0...markers.count + 1).map(file)))
     }
 
     /// A failure on the way takes nothing with it and is tried again after the next backup.
     func testWhatCantBeDoneNowIsLeftForTheNextTime() throws {
         let keep = PhoneBackupKeep(newest: 1, weeks: 0)
-        try live(phone, 0)
-        try backUp(0)
+        for n in 0..<2 {
+            try live(phone, n)
+            try backUp(n)
+        }
         let problems: [(DirectoryFolder) -> Void] = [
-            { $0.onlyInTheCloud = [self.file(0)] }, { $0.refusesCopyOut = true }, { $0.beforeRemove = { throw DirectoryFolder.Refused() } },
+            { $0.onlyInTheCloud = [self.file(0)] }, { $0.onlyInTheCloud = Set((1..<9).map(self.file)) },
+            { $0.refusesCopyOut = true }, { $0.beforeRemove = { throw DirectoryFolder.Refused() } },
         ]
         for (i, problem) in problems.enumerated() {
             problem(folder)
-            try live(phone, i + 1)
-            try backUp(i + 1, keep: keep, clears: true)
+            try live(phone, i + 2)
+            try backUp(i + 2, keep: keep)
             XCTAssertTrue(try names().contains(file(0)), "\(i)")
             XCTAssertFalse(cleared.staying.contains { $0.day == day(0).iso }, "\(i)")
             folder.onlyInTheCloud = []; folder.refusesCopyOut = false; folder.beforeRemove = nil
@@ -321,6 +351,8 @@ final class PhoneBackupClearingTests: XCTestCase {
         try live(phone, 9)
         try backUp(9, keep: keep)
         XCTAssertFalse(try names().contains(file(0)))
+        // Nothing private is left from all this.
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix("phone-backup-") })
     }
 
     /// A folder with many old copies is cleared out over several backups, and nothing new since the last one is no hindrance.

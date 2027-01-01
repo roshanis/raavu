@@ -32,8 +32,8 @@ final class RestoreModel: ObservableObject {
     /// The keys that a recovery code would bring.
     @Published private(set) var missingKeys: Set<Data> = []
     @Published private(set) var summary: RingSyncModel.ImportSummary?
-    /// Why new backups don't go into the folder, or the first one isn't there yet, after a restore that should have gone on
-    /// with it.
+    /// What didn't work after a restore: new backups don't go into the folder, the first one isn't there yet, or the key of the
+    /// typed code wasn't kept.
     @Published private(set) var folderLine: String?
     /// What `restoring` waits for.
     @Published private(set) var waitingFor = PhoneBackupRestoreWording.restoring
@@ -49,8 +49,8 @@ final class RestoreModel: ObservableObject {
     private var source: Source?
     /// The copy the person chose from the list: a code is typed for this one, and "Look again" means it.
     private var chosen: FoundBackup?
-    /// Whose folder it was when the copy on the screen was opened (`PhoneBackupAdoption`).
-    private var marker = PhoneBackupFolder.MarkerRead.notDownloaded
+    /// The folder when the copy on the screen was opened (`PhoneBackupAdoption`): which backups it had, and whose it was.
+    private var seen = PhoneBackupAdoption.Seen(marker: .notDownloaded, names: [])
     /// The private copies' own folder in the app's temporary folder, and the sign that stops the search in it.
     private var work: (folder: URL, stop: StopSign)?
 
@@ -101,8 +101,8 @@ final class RestoreModel: ObservableObject {
         if let chosen { open(chosen) } else { look() }
     }
 
-    /// Finds the newest copy that opens, with the keys this phone holds now.
-    private func look() {
+    /// Finds the newest copy that opens, with the keys this phone holds now. `line` stands above it.
+    private func look(saying line: String? = nil) {
         guard let source, let work = begin() else { return }
         copies = []
         copy = nil
@@ -118,8 +118,9 @@ final class RestoreModel: ObservableObject {
                 guard isCurrent(work.stop) else { return Self.remove(work.folder) }
                 switch found {
                 case .success(let looked):
-                    marker = looked.marker
+                    seen = looked.folder
                     show(looked.found)
+                    if stage == .choose { problem = line }
                 case .failure: fail(RestoreWording.noAccess)
                 }
             case .file(let url):
@@ -156,7 +157,7 @@ final class RestoreModel: ObservableObject {
             guard isCurrent(work.stop) else { return Self.remove(work.folder) }
             switch opened {
             case .success(let looked):
-                marker = looked.marker
+                seen = looked.folder
                 switch looked.found {
                 case .success(let opened): show(Copy(opened))
                 case .failure(.noKey(let id)): askForCode([id])
@@ -258,6 +259,11 @@ final class RestoreModel: ObservableObject {
         waitingFor = PhoneBackupRestoreWording.restoring
         stage = .restoring
         Task {
+            guard await folderIsAsSeen(for: copy) else {
+                chosen = nil
+                stage = .choose
+                return look(saying: RestoreWording.folderChanged)
+            }
             switch await ring.restorePhoneBackup(atPath: copy.path, typed: typedKeys) {
             case .failed(let line):
                 problem = line
@@ -267,13 +273,27 @@ final class RestoreModel: ObservableObject {
                 let kept = await keepKey(of: copy)
                 if goesOn, case .folder(let picked)? = source, let opened = copy.opened {
                     waitingFor = PhoneBackupWording.saving
-                    folderLine = kept ? await ring.goOnSaving(in: picked, seen: marker, after: opened)
+                    folderLine = kept ? await ring.goOnSaving(in: picked, seen: seen.marker, after: opened)
                         : RestoreWording.folderNotKept(RecoveryCodeWording.notKept)
+                } else if !kept {
+                    folderLine = RestoreWording.keyNotKept
                 }
                 stage = .done
                 end()
             }
         }
+    }
+
+    /// The dates on the screen can be old: another phone may have saved in the folder while the page was open. Then nothing comes
+    /// back before the person has seen the newest copy.
+    private func folderIsAsSeen(for copy: Copy) async -> Bool {
+        guard case .folder(let picked)? = source, let opened = copy.opened else { return true }
+        let before = seen
+        guard let now = await SummaryModel.runBlockingIO({
+            PhoneBackupFiles.lookAgain(bookmark: picked.bookmark, since: before, opened: opened)
+        }) else { return false }
+        seen = now
+        return true
     }
 
     // MARK: ending

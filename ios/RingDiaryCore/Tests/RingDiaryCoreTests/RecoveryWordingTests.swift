@@ -9,6 +9,7 @@ final class RecoveryWordingTests: XCTestCase {
         XCTAssertTrue(RecoveryCodeWording.what.contains("Don't keep it only on this iPhone."))
         XCTAssertTrue(RecoveryCodeWording.care.contains("Anyone who has the code and one of your backups can read your history."))
         XCTAssertTrue(RecoveryCodeWording.care.contains("Raavu can't send it to you"))
+        XCTAssertTrue(RestoreWording.codeWait.contains("Locked backups from before Raavu 0.7.6 have no code, so they need the key."))
         XCTAssertEqual(RecoveryCodeWording.check(group: 3, of: 7), "Look at the code where you saved it, and type group 3 of 7.")
         XCTAssertEqual(RecoveryCodeWording.wrong(group: 3), "That isn't group 3. Look at the code again.")
         XCTAssertEqual(RecoveryCodeWording.length(27, of: 28), "A recovery code has 28 letters and digits. This one has 27.")
@@ -32,9 +33,10 @@ final class RecoveryWordingTests: XCTestCase {
     /// An older copy never comes without a word about the newer ones.
     func testNewerCopiesThatDidntOpen() {
         XCTAssertEqual(RestoreWording.newerFailed(1, newest: "2026-12-29", .damaged, locale: gb),
-                       "A newer backup, saved 29 Dec 2026, couldn't be opened. It isn't a whole Raavu backup.")
+                       "A newer backup, saved 29 Dec 2026, couldn't be opened. It isn't a whole Raavu backup. Nothing was changed.")
         XCTAssertEqual(RestoreWording.newerFailed(3, newest: "2026-12-29", .noKey, locale: gb),
-                       "3 newer backups couldn't be opened, the newest saved 29 Dec 2026. It is locked with a key that isn't on this iPhone.")
+                       "3 newer backups couldn't be opened, the newest saved 29 Dec 2026. It is locked with a key that isn't on this iPhone. "
+                       + "Nothing was changed.")
         XCTAssertEqual(Set(RestoreWording.Problem.allCases.map(RestoreWording.text)).count, RestoreWording.Problem.allCases.count)
     }
 
@@ -42,7 +44,7 @@ final class RecoveryWordingTests: XCTestCase {
         XCTAssertEqual(RestoreWording.noneOpened(tried: 1, of: 1), "The one backup in that folder couldn't be opened.")
         XCTAssertEqual(RestoreWording.noneOpened(tried: 4, of: 4), "None of the 4 backups in that folder could be opened.")
         XCTAssertEqual(RestoreWording.noneOpened(tried: 10, of: 34),
-                       "Raavu tried the newest 10 of the 34 backups in that folder, and none of them could be opened.")
+                       "None of the newest 10 of the 34 backups in that folder could be opened.")
     }
 
     func testTheWordingRules() {
@@ -69,7 +71,8 @@ final class RecoveryWordingTests: XCTestCase {
             RestoreWording.otherFolder, RestoreWording.otherCopy, RestoreWording.otherCopies,
             RestoreWording.saved(on: "2026-12-29", setAside: 1), RestoreWording.keepFolder, RestoreWording.keepFolderNote(daily: true),
             RestoreWording.keepFolderNote(daily: false), RestoreWording.firstCopyMissing("Because."), RestoreWording.firstCopyMissing(nil),
-            RestoreWording.folderNotKept("Because."), RestoreWording.restoringTitle, RestoreWording.doneTitle,
+            RestoreWording.folderNotKept("Because."), RestoreWording.folderStillDownloading, RestoreWording.folderChanged,
+            RestoreWording.keyNotKept, RestoreWording.restoringTitle, RestoreWording.doneTitle,
             RestoreWording.setUpRing, RestoreWording.done, RestoreWording.cancel,
         ]
         texts += RestoreWording.Problem.allCases.map(RestoreWording.text)

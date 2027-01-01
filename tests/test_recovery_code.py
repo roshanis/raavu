@@ -94,7 +94,7 @@ def test_a_keychain_that_cant_be_read_never_gets_a_new_key():
     current = _body(KEYCHAIN, "static func current(codeKeyID:")
     assert current.index("try? read()") < current.index("return .unavailable") < current.index("BackupKeyChoice.forNewCopy(")
     backup = _body(BACKUPS, "private func save(")
-    assert "BackupKeychain.current(codeKeyID: codeKeyID, lastKeyID: lastKeyID)" in backup
+    assert "BackupKeychain.current(codeKeyID: codeKeyID, inUse: inUse)" in backup
     # Nor does one whose items can't be used.
     assert "if keys.isEmpty, !items.isEmpty { throw NotReadable() }" in _body(KEYCHAIN, "static func read(")
     assert "if case .codeKeyMissing = key { codeKeyMissing = true } else { problem = PhoneBackupWording.problem(.noKey) }" in backup
@@ -130,6 +130,45 @@ def test_the_first_setup_offers_the_way_back():
 
 
 def test_a_code_saved_during_a_backup_gets_a_copy_of_its_own():
+    # Before the copy is locked, that one gets the new key.
     backup = _body(BACKUPS, "private func save(")
-    follow = backup.index("if let now = self.codeKeyID, now != codeKeyID, now != keyID, !deleting")
-    assert backup.index("await clearOut(") < backup.index("isSaving = false", backup.index("await clearOut(")) < follow < backup.index("await save(store,", follow)
+    lock = backup[backup.index("repeat {"):backup.index("guard let (locked, keyID, isNew) = lockedCopy else {")]
+    assert lock.index("let codeKeyID = self.codeKeyID") < lock.index("lockedFor = codeKeyID") < lock.index("BackupKeychain.current(")
+    assert lock.index("BackupLock.lockCopy(") < lock.index("} while codeKeyID != lockedFor")
+    # After that, one more backup follows once this one is done, by the same way as a tap: never in the background, and never
+    # by the save itself.
+    assert "self.codeKeyID" in lock and backup.count("save(store") == 0
+    assert "await saving?.value" in _body(BACKUPS, "func whenSaved(").split("\n")[0] and "saving = task" in backup
+    follow = _body(_code("RingSyncModel.swift"), "func backUpForCode(")
+    assert follow.index("await backups.whenSaved()") < follow.index("if backups.needsCopyForCode { backUpNow() }")
+    assert SECTION.count("ring.backUpForCode()") == 1 and VIEW.count("ring.backUpForCode()") == 1
+    needs = _body(BACKUPS, "var needsCopyForCode: Bool")
+    assert "state.lastBackupAt == nil || !lastCopyOpens(with: codeKeyID)" in needs, "also when none could be saved before"
+
+
+def test_a_missing_key_is_looked_for_again():
+    # The key of the saved code can come back through iCloud Keychain at any time.
+    assert "if !isDemo, codeKeyMissing { checkCodeKey() }" in _body(BACKUPS, "func backUpByItself(")
+    note = _body(BACKUPS, "func noteKey(")
+    assert note.index("checkCodeKey()") < note.index("guard state.keyID == nil"), "after a restore"
+    # What the look finds, a code that was typed or made, and a copy that was saved with its key each end "gone".
+    assert "codeKeyMissing = !held.contains { BackupLock.keyID($0) == id }" in _body(BACKUPS, "private func checkCodeKey()")
+    assert "codeKeyMissing = false" in _body(BACKUPS, "func useCode(")
+    saved = _body(BACKUPS, "private func save(")
+    assert saved.index("keep(state.recordingSuccess(") < saved.index("codeKeyMissing = false")
+
+
+def test_a_folder_that_changed_is_looked_into_again_before_anything_comes_back():
+    back = _body(RESTORE, "func bringBack(")
+    look = back.index("guard await folderIsAsSeen(for: copy) else {")
+    assert look < back.index("return look(saying: RestoreWording.folderChanged)") < back.index("ring.restorePhoneBackup(")
+    seen = _body(RESTORE, "private func folderIsAsSeen(")
+    assert "PhoneBackupFiles.lookAgain(bookmark: picked.bookmark, since: before, opened: opened)" in seen and "seen = now" in seen
+    # The folder is listed before the search, so what arrives in between counts as new.
+    reader = _code("BackupFolderReader.swift")
+    for start, step in (("static func newest(", ".newest()"), ("static func open(", ".open(backup)")):
+        body = _body(reader, start)
+        assert body.index("let listed = names(in: folder)") < body.index(step) < body.index("seen(folder, names: listed,")
+    # What can't be kept afterwards is said, also when no folder is gone on with.
+    assert back.index("} else if !kept {") < back.index("folderLine = RestoreWording.keyNotKept")
+    assert "case .failure(.notReadable): return RestoreWording.folderStillDownloading" in _body(BACKUPS, "func goOn(")

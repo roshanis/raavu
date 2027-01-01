@@ -158,7 +158,7 @@ def test_backups_hold_what_was_tapped_and_a_restore_only_adds_it():
         assert "SavedEntries." + call in body and "SleepTimes.fileName" in body, call
     # A copy from before they were damaged is not replaced, so the mark of it goes to the save and stays with its record.
     assert "written: written, damage: damage)" in backup and "damage: s.written.damage, keyID: keyID.hexText," in backup
-    assert "damage: $0.damage, stays: $0.stays)" in _body(model, "private var written: [WrittenCopy]")
+    assert "damage: copy.damage, stays: copy.stays)" in _body(model, "private static func written(")
     unread = backup[backup.index("catch is SavedEntries.Unreadable {"):]
     unread = unread[:unread.index("\n            } catch")]
     assert ".noEntries" in unread and "isSaving = false" in unread and unread.rstrip().endswith("return")

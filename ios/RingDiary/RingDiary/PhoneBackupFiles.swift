@@ -226,11 +226,12 @@ enum PhoneBackupFiles {
     }
 
     /// What iCloud says about one file in the folder: its size (nil when it is not there), whether an upload
-    /// error is set, and whether it is uploaded (nil when unknown, as in a folder that is not in iCloud).
+    /// error is set, whether it is uploaded (nil when unknown, as in a folder that is not in iCloud), and whether it is in iCloud.
     struct UploadState: Sendable {
         var bytes: Int64?
         var uploadError: Bool
         var isUploaded: Bool?
+        var isInCloud: Bool?
     }
 
     /// Reads the upload state of the folder's file `name`: resource values only, so nothing is downloaded
@@ -238,13 +239,13 @@ enum PhoneBackupFiles {
     static func upload(bookmark: Data, name: String) -> Outcome<UploadState> {
         withFolder(bookmark) { (folder: PhoneBackupFolderOnDisk) -> Result<UploadState, PhoneBackupProblem> in
             let file = folder.folder.appendingPathComponent(name, isDirectory: false)
-            let keys: Set<URLResourceKey> = [.fileSizeKey, .ubiquitousItemIsUploadedKey, .ubiquitousItemUploadingErrorKey]
+            let keys: Set<URLResourceKey> = [.fileSizeKey, .ubiquitousItemIsUploadedKey, .ubiquitousItemUploadingErrorKey, .isUbiquitousItemKey]
             guard let values = try? file.resourceValues(forKeys: keys) else {
-                return .success(UploadState(bytes: nil, uploadError: false, isUploaded: nil))
+                return .success(UploadState(bytes: nil, uploadError: false, isUploaded: nil, isInCloud: nil))
             }
             return .success(UploadState(bytes: values.fileSize.map { Int64($0) },
                                         uploadError: values.ubiquitousItemUploadingError != nil,
-                                        isUploaded: values.ubiquitousItemIsUploaded))
+                                        isUploaded: values.ubiquitousItemIsUploaded, isInCloud: values.isUbiquitousItem))
         }
     }
 
@@ -255,22 +256,22 @@ enum PhoneBackupFiles {
                      written: [WrittenCopy], damage: String) -> Outcome<PhoneBackupSaved> {
         withFolder(bookmark) { folder in
             PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
-                                 newFolder: UUID().uuidString, damage: damage, comparison: comparison(with: plain, changedSince: false))
+                                 newFolder: UUID().uuidString, damage: damage,
+                                 comparison: PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(), sealer: AESGCMBackupSealer(),
+                                                                   filesHeld: { BackupEntries.holdsAll(of: $0, in: $1, changedSince: false) }))
         }
     }
 
-    /// With "Back up once a day" on, once `saved` is on record: this install's own old copies go (`PhoneBackupClearing`).
-    static func clearOut(after saved: PhoneBackupSaved, plain: PhoneBackupCopy, day: RingDay, bookmark: Data, owner: String,
-                         written: [WrittenCopy], damage: String) -> Outcome<PhoneBackupClearing.Cleared> {
+    /// With "Back up once a day" on, once a new copy is on record: this install's own old copies go, for the sake of `keeper`, the
+    /// copy from before that one (`PhoneBackupClearing`). `snapshot`: the new copy, whose temporary folder takes the private ones.
+    static func clearOut(keeper: WrittenCopy, today: RingDay, snapshot: PhoneBackupCopy, bookmark: Data, owner: String,
+                         written: [WrittenCopy]) -> Outcome<PhoneBackupClearing.Cleared> {
         withFolder(bookmark) { folder in
-            .success(PhoneBackupClearing.run(in: folder, after: saved, owner: owner, written: written, today: day, damage: damage,
-                                             comparison: comparison(with: plain, changedSince: true)))
+            .success(PhoneBackupClearing.run(in: folder, keeper: keeper, owner: owner, written: written, today: today,
+                                             work: URL(fileURLWithPath: snapshot.path).deletingLastPathComponent(),
+                                             keys: BackupKeychain.all(), sealer: AESGCMBackupSealer(),
+                                             filesHeld: { BackupEntries.holdsAll(of: $0, in: $1, changedSince: true) }))
         }
-    }
-
-    private static func comparison(with plain: PhoneBackupCopy, changedSince: Bool) -> PhoneBackupComparison {
-        PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(), sealer: AESGCMBackupSealer(),
-                              filesHeld: { BackupEntries.holdsAll(of: $0, in: $1, changedSince: changedSince) })
     }
 
     /// Removes the snapshot's folder, which `PhoneRingStore.writeBackup` made in the app's own temporary

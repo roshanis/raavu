@@ -52,9 +52,9 @@ enum BackupKeychain {
     }
 
     /// The key new copies are locked with (`BackupKeyChoice`), or a new one, made and kept now.
-    static func current(codeKeyID: Data?, lastKeyID: Data?) -> Current {
+    static func current(codeKeyID: Data?, inUse: [Data]) -> Current {
         guard let held = try? read() else { return .unavailable }
-        switch BackupKeyChoice.forNewCopy(held: held, codeKeyID: codeKeyID, lastKeyID: lastKeyID) {
+        switch BackupKeyChoice.forNewCopy(held: held, codeKeyID: codeKeyID, inUse: inUse) {
         case .use(let key): return .key(key, isNew: false)
         case .codeKeyMissing: return .codeKeyMissing
         case .makeNew:

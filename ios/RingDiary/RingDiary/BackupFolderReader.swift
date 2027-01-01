@@ -76,28 +76,45 @@ extension PhoneBackupFiles {
     /// `typed`: the keys of the codes the person has typed, which aren't in the keychain yet.
     static func newest(bookmark: Data, work: URL, typed: [Data], stop: StopSign) -> Outcome<Looked<PhoneBackupSearch.Found>> {
         withFolder(bookmark) { folder in
+            let listed = names(in: folder)
             guard let found = try? search(folder, work: work, typed: typed, stop: stop).newest() else { return .failure(.noAccess) }
-            return .success(Looked(found: found, marker: found.opened == nil ? .notDownloaded : marker(in: folder)))
+            return .success(Looked(found: found, folder: seen(folder, names: listed, opened: found.opened != nil)))
         }
     }
 
     static func open(_ backup: FoundBackup, bookmark: Data, work: URL, typed: [Data],
                      stop: StopSign) -> Outcome<Looked<Result<PhoneBackupSearch.Opened, PhoneBackupLook.Problem>>> {
         withFolder(bookmark) { folder in
+            let listed = names(in: folder)
             let opened = search(folder, work: work, typed: typed, stop: stop).open(backup)
-            return .success(Looked(found: opened, marker: (try? opened.get()) == nil ? .notDownloaded : marker(in: folder)))
+            return .success(Looked(found: opened, folder: seen(folder, names: listed, opened: (try? opened.get()) != nil)))
         }
     }
 
-    /// What a look into the folder gave, and whose folder it was then: only that one is taken over (`adopt`).
+    /// What a look into the folder gave, and how the folder was then: `lookAgain` and `adopt` go by that.
     struct Looked<Value: Sendable>: Sendable {
         let found: Value
-        let marker: PhoneBackupFolder.MarkerRead
+        let folder: PhoneBackupAdoption.Seen
     }
 
-    private static func marker(in folder: PhoneBackupFolderOnDisk) -> PhoneBackupFolder.MarkerRead {
-        guard let listing = try? folder.list() else { return .notDownloaded }
-        return folder.readMarker(listed: listing.map(\.name))
+    /// Listed before the search, so a backup that arrives during it counts as a new one.
+    private static func names(in folder: PhoneBackupFolderOnDisk) -> [String] { ((try? folder.list()) ?? []).map(\.name) }
+
+    /// The marker counts only when a copy opened; it can take half a minute to arrive.
+    private static func seen(_ folder: PhoneBackupFolderOnDisk, names: [String], opened: Bool) -> PhoneBackupAdoption.Seen {
+        .init(marker: opened ? folder.readMarker(listed: names) : .notDownloaded, names: names)
+    }
+
+    /// Right before the history in `opened` comes back: nil when the folder changed since `seen` (RingStore's
+    /// `PhoneBackupAdoption.lookAgain`). One that can't be opened now changes nothing.
+    static func lookAgain(bookmark: Data, since seen: PhoneBackupAdoption.Seen, opened: PhoneBackupSearch.Opened) -> PhoneBackupAdoption.Seen? {
+        let looked = withFolder(bookmark) { folder in
+            .success(PhoneBackupAdoption.lookAgain(folder, since: seen, opened: opened.backup.fileName, digest: opened.look.fileSHA256))
+        }.result
+        switch looked {
+        case .success(let now): return now
+        case .failure: return seen
+        }
     }
 
     /// Makes an earlier install's folder this install's, after the person said that its history is theirs (RingStore's

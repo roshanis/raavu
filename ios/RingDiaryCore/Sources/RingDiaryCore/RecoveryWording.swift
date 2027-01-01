@@ -83,9 +83,9 @@ public enum RestoreWording {
 
     public static let noAccess = "Raavu can't open that folder. Choose it again."
     public static let noneFound = "There are no Raavu backups in that folder. Their names start with ring-phone-."
-    /// None opened. Raavu tries the newest `tried` of the folder's `all`; the others are in "Choose another backup".
+    /// None opened. Raavu looks at the newest `tried` of the folder's `all`, and some of these may not be downloaded.
     public static func noneOpened(tried: Int, of all: Int) -> String {
-        tried < all ? "Raavu tried the newest \(tried) of the \(all) backups in that folder, and none of them could be opened."
+        tried < all ? "None of the newest \(tried) of the \(all) backups in that folder could be opened."
             : all == 1 ? "The one backup in that folder couldn't be opened." : "None of the \(all) backups in that folder could be opened."
     }
 
@@ -95,7 +95,7 @@ public enum RestoreWording {
     public static let code =
         "The key for these backups isn't on this iPhone, so nothing was changed. Type the recovery code you saved with them."
     public static let codeWait =
-        "On the same Apple account, with iCloud Keychain on, the key can also arrive by itself. That can take a few minutes. Backups from before Raavu 0.7.6 have no code, so they need the key. Without the key or the code, nobody can open these backups."
+        "On the same Apple account, with iCloud Keychain on, the key can also arrive by itself. That can take a few minutes. Locked backups from before Raavu 0.7.6 have no code, so they need the key. Without the key or the code, nobody can open these backups."
     public static let open = "Open my backups"
     public static let lookAgain = "Look again"
 
@@ -120,7 +120,7 @@ public enum RestoreWording {
     /// The newer copies that didn't open, above an older one that did: `first` is the newest of them.
     public static func newerFailed(_ count: Int, newest first: String, _ problem: Problem, locale: Locale = .current) -> String {
         (count == 1 ? "A newer backup, saved \(date(first, locale)), couldn't be opened. "
-                    : "\(count) newer backups couldn't be opened, the newest saved \(date(first, locale)). ") + text(problem)
+                    : "\(count) newer backups couldn't be opened, the newest saved \(date(first, locale)). ") + text(problem) + " Nothing was changed."
     }
 
     /// Why one copy can't be opened (RingKit's `PhoneBackupLook.Problem`).
@@ -152,6 +152,13 @@ public enum RestoreWording {
     }
     /// After the restore, when the folder couldn't be taken over. `why` is the folder's own line.
     public static func folderNotKept(_ why: String) -> String { "Raavu doesn't save new backups in that folder. \(why)" }
+    /// The same, when iCloud hasn't brought its marker or today's copy.
+    public static let folderStillDownloading =
+        folderNotKept("It is still downloading from iCloud. To use it, choose it again later in Ring tab > Settings > Your backups.")
+    /// After "Yes, bring it back", before anything was added: another phone saved there while the page was open.
+    public static let folderChanged = "Another backup was just saved in that folder, so nothing was added yet. Check the dates again."
+    /// After the restore, when the keychain didn't take the key of the code that was typed, and no folder is gone on with.
+    public static let keyNotKept = "Raavu couldn't keep the key of your recovery code, so new backups won't open with that code."
     /// After the restore, when the folder is this phone's now and its first copy isn't in it.
     public static func firstCopyMissing(_ why: String?) -> String {
         "New backups go into that folder from now on, but the first one isn't there yet. "

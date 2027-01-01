@@ -50,7 +50,7 @@ final class RecoveryCodeModel: ObservableObject {
         case .first: break
         }
         guard let held = await SummaryModel.runBlockingIO({ try? BackupKeychain.read() }) else { return fail(RecoveryCodeWording.notKept) }
-        switch BackupKeyChoice.forNewCopy(held: held, codeKeyID: backups.codeKeyID, lastKeyID: backups.lastKeyID) {
+        switch BackupKeyChoice.forNewCopy(held: held, codeKeyID: backups.codeKeyID, inUse: backups.keysInUse) {
         case .use(let key):
             guard let code = BackupRecoveryCode(key: key) else {
                 // A key from before 0.7.6 has no code. The new code brings a key of its own, once it is saved.
