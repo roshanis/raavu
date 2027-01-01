@@ -16,6 +16,9 @@ struct FlockView: View {
     /// The picture's width over its height, about: a wide one gives the loose flock more room.
     var wide: Double = 1.3
 
+    /// Also in Low Power Mode: where they stand for something that is going on, and held still would look as if it had stopped.
+    var fliesInLowPower = false
+
     @State private var drawn = Drawn()
     @State private var goes = false
     @State private var done = false
@@ -26,7 +29,7 @@ struct FlockView: View {
     @Environment(\.appCovered) private var appCovered
 
     var body: some View {
-        let motion = Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow,
+        let motion = Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow && !fliesInLowPower,
                                   seen: inSight && scenePhase == .active && !appCovered, done: done)
         // Still pictures show what the birds are on their way to.
         let gathering = motion == .still ? gathers : goes

@@ -267,6 +267,16 @@ final class FirstSetupTests: XCTestCase {
         }
     }
 
+    /// Before the first ring: what a wrong tap would do, to both people, and the way out.
+    func testTheQuestionBeforeTheFirstRing() {
+        for words in ["can't tell whose ring", "read their data as yours", "change their ring's settings", "Tap Cancel", "away from other rings"] {
+            XCTAssertTrue(FirstSetup.firstRing.contains(words), words)
+        }
+        XCTAssertTrue(FirstSetup.keepClose.contains("other rings away"))
+        // iOS keeps a wrongly chosen ring paired, also after Raavu's data is deleted.
+        XCTAssertTrue(FirstSetup.chooseAnotherNote.contains("Forget This Device"))
+    }
+
     func testARingThatIsNotKnownToBeAnR09IsMarked() {
         for name in ["R09_TEST", " r09_test", "COLMI R09_TEST"] { XCTAssertNil(FirstSetup.modelNote(name), name) }
         for name in ["R02_TEST", "R10_TEST", "Ring", "COLMI Ringlight"] { XCTAssertEqual(FirstSetup.modelNote(name), FirstSetup.otherModel, name) }
@@ -285,7 +295,7 @@ final class FirstSetupTests: XCTestCase {
     func testTheWords() {
         var texts = [FirstSetup.promise, FirstSetup.supported, FirstSetup.changesTitle, FirstSetup.pairing, FirstSetup.done,
                      FirstSetup.laterSyncRunning, FirstSetup.question, FirstSetup.yes, FirstSetup.no, FirstSetup.onlyYours, FirstSetup.openSettings,
-                     FirstSetup.keepSaved, FirstSetup.beforeTheSearch, FirstSetup.pairedFirst, FirstSetup.keepClose, FirstSetup.allowBluetooth, FirstSetup.allowBluetoothHow, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame]
+                     FirstSetup.keepSaved, FirstSetup.beforeTheSearch, FirstSetup.pairedFirst, FirstSetup.keepClose, FirstSetup.allowBluetooth, FirstSetup.allowBluetoothHow, FirstSetup.openWithoutRing, FirstSetup.haveRing, FirstSetup.FirstSync.unfinished, FirstSetup.partial, FirstSetup.canContinue, FirstSetup.unknownModel, FirstSetup.sameNamesNote, FirstSetup.looksTheSame, FirstSetup.firstRingTitle, FirstSetup.firstRing, FirstSetup.firstRingYes]
         texts += FirstSetup.steps
         texts += RingWording.firstSyncChanges(.standard) + FirstSetup.changes(.standard)
         texts += FirstSetup.RingPhase.allCases.map(\.title)

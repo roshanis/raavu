@@ -198,7 +198,7 @@ DEMO="" shot 01-setup
 # Its next screens, with a made-up ring (RingSyncModel.loadDemoSetup).
 for look in light dark; do
   xcrun simctl ui "$UDID" appearance "$look"
-  for page in ready looking nothing refused ring another lookalikes connecting failed syncing unfinished clock-pending settings-pending synced example tour tour-2 tour-3 tour-4 tour-5 today-no-ring today-first-day; do
+  for page in ready looking nothing refused ring mine another lookalikes connecting failed syncing unfinished clock-pending settings-pending synced example tour tour-2 tour-3 tour-4 tour-5 today-no-ring today-first-day; do
     DEMO="" SIMCTL_CHILD_RING_DIARY_DEMO_SETUP="$page" shot "01-setup-$page-$look"
   done
 done

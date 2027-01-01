@@ -692,7 +692,8 @@ final class RingSyncModel: ObservableObject {
     }
 
     private func showFound(_ found: [RingCandidate], pin: RingPin?) {
-        candidates = found
+        // In setup a saved ring is there again only because the person asked for another one.
+        candidates = setupStep == .ring ? RingCandidate.chosenLast(found, pin: pin) : found
         searched = true
         // Two or more listed rings that could be the chosen one: name them, never guess. Not while one of them can't
         // be tapped yet: the line above the list then says what to do.
@@ -710,13 +711,13 @@ final class RingSyncModel: ObservableObject {
     /// The person tapped a ring: connects to it, and only once it has answered keeps it as their ring and
     /// starts the first sync over the same connection. Until then the ring chosen before stays, with all that
     /// is known about it; a ring that can't be reached leaves everything as it was and says so. A ring
-    /// that can't be shown to be the ring chosen before is tried only with `confirmed`; without it the Ring
-    /// tab asks first.
+    /// that can't be shown to be the ring chosen before, and the first ring of all, is tried only with
+    /// `confirmed`; without it the app asks first.
     func choose(_ candidate: RingCandidate, confirmed: Bool = false) {
         guard let link, !isFinding, syncTask == nil, !exclusiveLinkUse else { return }
         guard !DeleteAllRun.shared.blocksWork, !mustBeAlone(candidate) else { return }
         let nextPin: RingPin
-        switch RingPin.choice(candidate, current: pinStore.load()) {
+        switch RingPin.firstAsking(candidate, current: pinStore.load()) {
         case .pin(let pin): nextPin = pin
         case .confirm(let pin):
             guard confirmed else {
@@ -2167,6 +2168,10 @@ final class RingSyncModel: ObservableObject {
         case "ring":
             searched = true
             candidates = [sample, RingCandidate(peripheralID: UUID(), address: nil, name: "R02 sample", rssi: -70)]
+        case "mine":   // the question after a tap on the first ring
+            searched = true
+            candidates = [sample]
+            confirming = sample
         case "connecting":
             isFinding = true
             connectingTo = sample

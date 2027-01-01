@@ -128,7 +128,7 @@ private struct SetupBirds: View {
 
     var body: some View {
         if !typeSize.isAccessibilitySize {
-            FlockView(shape: .ring, colors: colors, gathers: birds == .ring, wide: 1.7)
+            FlockView(shape: .ring, colors: colors, gathers: birds == .ring, wide: 1.7, fliesInLowPower: true)
                 .frame(maxWidth: .infinity)
                 .containerRelativeFrame(.vertical) { height, _ in min(max(height * 0.34, 110), 220) }
         }

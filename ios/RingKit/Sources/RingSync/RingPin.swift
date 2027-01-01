@@ -142,6 +142,14 @@ public struct RingCandidate: Hashable, Sendable, Identifiable {
         }
         return out
     }
+
+    /// `list` with the rings that are `pin`'s at its end, for a person who asked for another ring: a wrongly chosen ring is
+    /// paired by then, and would stand first again.
+    public static func chosenLast(_ list: [RingCandidate], pin: RingPin?) -> [RingCandidate] {
+        guard let pin else { return list }
+        let isChosen = { (ring: RingCandidate) in pin.isRing(address: ring.address, peripheralID: ring.peripheralID) }
+        return list.filter { !isChosen($0) } + list.filter(isChosen)
+    }
 }
 
 /// What picking a ring from the list does (`RingPin.choice(_:current:)`).
@@ -275,6 +283,14 @@ public struct RingPin: Hashable, Sendable, Codable {
             if pin.address == nil { pin.address = current.address }
         }
         return .pin(pin)
+    }
+
+    /// `choice`, asking before the first ring too: with no ring chosen before, nothing shows whose ring `candidate` is,
+    /// and every ring in reach is in the list.
+    public static func firstAsking(_ candidate: RingCandidate, current: RingPin?) -> RingChoice {
+        let choice = choice(candidate, current: current)
+        if current == nil, case .pin(let pin) = choice { return .confirm(pin) }
+        return choice
     }
 
     /// Whether picking `candidate` needs the person to confirm first (`choice` gives `.confirm`): Choose my

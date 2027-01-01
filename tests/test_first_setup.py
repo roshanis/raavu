@@ -240,9 +240,38 @@ def test_the_starlings_follow_the_rule_and_never_take_the_words_room():
     assert "SetupMark()" in _view("SetupQuestion")
 
 
+def test_the_rings_screen_keeps_its_birds_moving_in_low_power_mode():
+    """A friend's first setup in Low Power Mode (31 December 2026): the birds stood still and the search looked stuck."""
+    view = (APP / "FlockView.swift").read_text(encoding="utf-8")
+    assert "var fliesInLowPower = false" in view
+    assert "fliesInLowPower: true" in _view("SetupBirds")
+    users = [p.name for p in APP.glob("*.swift") if "fliesInLowPower: true" in p.read_text(encoding="utf-8")]
+    assert users == ["SetupView.swift"] and SETUP.count("fliesInLowPower: true") == 1
+
+
+def test_the_first_ring_is_asked_about_before_it_is_connected_to():
+    """The same setup, with two other people's rings in reach. The rule is RingSyncPartsTests' (Swift)."""
+    choose = _func("func choose(_ candidate")
+    assert "switch RingPin.firstAsking(candidate, current: pinStore.load()) {" in choose and "RingPin.choice(" not in MODEL
+    asks = choose.index("guard confirmed else {")
+    assert asks < choose.index("confirming = candidate") < choose.index("RingTryout.choose(")
+    section = (APP / "RingSettingsSection.swift").read_text(encoding="utf-8")
+    question = section[section.index("private struct AnotherRingQuestion"):section.index("func asksBeforeAnotherRing()")]
+    assert "let isFirst = !ring.hasRing" in question
+    for first, later in (("firstRingTitle", "confirmOtherRingTitle"), ("firstRingYes", "useThisRing"), ("firstRing", "confirmOtherRing")):
+        assert f"isFirst ? FirstSetup.{first} : RingWording.{later}" in question
+    # Both lists ask, and only the question's own button says yes.
+    assert ".asksBeforeAnotherRing()" in _view("SetupRing") and section.count(".asksBeforeAnotherRing()") == 1
+    assert sum(p.read_text(encoding="utf-8").count("confirmed: true") for p in APP.glob("*.swift")) == 1
+
+
+def test_another_ring_does_not_start_with_the_one_that_is_saved():
+    assert "candidates = setupStep == .ring ? RingCandidate.chosenLast(found, pin: pin) : found" in _func("private func showFound(")
+
+
 def test_the_flock_stops_when_nobody_sees_it_and_is_hidden_from_voiceover():
     view = (APP / "FlockView.swift").read_text(encoding="utf-8")
-    assert "Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow," in view
+    assert "Flock.motion(reduceMotion: reduceMotion, lowPower: PowerMode.shared.isLow && !fliesInLowPower," in view
     assert "seen: inSight && scenePhase == .active && !appCovered, done: done)" in view
     # A shape that stands already when the screen opens is drawn once.
     assert "let stands = gathers && (fresh ? fliesFirst <= 0 : goes && done)" in view
@@ -258,7 +287,7 @@ def test_the_flock_stops_when_nobody_sees_it_and_is_hidden_from_voiceover():
 
 def test_every_setup_screen_has_a_picture():
     shots = (ROOT / "tools/ios_screenshots.sh").read_text(encoding="utf-8")
-    pages = "ready looking nothing refused ring another lookalikes connecting failed syncing unfinished clock-pending " \
+    pages = "ready looking nothing refused ring mine another lookalikes connecting failed syncing unfinished clock-pending " \
             "settings-pending synced example tour tour-2 tour-3 tour-4 tour-5 today-no-ring today-first-day"
     assert f"for page in {pages}; do" in shots
     demo = MODEL[MODEL.index("private func loadDemoSetup("):]

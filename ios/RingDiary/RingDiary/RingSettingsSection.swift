@@ -44,21 +44,22 @@ struct WearingPage: View {
     }
 }
 
-/// The question before a ring that may not be the one chosen before is tried ("Use this ring?"): on the Ring tab, and in
-/// the first setup after "Choose another ring".
+/// The question before a tapped ring is tried, on the Ring tab and in the first setup: "Is this your ring?" for the first
+/// one, "Use this ring?" for one that may not be the ring chosen before.
 private struct AnotherRingQuestion: ViewModifier {
     @EnvironmentObject var ring: RingSyncModel
 
     func body(content: Content) -> some View {
+        let isFirst = !ring.hasRing
         content
-            .confirmationDialog(RingWording.confirmOtherRingTitle,
+            .confirmationDialog(isFirst ? FirstSetup.firstRingTitle : RingWording.confirmOtherRingTitle,
                                 isPresented: Binding(get: { ring.confirming != nil },
                                                      set: { if !$0 { ring.cancelChoosing() } }),
                                 titleVisibility: .visible, presenting: ring.confirming) { candidate in
-                Button(RingWording.useThisRing) { ring.choose(candidate, confirmed: true) }
+                Button(isFirst ? FirstSetup.firstRingYes : RingWording.useThisRing) { ring.choose(candidate, confirmed: true) }
                 Button("Cancel", role: .cancel) { ring.cancelChoosing() }
             } message: { _ in
-                Text(RingWording.confirmOtherRing)
+                Text(isFirst ? FirstSetup.firstRing : RingWording.confirmOtherRing)
             }
     }
 }
