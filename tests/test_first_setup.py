@@ -231,7 +231,7 @@ def test_the_starlings_follow_the_rule_and_never_take_the_words_room():
     birds = ring.index("if let birds = FirstSetup.birds(phase, sync: ring.firstSync) {")
     assert ring.index("SetupTitle(") < ring.index("SetupProblem(") < birds < ring.index("switch phase {")
     assert SETUP.count("SetupBirds(") == 1 and "gathers: birds == .ring" in _view("SetupBirds")
-    # One view from the tap on the ring to the end of its first sync, so the same birds go on.
+    # One view from connecting to the ring to the end of its first sync, so the same birds go on.
     assert "let dark = phase == .connecting || phase == .saved" in ring and ".preferredColorScheme(dark ? .dark : nil)" in ring
     # At accessibility text sizes the drawn mark on the first screen, and no birds on the ring's.
     mark = _view("SetupMark")

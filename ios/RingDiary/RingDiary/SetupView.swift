@@ -119,7 +119,7 @@ private struct SetupMark: View {
     }
 }
 
-/// The flock under the title of the ring's screen (`FirstSetup.birds`). The same birds go on from the tap on the ring to the
+/// The flock under the title of the ring's screen (`FirstSetup.birds`). The same birds go on from connecting to the ring to the
 /// end of its first sync.
 private struct SetupBirds: View {
     let birds: FirstSetup.Birds
@@ -146,7 +146,7 @@ private struct SetupRing: View {
         // Without Bluetooth no search can work, so the way to allow it is there (after a sync: `SetupFirstSync`).
         let settings = ring.choiceMessage == RingWording.bluetoothNotAllowed ? URL(string: UIApplication.openSettingsURLString) : nil
         let refused = phase == .ready && settings != nil
-        // From the tap on the ring to its first sync the page is deep green, also on a phone in light mode.
+        // From connecting to the ring to the end of its first sync the page is deep green, also on a phone in light mode.
         let dark = phase == .connecting || phase == .saved
         SetupPage(back: saved || ring.isFinding ? nil : { ring.backToQuestion() }) {
             VStack(alignment: .leading, spacing: Space.s) {

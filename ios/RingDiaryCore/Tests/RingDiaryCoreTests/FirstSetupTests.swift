@@ -269,7 +269,7 @@ final class FirstSetupTests: XCTestCase {
 
     /// Before the first ring: what a wrong tap would do, to both people, and the way out.
     func testTheQuestionBeforeTheFirstRing() {
-        for words in ["can't tell whose ring", "read their data as yours", "change their ring's settings", "Tap Cancel", "away from other rings"] {
+        for words in ["can't tell whose ring", "read their data as yours", "could change their ring's settings", "Tap Cancel", "away from other rings"] {
             XCTAssertTrue(FirstSetup.firstRing.contains(words), words)
         }
         XCTAssertTrue(FirstSetup.keepClose.contains("other rings away"))

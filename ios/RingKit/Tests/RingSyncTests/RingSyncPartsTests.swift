@@ -502,6 +502,12 @@ final class PairedRingPinTests: XCTestCase {
         XCTAssertEqual(RingCandidate.chosenLast(list, pin: wrong.pin), [near, far, wrong])
         XCTAssertEqual(RingCandidate.chosenLast(list, pin: near.pin), [wrong, far, near])
         XCTAssertEqual(RingCandidate.chosenLast(list, pin: nil), list)
+        // Another device with the saved ring's address isn't surely that ring: it stays ahead of it, behind the others.
+        let copy = ring(address, -60)
+        XCTAssertEqual(RingCandidate.chosenLast([wrong, copy, far], pin: RingPin(address: address, peripheralID: wrong.peripheralID)),
+                       [far, copy, wrong])
+        // A pin with only an address still moves its ring.
+        XCTAssertEqual(RingCandidate.chosenLast([near, far], pin: RingPin(address: address)), [far, near])
         XCTAssertEqual(RingCandidate.chosenLast(list, pin: RingPin(address: nil, peripheralID: UUID())), list)
     }
 

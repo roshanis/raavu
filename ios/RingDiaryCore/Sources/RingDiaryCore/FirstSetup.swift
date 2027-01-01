@@ -124,11 +124,11 @@ public enum FirstSetup {
         "Tap \(RingPhase.ready.search ?? ""). If your iPhone asks, allow Bluetooth.",
     ]
 
-    /// What a tap does, before the search and right above the rings that were found, on every way to them. In full it stands
+    /// What connecting to a ring does, before the search and right above the rings that were found, on every way to them. In full it stands
     /// under the rings (`changes`), also for a ring that records already.
-    public static let changesInShort = "Raavu adds its readings to yours, changes what it records and can set its clock."
+    public static let changesInShort = "Raavu then adds its readings to yours, can change what it records and can set its clock."
     public static let beforeTheSearch = "Next you tap your ring in a list. " + changesInShort
-    public static let changesTitle = "When you tap your ring, Raavu:"
+    public static let changesTitle = "When Raavu connects to your ring, it:"
     public static func changes(_ prefs: RingLoggingPreferences) -> [String] {
         let records = ["heart rate"] + (prefs.stressEnabled ? ["stress"] : []) + (prefs.spo2Enabled ? ["blood oxygen"] : [])
         return [
@@ -141,10 +141,10 @@ public enum FirstSetup {
     /// Over the rings that were found, also when it is only one.
     public static let onlyYours = "Tap only your own ring. " + changesInShort
     /// The question before the first ring is connected to, in setup and on the Ring tab. Nothing in what a ring sends says
-    /// whose it is, and a tap on somebody else's would read their history and change their ring.
+    /// whose it is, and a tap on somebody else's would read their history and could change what it records.
     public static let firstRingTitle = "Is this your ring?"
     public static let firstRing =
-        "Raavu can't tell whose ring this is. If it's someone else's, Raavu would read their data as yours and change their ring's settings. "
+        "Raavu can't tell whose ring this is. If it's someone else's, Raavu would read their data as yours and could change their ring's settings. "
         + "Not sure? Tap Cancel, take your ring away from other rings and look again."
     public static let firstRingYes = "Yes, it's mine"
     /// While the search runs.
