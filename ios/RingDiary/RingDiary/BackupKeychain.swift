@@ -29,18 +29,22 @@ enum BackupKeychain {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return [] }
         guard status == errSecSuccess, let items = result as? [[String: Any]] else { throw NotReadable() }
-        return items
+        let keys = items
             .sorted { ($0[kSecAttrCreationDate as String] as? Date ?? .distantPast)
                     > ($1[kSecAttrCreationDate as String] as? Date ?? .distantPast) }
             .compactMap { $0[kSecValueData as String] as? Data }
             .filter { $0.count == 32 }
+        // There are items, and none can be used: a new key must not take their place.
+        if keys.isEmpty, !items.isEmpty { throw NotReadable() }
+        return keys
     }
 
     /// The same, for opening a copy: none when the keychain can't be read.
     static func all() -> [Data] { (try? read()) ?? [] }
 
     enum Current: Sendable {
-        case key(Data)
+        /// `isNew`: it was made just now.
+        case key(Data, isNew: Bool)
         /// The key of the code the person saved is gone (`BackupKeyChoice.codeKeyMissing`).
         case codeKeyMissing
         /// The keychain can't be read or written now.
@@ -48,14 +52,14 @@ enum BackupKeychain {
     }
 
     /// The key new copies are locked with (`BackupKeyChoice`), or a new one, made and kept now.
-    static func current(codeKeyID: Data?) -> Current {
+    static func current(codeKeyID: Data?, lastKeyID: Data?) -> Current {
         guard let held = try? read() else { return .unavailable }
-        switch BackupKeyChoice.forNewCopy(held: held, codeKeyID: codeKeyID) {
-        case .use(let key): return .key(key)
+        switch BackupKeyChoice.forNewCopy(held: held, codeKeyID: codeKeyID, lastKeyID: lastKeyID) {
+        case .use(let key): return .key(key, isNew: false)
         case .codeKeyMissing: return .codeKeyMissing
         case .makeNew:
             let key = BackupRecoveryCode.new().key
-            return keep(key) ? .key(key) : .unavailable
+            return keep(key) ? .key(key, isNew: true) : .unavailable
         }
     }
 
@@ -77,4 +81,11 @@ enum BackupKeychain {
 
 extension Data {
     var hexText: String { map { String(format: "%02x", $0) }.joined() }
+
+    /// Nil unless `hexText` is what the line above gives.
+    init?(hexText: String) {
+        let digits = hexText.compactMap(\.hexDigitValue)
+        guard digits.count == hexText.count, digits.count % 2 == 0 else { return nil }
+        self.init(stride(from: 0, to: digits.count, by: 2).map { UInt8(digits[$0] * 16 + digits[$0 + 1]) })
+    }
 }

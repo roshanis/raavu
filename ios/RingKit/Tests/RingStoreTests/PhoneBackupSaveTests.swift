@@ -113,9 +113,10 @@ final class DirectoryFolder: PhoneBackupFolderAccess {
 
     func isOnThisPhone(_ name: String) -> Bool { exists(name) && !onlyInTheCloud.contains(name) }
 
-    func remove(_ name: String, expecting digest: String) throws {
+    func remove(_ name: String, expecting digest: String, while keeper: String, has keeperDigest: String) throws {
         try beforeRemove?()
         guard exists(name) else { throw Refused() }
+        guard (try? PhoneBackupSave.fileDigest(at: file(keeper))) == keeperDigest else { throw PhoneBackupKeeperChanged() }
         guard try PhoneBackupSave.fileDigest(at: file(name)) == digest else { throw PhoneBackupFileChanged() }
         try FileManager.default.removeItem(at: file(name))
         changes.append("remove \(name)")

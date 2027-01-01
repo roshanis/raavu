@@ -24,7 +24,7 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         public var damage: String?
         /// The id of the key that locked it, in hex. Absent on records from before 0.7.6.
         public var keyID: String?
-        /// True for a copy that is never cleared out (`WrittenCopy.stays`). Absent otherwise.
+        /// True for a copy that is never replaced or cleared out (`WrittenCopy.stays`). Absent otherwise.
         public var stays: Bool?
 
         public init(folder: String, day: String, bytes: Int64, contentSHA256: String? = nil, fileSHA256: String? = nil,
@@ -46,23 +46,28 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
     public var lastFailureAt: Date?
     /// When the folder in use was chosen.
     public var chosenAt: Date?
-    /// The copies this install wrote, in every folder it used, oldest day first.
+    /// The copies this install wrote, in every folder it used, oldest day first. Also the ones it found in an earlier install's
+    /// folder and has to leave alone (`recordingAdopted`).
     public var written: [Copy]
+    /// The id of the key in use, in hex: of the last copy saved, or of the one that was brought back. Without a saved recovery
+    /// code the next copy is locked with it too (RingKit's `BackupKeyChoice`).
+    public var keyID: String?
 
     /// At most this many copies are remembered; the oldest days go first.
     public static let maxWritten = 400
 
     public init(lastBackupAt: Date? = nil, lastBackupDay: String? = nil, lastFailureAt: Date? = nil,
-                chosenAt: Date? = nil, written: [Copy] = []) {
+                chosenAt: Date? = nil, written: [Copy] = [], keyID: String? = nil) {
         self.lastBackupAt = lastBackupAt
         self.lastBackupDay = lastBackupDay
         self.lastFailureAt = lastFailureAt
         self.chosenAt = chosenAt
         self.written = written
+        self.keyID = keyID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case lastBackupAt, lastBackupDay, lastFailureAt, chosenAt, written
+        case lastBackupAt, lastBackupDay, lastFailureAt, chosenAt, written, keyID
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,6 +77,7 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         lastFailureAt = try c.decodeIfPresent(Date.self, forKey: .lastFailureAt)
         chosenAt = try c.decodeIfPresent(Date.self, forKey: .chosenAt)
         written = try c.decodeIfPresent([Copy].self, forKey: .written) ?? []
+        keyID = try c.decodeIfPresent(String.self, forKey: .keyID)
     }
 
     /// The stored state; an empty state when nothing is stored or it does not decode.
@@ -94,6 +100,7 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         next.lastBackupAt = at
         next.lastBackupDay = day
         next.lastFailureAt = nil
+        next.keyID = copy.keyID ?? keyID
         next.written.removeAll { $0.folder == copy.folder && $0.day == copy.day }
         next.written.append(copy)
         if next.written.count > Self.maxWritten {
@@ -131,16 +138,17 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         return next
     }
 
-    /// An earlier install's folder was taken over at `at`, after the person opened `copy` in it and said that it is theirs.
-    /// The record of that file lets today's backup look into it like into one of its own, and only then replace it
-    /// (RingKit's `PhoneBackupSave`).
-    public func recordingAdopted(at: Date, copy: Copy?) -> PhoneBackupState {
+    /// An earlier install's folder was taken over at `at`, after the person brought back a copy in it. `todays` is the copy of
+    /// today that it already holds. This phone didn't make that one, so it stays: it is on record so that this phone's own copy
+    /// of today can set it aside (RingKit's `PhoneBackupSave`). `keyID` is the key that opened the copy they brought back:
+    /// theirs, whatever newer one another phone added.
+    public func recordingAdopted(at: Date, todays: Copy?, keyID: String?) -> PhoneBackupState {
         var next = recordingChosen(at: at)
-        if let copy {
-            next.written.removeAll { $0.folder == copy.folder && $0.day == copy.day }
-            next.written.append(copy)
+        next.keyID = keyID ?? self.keyID
+        if let todays {
+            next.written.removeAll { $0.folder == todays.folder && $0.day == todays.day }
+            next.written.append(todays)
         }
-        // This phone didn't make it, and the history on it comes from a restore.
         return next.recordingRestore()
     }
 
@@ -156,7 +164,7 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
     }
 
     /// A backup was restored on this phone, whatever became of it. From here on its answers can be older than those in the
-    /// copies written so far, so none of these is ever cleared out.
+    /// copies written so far, so none of these is ever replaced or cleared out.
     public func recordingRestore() -> PhoneBackupState {
         var next = self
         for i in next.written.indices { next.written[i].stays = true }
@@ -200,14 +208,19 @@ public enum PhoneBackupPolicy {
     public static let pauseAfterFailure: TimeInterval = 3600
 
     /// Whether a backup may run by itself now, at the end of a sync: with the switch on, and only when none was made today
-    /// (by itself or by a tap, also one that found nothing new). It says nothing when it doesn't run. `codeKeyMissing`: the
-    /// key of the saved recovery code is gone, so nothing could be saved.
-    public static func byItself(on: Bool, foreground: Bool, busy: Bool, hasFolder: Bool, hasData: Bool, codeKeyMissing: Bool,
-                                state: PhoneBackupState, now: Date, calendar: Calendar = .current) -> Bool {
-        guard on, foreground, !busy, hasFolder, hasData, !codeKeyMissing else { return false }
-        let today = String(WallClock.isoMinute(now, timeZone: calendar.timeZone).prefix(10))
-        if state.lastBackupDay == today { return false }
-        if let last = state.lastBackupAt, calendar.isDate(last, inSameDayAs: now) { return false }
+    /// (by itself or by a tap, also one that found nothing new). One that the saved recovery code doesn't open isn't enough.
+    /// It says nothing when it doesn't run. `synced`: that sync read something; one that failed would use up the day's backup
+    /// without the day's readings. `codeKeyID`: of the saved code, in hex. `codeKeyMissing`: that key is gone, so nothing
+    /// could be saved.
+    public static func byItself(on: Bool, synced: Bool, foreground: Bool, busy: Bool, hasFolder: Bool, hasData: Bool,
+                                codeKeyID: String?, codeKeyMissing: Bool, state: PhoneBackupState, now: Date,
+                                calendar: Calendar = .current) -> Bool {
+        guard on, synced, foreground, !busy, hasFolder, hasData, !codeKeyMissing else { return false }
+        if codeKeyID.map(state.lastCopyOpens) ?? true {
+            let today = String(WallClock.isoMinute(now, timeZone: calendar.timeZone).prefix(10))
+            if state.lastBackupDay == today { return false }
+            if let last = state.lastBackupAt, calendar.isDate(last, inSameDayAs: now) { return false }
+        }
         // A failure "later" than now is from before the clock was set back.
         if let failed = state.lastFailureAt, failed <= now, now.timeIntervalSince(failed) < pauseAfterFailure { return false }
         return true
@@ -242,6 +255,14 @@ public enum PhoneBackupPolicy {
         guard let lastCopy, let fileBytes, fileBytes == lastCopy.bytes, isUploaded != true else { return .nothingToSay }
         return uploadError ? .failed : isUploaded == false ? .waiting : .nothingToSay
     }
+
+    /// Whether old copies may be cleared out after the next backup, from the same answers about the copy before it: that one is
+    /// in the folder, and iCloud, if the folder is in it, has it. A full iCloud takes no new copies but still takes deletions,
+    /// so day by day it would lose the ones it has. Of the new copy itself nothing is known yet.
+    public static func clearsOut(lastCopy: PhoneBackupState.Copy?, fileBytes: Int64?, uploadError: Bool, isUploaded: Bool?) -> Bool {
+        guard let lastCopy, fileBytes == lastCopy.bytes else { return false }
+        return upload(lastCopy: lastCopy, fileBytes: fileBytes, uploadError: uploadError, isUploaded: isUploaded) == .nothingToSay
+    }
 }
 
 /// Every text of Ring tab > Settings > Your backups. Wellness wording only.
@@ -266,9 +287,12 @@ public enum PhoneBackupWording {
         return max(1, (bytes + 999_999) / 1_000_000)
     }
 
-    /// The alert's message, with the size of the phone's database now.
-    public static func alertMessage(databaseBytes: Int64) -> String {
-        "Raavu will save a locked copy of your ring history, tags, morning check-ins, experiments and corrected sleep times in the folder you choose: once when you choose it, then once a day after a sync, and each time you tap Back up now. You can turn the daily one off. Each copy is about \(megabytes(databaseBytes)) MB. With iCloud Keychain on, the key also reaches your next iPhone. Raavu then shows you a recovery code, which opens the copies without it. If the folder belongs to a cloud service, that service uploads the copies, and may use mobile data. Make a new folder that only you use: anyone you share it with can see the files."
+    /// The alert's message, with the size of the phone's database now. `daily`: whether one a day will be on.
+    public static func alertMessage(databaseBytes: Int64, daily: Bool) -> String {
+        let when = daily
+            ? "once when you choose it, then once a day after a sync, and each time you tap Back up now. With the daily one on, it also deletes its own old copies: the newest 7 stay, and one a week for the 8 weeks before them. You can turn that off."
+            : "once when you choose it, and each time you tap Back up now. \"Back up once a day\" stays off, as you set it, so Raavu deletes no copy there."
+        return "Raavu will save a locked copy of your ring history, tags, morning check-ins, experiments and corrected sleep times in the folder you choose: \(when) Each copy is about \(megabytes(databaseBytes)) MB. With iCloud Keychain on, the key also reaches your next iPhone. Raavu then shows you a recovery code, which opens the copies without it. If the folder belongs to a cloud service, that service uploads the copies, and may use mobile data. Make a new folder that only you use: anyone you share it with can see the files."
     }
 
     // MARK: on
@@ -292,7 +316,7 @@ public enum PhoneBackupWording {
         "\(whatIsIn) A second copy on the same day replaces the first only if everything in the first is in the second too. Raavu deletes nothing else in this folder. \(locked)"
     /// With "Back up once a day" on (promise D10).
     public static let footerOnDaily =
-        "\(whatIsIn) Raavu deletes a copy only if this phone made or restored it and everything in it is also in the newest one, apart from answers you have changed since. \(locked)"
+        "\(whatIsIn) Raavu deletes a copy only if this phone made it and everything in it is also in the newest one, apart from answers you have changed since. \(locked)"
 
     public static let daily = "Back up once a day"
     public static let dailyNote =

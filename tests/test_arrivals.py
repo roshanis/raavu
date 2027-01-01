@@ -166,7 +166,8 @@ def test_a_page_hears_of_every_sheet_that_a_card_opens():
     # One closed sheet doesn't hide another card's open one.
     assert "value = nextValue() || value" in app and "transformPreference(SheetOpenKey.self) { $0 = $0 || isOpen }" in app
     # Pages of their own, or on the Ring tab or before there is a ring: nothing flies on those.
-    elsewhere = {"AllDaysPage.swift", "BackupSection.swift", "DoctorReportPage.swift", "DreamDiaryPage.swift", "HealthSection.swift", "TodayView.swift"}
+    elsewhere = {"AllDaysPage.swift", "BackupSection.swift", "DoctorReportPage.swift", "DreamDiaryPage.swift", "HealthSection.swift",
+                 "RestoreView.swift", "TodayView.swift"}
     for path in sorted(APP.glob("*.swift")):
         code = _code(path)
         sheets = re.findall(r"\.sheet\((?:item|isPresented): \$(\w+)", code)

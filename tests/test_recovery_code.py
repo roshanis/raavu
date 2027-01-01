@@ -41,25 +41,49 @@ def test_a_code_counts_only_once_the_person_has_it():
     # Its key goes into the keychain in `keep`, after the typed part was right.
     assert MODEL.count("BackupKeychain.keep(") == 1 and MODEL.count("useCode(") == 1
     keep = _body(MODEL, "private func keep(")
-    assert keep.index("BackupKeychain.keep(code.key)") < keep.index("return") < keep.index("backups.useCode(code)")
+    kept = keep.index("BackupKeychain.keep(code.key)")
+    assert kept < keep.index("return", kept) < keep.index("backups.useCode(code)")
     check = _body(MODEL, "func check(")
     assert check.index("guard code.matches(typed, group: group) else {") < check.index("return") < check.index("keep(code)")
     back = _body(MODEL, "func bringKeyBack(")
     refused = back.index("guard BackupLock.keyID(code.key) == id else {")
     assert refused < back.index("return", refused) < back.index("keep(code)")
     assert len(re.findall(r"(?<!func )\bkeep\(code\)", MODEL)) == 2
-    # In a restore: only a code whose key opens one of the folder's copies.
+
+
+def test_a_code_typed_for_a_restore_counts_only_after_yes_bring_it_back():
+    # It can be another person's: until their history was confirmed and is back, its key stays out of the keychain, where
+    # the newest key would lock this person's own next backup.
     typed = _body(RESTORE, "func typed(")
-    assert (typed.index("guard missingKeys.contains(BackupLock.keyID(code.key)) else {")
-            < typed.index("BackupKeychain.keep(code.key)") < typed.index("useCode(code)"))
-    assert RESTORE.count("BackupKeychain.keep(") == 1
+    assert typed.index("guard missingKeys.contains(BackupLock.keyID(code.key)) else {") < typed.index("typedCodes.append(code)")
+    assert "BackupKeychain" not in typed and "useCode" not in typed
+    keep = _body(RESTORE, "private func keepKey(")
+    assert "typedCodes.first(where: { BackupLock.keyID($0.key) == id })" in keep and "let id = copy.look.keyID" in keep
+    assert keep.index("BackupKeychain.keep(code.key)") < keep.index("return false") < keep.index("ring.backups.useCode(code)")
+    # Without a code too: the copies after a restore open with the key of the one brought back, not with one that came later.
+    assert keep.index("return false") < keep.index("ring.backups.noteKey(id)")
+    assert RESTORE.count("BackupKeychain.keep(") == 1 and RESTORE.count("useCode(") == 1 and RESTORE.count("keepKey(") == 2
+    back = _body(RESTORE, "func bringBack(")
+    assert back.index("ring.restorePhoneBackup(") < back.index("case .done(let summary):") < back.index("await keepKey(of: copy)") < back.index("ring.goOnSaving(")
+    # Until then the search and the restore get it by hand.
+    assert len(re.findall(r"typed: typed\b", RESTORE)) == 3 and "typed: typedKeys)" in back
+    # Another folder or file starts without them, and the page doesn't keep the text.
+    for end in ("private func take(", "func startAgain("):
+        assert "typedCodes = []" in _body(RESTORE, end), end
+    assert '.onChange(of: model.stage) { typed = "" }' in VIEW
+    # It is for the copy on the page: one that the person chose stays the one that is opened.
+    assert "lookAgain()" in typed and "if let chosen { open(chosen) } else { look() }" in _body(RESTORE, "func lookAgain(")
 
 
 def test_the_code_is_shown_after_the_phones_own_question_and_not_in_the_app_switcher():
     load = _body(MODEL, "func load()")
     shown = load[load.index("case .save, .show:"):]
     assert shown.index("DeviceOwner.confirm(RecoveryCodeWording.showReason) == .goAhead") < shown.index("BackupKeychain.read()")
+    # The sheet that opens by itself asks too, unless the key was made for the copy just saved.
+    assert shown.index("if purpose == .first, !backups.takeNewKey(BackupLock.keyID(key)) {") < shown.rindex("DeviceOwner.confirm(") < shown.rindex("stage = .code(code)")
+    assert MODEL.count("DeviceOwner.confirm(") == 2 and "newKeyID = isNew && isFirstCopy ? keyID : nil" in BACKUPS
     assert "CodeGroups(groups: scenePhase == .active ? code.groups :" in SHEET
+    assert ".opacity(scenePhase == .active ? 1 : 0)" in VIEW[VIEW.index("struct CodeField"):]
     copy = _body(MODEL, "func copy(")
     assert ".localOnly: true" in copy and ".expirationDate: Date().addingTimeInterval(120)" in copy
     assert MODEL.count("UIPasteboard") == 1 and "UIPasteboard" not in SHEET + VIEW + SECTION
@@ -70,16 +94,23 @@ def test_a_keychain_that_cant_be_read_never_gets_a_new_key():
     current = _body(KEYCHAIN, "static func current(codeKeyID:")
     assert current.index("try? read()") < current.index("return .unavailable") < current.index("BackupKeyChoice.forNewCopy(")
     backup = _body(BACKUPS, "private func save(")
-    assert "BackupKeychain.current(codeKeyID: codeKeyID)" in backup
+    assert "BackupKeychain.current(codeKeyID: codeKeyID, lastKeyID: lastKeyID)" in backup
+    # Nor does one whose items can't be used.
+    assert "if keys.isEmpty, !items.isEmpty { throw NotReadable() }" in _body(KEYCHAIN, "static func read(")
     assert "if case .codeKeyMissing = key { codeKeyMissing = true } else { problem = PhoneBackupWording.problem(.noKey) }" in backup
 
 
 def test_the_sheet_opens_by_itself_only_after_the_first_copy_in_a_chosen_folder():
-    assert BACKUPS.count("isFirstCopy = true") == 1 and "isFirstCopy = true" in _body(BACKUPS, "func chooseFolder(")
+    assert BACKUPS.count("isFirstCopy = true") == 2
+    # Also in a folder that a restore goes on with: its key can have come through iCloud Keychain, and then there is no code yet.
+    assert all("isFirstCopy = true" in _body(BACKUPS, f"func {name}(") for name in ("chooseFolder", "goOn"))
     assert BACKUPS.count("offersCode = isFirstCopy && self.codeKeyID == nil") == 1
-    opened = SECTION[SECTION.index(".onChange(of: backups.offersCode"):]
-    assert opened.index("backups.codeWasOffered()") < opened.index("sheet = .code(.first)")
-    assert SECTION.count(".code(.first)") == 1
+    offer = SECTION[SECTION.index("struct CodeOffer"):]
+    assert "content.task(id: backups.offersCode && ready)" in offer
+    # A page that went away in the meantime doesn't use the offer up.
+    assert offer.index("!Task.isCancelled, backups.offersCode") < offer.index("backups.codeWasOffered()") < offer.index("            open()")
+    assert "CodeOffer(backups: backups, ready: sheet == nil) { sheet = .code(.first) }" in SECTION and SECTION.count(".code(.first)") == 1
+    assert "CodeOffer(backups: ring.backups, ready: model.stage == .done) { showsCode = true }" in VIEW
 
 
 def test_a_restore_goes_on_with_a_folder_only_when_it_was_asked():
@@ -88,9 +119,17 @@ def test_a_restore_goes_on_with_a_folder_only_when_it_was_asked():
     assert "Toggle(RestoreWording.keepFolder, isOn: $model.keepsFolder)" in VIEW
     on = _body(BACKUPS, "func goOn(")
     assert on.index("PhoneBackupFiles.adopt(") < on.index("startUsing(") < on.index("state.recordingAdopted(") < on.index("backUpNow(store:")
+    # Only the folder they looked into, and the page waits for the first copy and says when there is none.
+    assert "seen: marker" in on and on.index("?.value") < on.index("RestoreWording.firstCopyMissing(")
 
 
 def test_the_first_setup_offers_the_way_back():
     setup = _code("SetupView.swift")
     assert "FirstSetup.usedBefore" in setup and "RestoreView(place: .setup)" in setup
     assert VIEW.count("ring.startWithRing()") == 2   # without a backup, and after it is back
+
+
+def test_a_code_saved_during_a_backup_gets_a_copy_of_its_own():
+    backup = _body(BACKUPS, "private func save(")
+    follow = backup.index("if let now = self.codeKeyID, now != codeKeyID, now != keyID, !deleting")
+    assert backup.index("await clearOut(") < backup.index("isSaving = false", backup.index("await clearOut(")) < follow < backup.index("await save(store,", follow)

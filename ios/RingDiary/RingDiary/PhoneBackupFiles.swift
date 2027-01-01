@@ -157,12 +157,14 @@ final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
         return values.isUbiquitousItem != true || values.ubiquitousItemDownloadingStatus == .current
     }
 
-    func remove(_ name: String, expecting digest: String) throws {
+    func remove(_ name: String, expecting digest: String, while keeper: String, has keeperDigest: String) throws {
         var failure: Error?
         var coordinationError: NSError?
-        NSFileCoordinator().coordinate(writingItemAt: file(name), options: .forDeleting, error: &coordinationError) { url in
+        NSFileCoordinator().coordinate(readingItemAt: file(keeper), options: [], writingItemAt: file(name), options: .forDeleting,
+                                       error: &coordinationError) { newer, url in
             do {
-                // Read and removed inside this one coordinated write, as in `replace`.
+                // Both are read, and the old one removed, inside this one coordinated access, as in `replace`.
+                guard (try? PhoneBackupSave.fileDigest(at: newer)) == keeperDigest else { throw PhoneBackupKeeperChanged() }
                 guard try PhoneBackupSave.fileDigest(at: url) == digest else { throw PhoneBackupFileChanged() }
                 try FileManager.default.removeItem(at: url)
             } catch {
@@ -246,33 +248,29 @@ enum PhoneBackupFiles {
         }
     }
 
-    /// A saved backup, and what was cleared out after it.
-    struct Saved: Sendable {
-        let backup: PhoneBackupSaved
-        let cleared: PhoneBackupClearing.Cleared
+    /// Puts the locked snapshot into the folder (RingStore's `PhoneBackupSave.save`, which checks the folder again
+    /// first). `plain` is the snapshot before it was locked: today's earlier copy is replaced only when it holds all of that
+    /// one, opened with the keys on this phone.
+    static func save(_ copy: PhoneBackupCopy, plain: PhoneBackupCopy, day: RingDay, bookmark: Data, owner: String,
+                     written: [WrittenCopy], damage: String) -> Outcome<PhoneBackupSaved> {
+        withFolder(bookmark) { folder in
+            PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
+                                 newFolder: UUID().uuidString, damage: damage, comparison: comparison(with: plain, changedSince: false))
+        }
     }
 
-    /// Puts the locked snapshot into the folder (RingStore's `PhoneBackupSave.save`, which checks the folder again
-    /// first), then removes the snapshot's own temporary folder in any case. `plain` is the snapshot before it was
-    /// locked: today's earlier copy is replaced only when it holds all of that one, opened with the keys on this phone.
-    /// `clearsOut`: with "Back up once a day" on, this install's own old copies go afterwards (`PhoneBackupClearing`).
-    static func save(_ copy: PhoneBackupCopy, plain: PhoneBackupCopy, day: RingDay, bookmark: Data, owner: String,
-                     written: [WrittenCopy], damage: String, clearsOut: Bool) -> Outcome<Saved> {
-        defer { removeSnapshot(copy) }
-        let keys = BackupKeychain.all()
-        func comparison(changedSince: Bool) -> PhoneBackupComparison {
-            PhoneBackupComparison(snapshotPath: plain.path, keys: keys, sealer: AESGCMBackupSealer(),
-                                  filesHeld: { BackupEntries.holdsAll(of: $0, in: $1, changedSince: changedSince) })
+    /// With "Back up once a day" on, once `saved` is on record: this install's own old copies go (`PhoneBackupClearing`).
+    static func clearOut(after saved: PhoneBackupSaved, plain: PhoneBackupCopy, day: RingDay, bookmark: Data, owner: String,
+                         written: [WrittenCopy], damage: String) -> Outcome<PhoneBackupClearing.Cleared> {
+        withFolder(bookmark) { folder in
+            .success(PhoneBackupClearing.run(in: folder, after: saved, owner: owner, written: written, today: day, damage: damage,
+                                             comparison: comparison(with: plain, changedSince: true)))
         }
-        return withFolder(bookmark) { folder in
-            PhoneBackupSave.save(copy, day: day, into: folder, owner: owner, written: written,
-                                 newFolder: UUID().uuidString, damage: damage, comparison: comparison(changedSince: false))
-                .map { saved in
-                    Saved(backup: saved, cleared: clearsOut ? PhoneBackupClearing.run(
-                        in: folder, after: saved, written: written, today: day, damage: damage,
-                        comparison: comparison(changedSince: true)) : .init())
-                }
-        }
+    }
+
+    private static func comparison(with plain: PhoneBackupCopy, changedSince: Bool) -> PhoneBackupComparison {
+        PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all(), sealer: AESGCMBackupSealer(),
+                              filesHeld: { BackupEntries.holdsAll(of: $0, in: $1, changedSince: changedSince) })
     }
 
     /// Removes the snapshot's folder, which `PhoneRingStore.writeBackup` made in the app's own temporary

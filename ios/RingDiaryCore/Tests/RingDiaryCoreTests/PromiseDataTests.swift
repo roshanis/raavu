@@ -110,6 +110,8 @@ final class PromiseDataTests: XCTestCase {
                      PhoneBackupRestoreWording.notABackup, PhoneBackupRestoreWording.restoreFailed] {
             XCTAssertTrue(text.lowercased().contains("nothing was changed"), text)
         }
+        // Without the key, the page that asks for the recovery code is where the refusal shows.
+        XCTAssertTrue(RestoreWording.code.contains("so nothing was changed"))
         XCTAssertTrue(PhoneBackupRestoreWording.confirmMessage.contains("Nothing already on this phone is overwritten or deleted"))
         XCTAssertTrue(RestoreWording.yoursNote.contains("Nothing already on this phone is overwritten or deleted"))
     }

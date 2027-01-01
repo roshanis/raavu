@@ -13,8 +13,9 @@
 //   swap. An own copy without that proof (no digest on record, a different digest, or a file that
 //   changed while the new copy was being written) is kept under a set-aside name and the fresh copy
 //   takes today's name. With a `PhoneBackupComparison`, so is an own copy that holds anything the new one
-//   doesn't: a history that was lost and partly synced again never takes the place of the full one. Any
-//   other file of that day (compressed or legacy ".db"), or only its iCloud stand-in, is left as it is and
+//   doesn't: a history that was lost and partly synced again never takes the place of the full one. So is
+//   every copy from before a restore (`WrittenCopy.stays`): it may be the one that the person's recovery code
+//   opens, and the new one can have another key. Any other file of that day (compressed or legacy ".db"), or only its iCloud stand-in, is left as it is and
 //   nothing is written ("today taken").
 // - When the folder already has this install's newest backup with the exact same verified database
 //   SHA-256 (`contentSHA256`) and verified file digest, no duplicate file is written
@@ -61,9 +62,10 @@ public protocol PhoneBackupFolderAccess {
     /// Whether the file `name` is on this phone, not only in the cloud that the folder belongs to.
     func isOnThisPhone(_ name: String) -> Bool
     /// Removes the folder's file `name`, but only while it still has the SHA-256 `digest`: read and removed inside one
-    /// exclusive access. With any other bytes it throws `PhoneBackupFileChanged` and changes nothing. Only
-    /// `PhoneBackupClearing` calls it.
-    func remove(_ name: String, expecting digest: String) throws
+    /// exclusive access. With any other bytes it throws `PhoneBackupFileChanged` and changes nothing. The same access also
+    /// holds the file `keeper`, which has everything that `name` has: unless it still has the SHA-256 `keeperDigest`, this
+    /// throws `PhoneBackupKeeperChanged` and changes nothing. Only `PhoneBackupClearing` calls it.
+    func remove(_ name: String, expecting digest: String, while keeper: String, has keeperDigest: String) throws
 }
 
 /// The folder can't do this.
@@ -74,12 +76,20 @@ extension PhoneBackupFolderAccess {
     public func copyOut(_ name: String, toNewFileAt path: String) throws { throw PhoneBackupCannot() }
     /// For a folder that is never cleared out.
     public func isOnThisPhone(_ name: String) -> Bool { false }
-    public func remove(_ name: String, expecting digest: String) throws { throw PhoneBackupCannot() }
+    public func remove(_ name: String, expecting digest: String, while keeper: String, has keeperDigest: String) throws {
+        throw PhoneBackupCannot()
+    }
 }
 
 /// Thrown by `PhoneBackupFolderAccess.replace` and `remove` when the file no longer has the expected
 /// bytes. Nothing was changed.
 public struct PhoneBackupFileChanged: Error, Hashable, Sendable {
+    public init() {}
+}
+
+/// Thrown by `PhoneBackupFolderAccess.remove` when the newer copy, for whose sake the old one could go, no longer has the
+/// expected bytes. Nothing was changed.
+public struct PhoneBackupKeeperChanged: Error, Hashable, Sendable {
     public init() {}
 }
 
@@ -133,8 +143,8 @@ public struct PhoneBackupSaved: Hashable, Sendable {
     /// duplicate file was written.
     public var skippedUnchanged: Bool
     /// The name today's earlier file was kept under, when it was no longer the file this install wrote
-    /// (a different file of the same size, or the copy after damage), when the app's own files were damaged since, or when
-    /// it holds something the new copy doesn't; nil otherwise.
+    /// (a different file of the same size, or the copy after damage), when the app's own files were damaged since, when
+    /// it holds something the new copy doesn't, or when it is from before a restore; nil otherwise.
     public var setAsideName: String?
 
     public init(written: WrittenCopy, wroteMarker: Bool, replacedOwnCopy: Bool, skippedUnchanged: Bool = false,
@@ -259,7 +269,7 @@ public enum PhoneBackupSave {
             var proven = false
             if !known.isEmpty {
                 guard let inFolder = try? access.digest(of: plan.name.fileName) else { return .failure(.notSaved) }
-                if let own = known.first(where: { $0.fileSHA256 == inFolder }), damage == own.damage ?? damage,
+                if let own = known.first(where: { $0.fileSHA256 == inFolder }), own.stays != true, damage == own.damage ?? damage,
                    comparison?.newCopyHoldsAll(of: plan.name.fileName, digest: inFolder, in: access) ?? true {
                     proven = true
                     expected = inFolder

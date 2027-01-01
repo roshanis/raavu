@@ -16,6 +16,7 @@ struct RestoreView: View {
     /// The picker is open for one file, not for a folder.
     @State private var picksFile = false
     @State private var typed = ""
+    @State private var showsCode = false
 
     init(place: Place, folder: PickedBackupFolder? = nil) {
         self.place = place
@@ -36,7 +37,7 @@ struct RestoreView: View {
             case .code: code
             case .choose: yours
             case .restoring:
-                SetupWaiting(text: PhoneBackupRestoreWording.restoring)
+                SetupWaiting(text: model.waitingFor)
             case .done: done
             }
         } buttons: {
@@ -47,7 +48,10 @@ struct RestoreView: View {
             if picksFile { model.pickedFile(url) } else { model.pickedFolder(url) }
         }
         .interactiveDismissDisabled(!model.canLeave)
+        .modifier(CodeOffer(backups: ring.backups, ready: model.stage == .done) { showsCode = true })
+        .sheet(isPresented: $showsCode) { RecoveryCodeSheet(purpose: .first) { BackupSection.codeSaved(ring) } }
         .onAppear { model.lookIntoRefusedFolder() }
+        .onChange(of: model.stage) { typed = "" }
         .onDisappear { model.close() }
     }
 
@@ -101,7 +105,7 @@ struct RestoreView: View {
         if model.offersFolder {
             VStack(alignment: .leading, spacing: Space.s) {
                 Toggle(RestoreWording.keepFolder, isOn: $model.keepsFolder).tint(Status.good)
-                SetupNote(RestoreWording.keepFolderNote)
+                SetupNote(RestoreWording.keepFolderNote(daily: ring.backups.dailyOnceChosen))
             }
             .dashCard()
         }
@@ -142,7 +146,7 @@ struct RestoreView: View {
         case .code:
             SetupMainButton(RestoreWording.open) { model.typed(typed) }
                 .disabled(typed.isEmpty)
-            SetupSecondButton(RestoreWording.lookAgain) { model.look() }
+            SetupSecondButton(RestoreWording.lookAgain) { model.lookAgain() }
             Button(RestoreWording.otherFolder) { pick(file: false) }
                 .frame(minHeight: 44)
         case .choose:
@@ -164,10 +168,13 @@ struct RestoreView: View {
 struct CodeField: View {
     let note: String
     @Binding var text: String
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             TextField(RecoveryCodeWording.placeholder, text: $text, axis: .vertical)
+                // iOS keeps a picture of the page for the app switcher: without the code.
+                .opacity(scenePhase == .active ? 1 : 0)
                 .font(.body.monospaced())
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()

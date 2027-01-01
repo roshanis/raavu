@@ -10,7 +10,7 @@ final class SetupCheckTests: XCTestCase {
 
     private func facts(ring: Bool = true, problem: SyncProblem? = nil, good: TimeInterval? = 2 * 3600,
                        failedAfter: Bool = false, db: Bool? = true, opened: Bool = true,
-                       folder: Bool = true, backup: TimeInterval? = 86400, code: Bool = true,
+                       folder: Bool = true, backup: TimeInterval? = 86400, code: SetupCheck.Facts.RecoveryCode = .opensLastCopy,
                        logging: Bool? = true) -> SetupCheck.Facts {
         var log = PhoneSyncLog(lastGoodSync: good.map { now.addingTimeInterval(-$0) })
         if failedAfter {
@@ -19,7 +19,7 @@ final class SetupCheckTests: XCTestCase {
         }
         return SetupCheck.Facts(ringChosen: ring, problem: problem, log: log, databaseOK: db, databaseOpened: opened,
                                 backupFolderChosen: folder, lastBackupAt: backup.map { now.addingTimeInterval(-$0) },
-                                recoveryCodeSaved: code, loggingIsOn: logging)
+                                recoveryCode: code, loggingIsOn: logging)
     }
 
     private func statuses(_ f: SetupCheck.Facts) -> [String: SetupCheck.Status] {
@@ -95,8 +95,14 @@ final class SetupCheckTests: XCTestCase {
         XCTAssertEqual(statuses(facts(folder: false))["Backups"], .check)
         XCTAssertEqual(statuses(facts(backup: nil))["Backups"], .check)
         XCTAssertEqual(statuses(facts(backup: 8 * 86400))["Backups"], .check)
-        XCTAssertTrue(SetupCheck.lines(facts(code: false), now: now)
-            .contains(SetupCheck.Line(.check, "Backups", "last copy saved 24 hours ago; no recovery code saved yet")))
+        let without: [(SetupCheck.Facts.RecoveryCode, String)] = [
+            (.notSaved, "no recovery code saved yet"), (.newerThanLastCopy, "your recovery code doesn't open it yet"),
+            (.keyMissing, "the key for your recovery code is gone, so no new ones are saved"),
+        ]
+        for (code, words) in without {
+            XCTAssertTrue(SetupCheck.lines(facts(code: code), now: now)
+                .contains(SetupCheck.Line(.check, "Backups", "last copy saved 24 hours ago; " + words)), words)
+        }
     }
 
     /// The whole text, word for word, so a name, a reading or a path added to any line fails here.

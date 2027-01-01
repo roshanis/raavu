@@ -56,7 +56,7 @@ public struct FoundBackup: Hashable, Sendable, Identifiable {
 
 /// What is in a copy, for the person to recognise it by, and the proof of which file it was.
 public struct PhoneBackupLook: Hashable, Sendable {
-    /// The first and last day with a reading or a night.
+    /// The first and last day with a reading or a night: a reading of 0 counts only when there is no other.
     public let firstDay: RingDay
     public let lastDay: RingDay
     public let nights: Int
@@ -85,7 +85,7 @@ public struct PhoneBackupLook: Hashable, Sendable {
         case tooLarge
         /// Cut off, changed, or no backup at all.
         case damaged
-        /// Sound, but without a single reading.
+        /// Sound, but without a single reading or night (`RingDatabase.hasReadings`, without which no copy is saved).
         case empty
         /// Still in iCloud (or another service) after the wait.
         case notDownloaded
@@ -120,13 +120,16 @@ public struct PhoneBackupLook: Hashable, Sendable {
             }
             let copy = try SQLiteConnection.openReadOnly(path: opened)
             _ = try HistoryImport.checkSource(copy)
-            let days = try copy.query("""
-                SELECT MIN(day), MAX(day) FROM (
-                  SELECT substr(ts, 1, 10) AS day FROM samples WHERE COALESCE(value, 0) <> 0
-                  UNION ALL SELECT wake_day FROM sleep_sessions)
-                """).first?.map { $0.string.flatMap(RingDay.init(iso:)) }
-            guard let first = days?.first ?? nil, let last = days?.last ?? nil else { throw Problem.empty }
-            return PhoneBackupLook(firstDay: first, lastDay: last,
+            func days(zeros: Bool) throws -> (first: RingDay, last: RingDay)? {
+                let row = try copy.query("""
+                    SELECT MIN(day), MAX(day) FROM (
+                      SELECT substr(ts, 1, 10) AS day FROM samples WHERE COALESCE(value, 0) <> 0 OR ?
+                      UNION ALL SELECT wake_day FROM sleep_sessions)
+                    """, [.integer(zeros ? 1 : 0)]).first?.compactMap { $0.string.flatMap(RingDay.init(iso:)) } ?? []
+                return row.count == 2 ? (row[0], row[1]) : nil
+            }
+            guard let days = try days(zeros: false) ?? days(zeros: true) else { throw Problem.empty }
+            return PhoneBackupLook(firstDay: days.first, lastDay: days.last,
                                    nights: try copy.scalar("SELECT COUNT(*) FROM sleep_sessions")?.int ?? 0,
                                    keyID: keyID, bytes: Int64(file.count), fileSHA256: RingSHA256.hex(file))
         } catch let problem as Problem {

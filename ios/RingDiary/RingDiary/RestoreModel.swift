@@ -27,19 +27,30 @@ final class RestoreModel: ObservableObject {
     /// The folder's copies, newest first.
     @Published private(set) var copies: [FoundBackup] = []
     @Published private(set) var copy: Copy?
-    /// Newer copies that didn't open, and why.
+    /// How many newer copies didn't open, and why the newest of them didn't.
     @Published private(set) var newerLine: String?
     /// The keys that a recovery code would bring.
     @Published private(set) var missingKeys: Set<Data> = []
     @Published private(set) var summary: RingSyncModel.ImportSummary?
-    /// Why new backups don't go into the folder, after a restore that should have gone on with it.
+    /// Why new backups don't go into the folder, or the first one isn't there yet, after a restore that should have gone on
+    /// with it.
     @Published private(set) var folderLine: String?
+    /// What `restoring` waits for.
+    @Published private(set) var waitingFor = PhoneBackupRestoreWording.restoring
     @Published var keepsFolder = true
+    /// The codes the person has typed here. Their keys go into the keychain only with a restore: until the person has said that
+    /// the history is theirs, the code can be someone else's, and new backups must not be locked with it.
+    private var typedCodes: [BackupRecoveryCode] = []
+    private var typedKeys: [Data] { typedCodes.map(\.key) }
 
     private let ring = RingSyncModel.shared
     /// The folder that Your backups refused as an earlier install's. Picking it there was already the wish to save in it.
     private let refused: PickedBackupFolder?
     private var source: Source?
+    /// The copy the person chose from the list: a code is typed for this one, and "Look again" means it.
+    private var chosen: FoundBackup?
+    /// Whose folder it was when the copy on the screen was opened (`PhoneBackupAdoption`).
+    private var marker = PhoneBackupFolder.MarkerRead.notDownloaded
     /// The private copies' own folder in the app's temporary folder, and the sign that stops the search in it.
     private var work: (folder: URL, stop: StopSign)?
 
@@ -64,8 +75,7 @@ final class RestoreModel: ObservableObject {
     /// Your backups was asked to save in this folder, so it is known already.
     func lookIntoRefusedFolder() {
         guard stage == .start, source == nil, let refused else { return }
-        source = .folder(refused)
-        look()
+        take(.folder(refused))
     }
 
     func pickedFolder(_ url: URL) {
@@ -73,35 +83,47 @@ final class RestoreModel: ObservableObject {
             problem = RestoreWording.noAccess
             return
         }
-        source = .folder(PickedBackupFolder(bookmark: bookmark, name: url.lastPathComponent))
+        take(.folder(PickedBackupFolder(bookmark: bookmark, name: url.lastPathComponent)))
+    }
+
+    func pickedFile(_ url: URL) { take(.file(url)) }
+
+    private func take(_ new: Source) {
+        guard canLeave else { return }
+        source = new
+        chosen = nil
+        typedCodes = []
         look()
     }
 
-    func pickedFile(_ url: URL) {
-        source = .file(url)
-        look()
+    /// "Look again", and after a code was typed: the copy that the person chose, or the newest that opens now.
+    func lookAgain() {
+        if let chosen { open(chosen) } else { look() }
     }
 
     /// Finds the newest copy that opens, with the keys this phone holds now.
-    func look() {
+    private func look() {
         guard let source, let work = begin() else { return }
         copies = []
         copy = nil
         newerLine = nil
         missingKeys = []
+        let typed = typedKeys
         Task {
             switch source {
             case .folder(let picked):
                 let found = await SummaryModel.runBlockingIO {
-                    PhoneBackupFiles.newest(bookmark: picked.bookmark, work: work.folder, stop: work.stop).result
+                    PhoneBackupFiles.newest(bookmark: picked.bookmark, work: work.folder, typed: typed, stop: work.stop).result
                 }
                 guard isCurrent(work.stop) else { return Self.remove(work.folder) }
                 switch found {
-                case .success(let found): show(found)
+                case .success(let looked):
+                    marker = looked.marker
+                    show(looked.found)
                 case .failure: fail(RestoreWording.noAccess)
                 }
             case .file(let url):
-                let looked = await SummaryModel.runBlockingIO { Self.look(into: url) }
+                let looked = await SummaryModel.runBlockingIO { Self.look(into: url, typed: typed) }
                 guard isCurrent(work.stop) else {
                     if case .success(let file) = looked { file.copied.remove() }
                     return
@@ -123,17 +145,23 @@ final class RestoreModel: ObservableObject {
     /// Another copy than the newest, as the person chose it from the list.
     func open(_ backup: FoundBackup) {
         guard case .folder(let picked)? = source, let work = begin() else { return }
+        chosen = backup
         copy = nil
         newerLine = nil
+        let typed = typedKeys
         Task {
             let opened = await SummaryModel.runBlockingIO {
-                PhoneBackupFiles.open(backup, bookmark: picked.bookmark, work: work.folder, stop: work.stop).result
+                PhoneBackupFiles.open(backup, bookmark: picked.bookmark, work: work.folder, typed: typed, stop: work.stop).result
             }
             guard isCurrent(work.stop) else { return Self.remove(work.folder) }
             switch opened {
-            case .success(.success(let opened)): show(Copy(opened))
-            case .success(.failure(.noKey(let id))): askForCode(missingKeys.union([id]))
-            case .success(.failure(let problem)): fail(RestoreWording.text(.init(problem)))
+            case .success(let looked):
+                marker = looked.marker
+                switch looked.found {
+                case .success(let opened): show(Copy(opened))
+                case .failure(.noKey(let id)): askForCode([id])
+                case .failure(let problem): fail(RestoreWording.text(.init(problem)))
+                }
             case .failure: fail(RestoreWording.noAccess)
             }
         }
@@ -151,7 +179,9 @@ final class RestoreModel: ObservableObject {
         } else if !found.missingKeys.isEmpty {
             askForCode(found.missingKeys)
         } else {
-            fail(newest.map { RestoreWording.noneOpened + " " + RestoreWording.text(.init($0.problem)) } ?? RestoreWording.noneFound)
+            fail(newest.map {
+                RestoreWording.noneOpened(tried: found.skipped.count, of: found.all.count) + " " + RestoreWording.text(.init($0.problem))
+            } ?? RestoreWording.noneFound)
         }
     }
 
@@ -164,6 +194,11 @@ final class RestoreModel: ObservableObject {
         end()
         missingKeys = keys
         stage = .code
+        Task {
+            // The key may be there after all.
+            let canRead = await SummaryModel.runBlockingIO { (try? BackupKeychain.read()) != nil }
+            if !canRead, stage == .code, problem == nil { problem = RecoveryCodeWording.notKept }
+        }
     }
 
     private func fail(_ line: String) {
@@ -178,6 +213,7 @@ final class RestoreModel: ObservableObject {
     func typeCode() {
         guard stage == .choose, !missingKeys.isEmpty else { return }
         problem = nil
+        chosen = nil
         stage = .code
     }
 
@@ -195,15 +231,21 @@ final class RestoreModel: ObservableObject {
             problem = RecoveryCodeWording.otherBackups
             return
         }
-        Task {
-            guard await SummaryModel.runBlockingIO({ BackupKeychain.keep(code.key) }) else {
-                problem = RecoveryCodeWording.notKept
-                return
-            }
-            // Whoever can type it has saved it.
-            if ring.backups.codeKeyID == nil { ring.backups.useCode(code) }
-            look()
+        typedCodes.append(code)
+        lookAgain()
+    }
+
+    /// The copy was theirs, and so is the key that opened it: new copies get it too, unless another code is saved here. False
+    /// when the keychain didn't take the key of a typed code.
+    private func keepKey(of copy: Copy) async -> Bool {
+        let id = copy.look.keyID
+        if let code = typedCodes.first(where: { BackupLock.keyID($0.key) == id }) {
+            guard await SummaryModel.runBlockingIO({ BackupKeychain.keep(code.key) }) else { return false }
+            // Whoever can type it has saved it. It can also be the one saved here, whose key was gone.
+            if ring.backups.codeKeyID == nil || ring.backups.codeKeyID == id { ring.backups.useCode(code) }
         }
+        ring.backups.noteKey(id)
+        return true
     }
 
     // MARK: the restore
@@ -213,16 +255,20 @@ final class RestoreModel: ObservableObject {
         guard stage == .choose, let copy else { return }
         let goesOn = offersFolder && keepsFolder
         problem = nil
+        waitingFor = PhoneBackupRestoreWording.restoring
         stage = .restoring
         Task {
-            switch await ring.restorePhoneBackup(atPath: copy.path) {
+            switch await ring.restorePhoneBackup(atPath: copy.path, typed: typedKeys) {
             case .failed(let line):
                 problem = line
                 stage = .choose
             case .done(let summary):
                 self.summary = summary
+                let kept = await keepKey(of: copy)
                 if goesOn, case .folder(let picked)? = source, let opened = copy.opened {
-                    folderLine = await ring.goOnSaving(in: picked, after: opened).map(RestoreWording.folderNotKept)
+                    waitingFor = PhoneBackupWording.saving
+                    folderLine = kept ? await ring.goOnSaving(in: picked, seen: marker, after: opened)
+                        : RestoreWording.folderNotKept(RecoveryCodeWording.notKept)
                 }
                 stage = .done
                 end()
@@ -237,6 +283,8 @@ final class RestoreModel: ObservableObject {
         guard canLeave else { return }
         end()
         source = nil
+        chosen = nil
+        typedCodes = []
         copies = []
         copy = nil
         problem = nil
@@ -253,6 +301,10 @@ final class RestoreModel: ObservableObject {
         guard canLeave else { return nil }
         end()
         problem = nil
+        guard !RingSyncModel.pretendsRings else {
+            fail(RingSyncModel.pretendNote)
+            return nil
+        }
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("phone-restore-" + UUID().uuidString, isDirectory: true)
         guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)) != nil else {
@@ -282,12 +334,12 @@ final class RestoreModel: ObservableObject {
         case line(String)
     }
 
-    nonisolated private static func look(into url: URL) -> Result<(copied: MacBackupCopy.Copied, look: PhoneBackupLook), FileProblem> {
+    nonisolated private static func look(into url: URL, typed: [Data]) -> Result<(copied: MacBackupCopy.Copied, look: PhoneBackupLook), FileProblem> {
         switch MacBackupCopy.copyPickedBackup(url) {
         case .failure(let problem): return .failure(.line(problem.text))
         case .success(let copied):
             do {
-                return .success((copied, try PhoneBackupLook.read(copied.path, keys: BackupKeychain.all(), sealer: AESGCMBackupSealer())))
+                return .success((copied, try PhoneBackupLook.read(copied.path, keys: BackupKeychain.all() + typed, sealer: AESGCMBackupSealer())))
             } catch {
                 copied.remove()
                 return .failure(.problem(error as? PhoneBackupLook.Problem ?? .notRead))

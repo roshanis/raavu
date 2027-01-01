@@ -114,15 +114,28 @@ final class BackupRecoveryCodeTests: XCTestCase {
     func test_D9_aCopyIsLockedWithTheKeyOfTheSavedCode() {
         let mine = BackupRecoveryCode.new().key, newer = BackupRecoveryCode.new().key
         // Another phone on the same Apple account made a newer key.
-        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [newer, mine], codeKeyID: BackupLock.keyID(mine)), .use(mine))
-        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [newer, mine], codeKeyID: nil), .use(newer))
-        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [], codeKeyID: nil), .makeNew)
+        for last in [nil, BackupLock.keyID(newer)] {
+            XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [newer, mine], codeKeyID: BackupLock.keyID(mine), lastKeyID: last), .use(mine))
+        }
+    }
+
+    /// Without a saved code the key stays the one in use, in whichever order the keychain gives them: after a restore that is the
+    /// key that opened the copy, and its code can be written down somewhere.
+    func test_D9_withoutASavedCodeTheKeyInUseStays() {
+        let mine = BackupRecoveryCode.new().key, other = BackupRecoveryCode.new().key
+        for held in [[other, mine], [mine, other]] {
+            XCTAssertEqual(BackupKeyChoice.forNewCopy(held: held, codeKeyID: nil, lastKeyID: BackupLock.keyID(mine)), .use(mine))
+            XCTAssertEqual(BackupKeyChoice.forNewCopy(held: held, codeKeyID: nil, lastKeyID: nil), .use(held[0]))
+        }
+        // It is gone, and no code is saved that would need it.
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [other], codeKeyID: nil, lastKeyID: BackupLock.keyID(mine)), .use(other))
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [], codeKeyID: nil, lastKeyID: BackupLock.keyID(mine)), .makeNew)
     }
 
     /// Never another key without a word: the person counts on their code.
     func test_D9_withoutTheKeyOfTheSavedCodeNothingIsLocked() {
         let gone = BackupLock.keyID(BackupRecoveryCode.new().key)
-        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [BackupRecoveryCode.new().key], codeKeyID: gone), .codeKeyMissing)
-        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [], codeKeyID: gone), .codeKeyMissing)
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [BackupRecoveryCode.new().key], codeKeyID: gone, lastKeyID: nil), .codeKeyMissing)
+        XCTAssertEqual(BackupKeyChoice.forNewCopy(held: [], codeKeyID: gone, lastKeyID: gone), .codeKeyMissing)
     }
 }

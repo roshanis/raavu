@@ -93,7 +93,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     for opener in ("func start()", "private func openStoreIfNeeded()", "func appBecameActive()",
                    "private func runSync(", "func planAutomaticSync()", "func refreshPhoneSummary() async",
                    "private func publishWidget()", "func findRing()", "func choose(", "func importFromMac(",
-                   "func chooseBackupFolder(", "func backUpNow()", "private func backUpByItself()", "func weekSettled(", "func markWeekSeen(",
+                   "func chooseBackupFolder(", "func backUpNow()", "private func backUpByItself(synced: Bool)", "func weekSettled(", "func markWeekSeen(",
                    "func restorePhoneBackup(", "func goOnSaving(", "func startNearby() async"):
         assert "DeleteAllRun.shared.blocksWork" in _function(ring, opener), opener
     health = _code(APP / "HealthExport.swift")
@@ -111,7 +111,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     assert chosen.count("!deleting") == 2 and chosen.rindex("!deleting") < chosen.index("startUsing(")
     # The same for a folder that a restore goes on with, and for a recovery code.
     goes_on = _function(backups, "func goOn(")
-    assert goes_on.count("!deleting") == 2 and goes_on.rindex("!deleting") < goes_on.index("startUsing(")
+    assert goes_on[:goes_on.index("startUsing(")].count("!deleting") == 2
     code = _function(backups, "func useCode(")
     assert code.index("!deleting") < code.index("defaults.set(")
     assert backups.count("defaults.set(") == sum(_function(backups, name).count("defaults.set(") for name in (

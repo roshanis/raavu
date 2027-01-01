@@ -46,6 +46,7 @@ struct BackupSection: View {
                 Toggle(PhoneBackupWording.daily, isOn: Binding(get: { backups.daily }, set: { backups.setDaily($0) }))
                     .tint(Status.good)
                     .settingNote(PhoneBackupWording.dailyNote)
+                    .disabled(backups.isSaving)
                 codeRows
                 chooseButton(PhoneBackupWording.chooseAnother, symbol: "folder")
                 restoreButton
@@ -83,6 +84,12 @@ struct BackupSection: View {
 
     /// The person's tap on Back up now, or on the last button of a recovery code that the last copy doesn't open with.
     static func backUp(_ ring: RingSyncModel) { ring.backUpNow() }
+
+    /// A recovery code was saved, or its key brought back. A copy that it doesn't open would be the only one there.
+    static func codeSaved(_ ring: RingSyncModel) {
+        let backups = ring.backups
+        if backups.hasFolder, let id = backups.codeKeyID, !backups.lastCopyOpens(with: id) { backUp(ring) }
+    }
 
     private func note(_ text: String, symbol: String) -> some View {
         Label {
@@ -133,7 +140,7 @@ struct BackupSection: View {
             Button(PhoneBackupWording.alertChoose) { choosing = true }
             Button(PhoneBackupWording.alertCancel, role: .cancel) {}
         } message: {
-            Text(PhoneBackupWording.alertMessage(databaseBytes: databaseBytes))
+            Text(PhoneBackupWording.alertMessage(databaseBytes: databaseBytes, daily: backups.dailyOnceChosen))
         }
     }
 
@@ -235,23 +242,30 @@ struct BackupSheets: ViewModifier {
             .sheet(item: $sheet) { sheet in
                 switch sheet {
                 case .code(let purpose):
-                    RecoveryCodeSheet(purpose: purpose) {
-                        // A copy that the saved code doesn't open would be the only one there.
-                        if backups.hasFolder, let id = backups.codeKeyID, !backups.lastCopyOpens(with: id) { BackupSection.backUp(ring) }
-                    }
+                    RecoveryCodeSheet(purpose: purpose) { BackupSection.codeSaved(ring) }
                 case .restore(let folder):
                     RestoreView(place: .settings, folder: folder)
                 }
             }
-            .onChange(of: backups.offersCode, initial: true) { _, offers in
-                guard offers else { return }
-                Task {
-                    // The folder picker is still closing, and two of them can't be on the way at once.
-                    try? await Task.sleep(for: .seconds(1))
-                    guard backups.offersCode, sheet == nil else { return }
-                    backups.codeWasOffered()
-                    sheet = .code(.first)
-                }
-            }
+            .modifier(CodeOffer(backups: backups, ready: sheet == nil) { sheet = .code(.first) })
+    }
+}
+
+/// Opens the recovery code by itself, once, when the first copy in a folder is saved (`PhoneBackupModel.offersCode`) and the
+/// page is `ready` for it. A page that goes away before that leaves it to the next one.
+struct CodeOffer: ViewModifier {
+    @ObservedObject var backups: PhoneBackupModel
+    let ready: Bool
+    let open: () -> Void
+
+    func body(content: Content) -> some View {
+        content.task(id: backups.offersCode && ready) {
+            guard backups.offersCode, ready else { return }
+            // The folder picker, or the sheet before this one, is still closing, and two of them can't be on the way at once.
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, backups.offersCode else { return }
+            backups.codeWasOffered()
+            open()
+        }
     }
 }

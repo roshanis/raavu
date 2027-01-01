@@ -8,6 +8,8 @@
 // - Only a copy this install wrote itself, proven by its bytes: the SHA-256 on record is checked again inside the same
 //   exclusive access as the removal. An earlier install's copies, a set-aside file, the marker, a temporary name and
 //   anything else in the folder stay.
+// - Only while the newest copy, for whose sake it goes, still has the bytes that were saved, read in that same access, and
+//   the folder's marker still has this install's number. Otherwise the clearing out ends there.
 // - Only when nothing in it is missing from the new snapshot, row by row (`PhoneBackupComparison`). A copy that has
 //   something more, that can't be opened or whose app files had seen other damage (`damage`) stays for good, and isn't
 //   looked into again (`WrittenCopy.stays`). So do all copies from before a restore: the phone's answers can be the older
@@ -34,11 +36,18 @@ public enum PhoneBackupClearing {
     }
 
     /// Clears out after `saved`. `written` is the list from before that backup; `damage` the mark it was made with.
-    public static func run(in access: PhoneBackupFolderAccess, after saved: PhoneBackupSaved, written: [WrittenCopy], today: RingDay,
-                           damage: String, comparison: PhoneBackupComparison, keep: PhoneBackupKeep = .standard) -> Cleared {
+    public static func run(in access: PhoneBackupFolderAccess, after saved: PhoneBackupSaved, owner: String, written: [WrittenCopy],
+                           today: RingDay, damage: String, comparison: PhoneBackupComparison,
+                           keep: PhoneBackupKeep = .standard) -> Cleared {
         var cleared = Cleared()
         let newest = saved.written
-        guard let listing = try? access.list() else { return cleared }
+        guard let newestDay = RingDay(iso: newest.day), let newestDigest = newest.fileSHA256, !newestDigest.isEmpty,
+              let listing = try? access.list() else { return cleared }
+        let names = listing.map(\.name)
+        func isStillOurs() -> Bool {
+            PhoneBackupFolder.verdict(names: names, marker: access.readMarker(listed: names), owner: owner)
+                == .ready(writeMarker: false, folder: newest.folder)
+        }
         let all = written.filter { $0.folder != newest.folder || $0.day != newest.day } + [newest]
         let past = PhoneBackupRetention.pastTheirPlace(listing: listing, written: all, folder: newest.folder, today: today, keep: keep)
         var looked = 0
@@ -55,11 +64,14 @@ public enum PhoneBackupClearing {
             case .notReadNow: continue
             case .hasMore: cleared.staying.append(copy)
             case .held:
+                guard isStillOurs() else { return cleared }
                 do {
-                    try access.remove(name, expecting: digest)
+                    try access.remove(name, expecting: digest, while: PhoneBackupName(day: newestDay).fileName, has: newestDigest)
                     cleared.removed.append(copy)
                 } catch is PhoneBackupFileChanged {
                     cleared.staying.append(copy)
+                } catch is PhoneBackupKeeperChanged {
+                    return cleared
                 } catch {}   // The next backup tries again.
             }
         }

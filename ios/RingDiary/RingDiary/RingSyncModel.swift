@@ -417,7 +417,7 @@ final class RingSyncModel: ObservableObject {
         if !isSyncing, let store { databaseOK = await store.integrityOK() }
         let facts = SetupCheck.Facts(ringChosen: hasRing, problem: syncProblem, log: log, databaseOK: databaseOK,
                                      databaseOpened: store != nil, backupFolderChosen: backups.hasFolder,
-                                     lastBackupAt: backups.lastBackupAt, recoveryCodeSaved: backups.codeKeyID != nil,
+                                     lastBackupAt: backups.lastBackupAt, recoveryCode: backups.codeForSetupCheck,
                                      loggingIsOn: loggingIsOn)
         return SetupCheck.lines(facts, now: now)
     }
@@ -1215,7 +1215,7 @@ final class RingSyncModel: ObservableObject {
             HealthExportModel.shared.trigger(.syncEnded)
             refreshPairing()
             planAutomaticSync()
-            if !stepsOnly { backUpByItself() }
+            if !stepsOnly { backUpByItself(synced: outcome != .failed) }
             grace.end()
         }
         // The link tells whether iOS holds the ring only once `systemHoldDelay` has passed since this app
@@ -1809,8 +1809,8 @@ final class RingSyncModel: ObservableObject {
 
     /// Restores history from the private copy of a phone backup at `path`, which `RestoreModel` made and looked into, using the
     /// same add-only, `withNoDeletes` import path as `importFromMac`. A locked copy is opened with the keys in this phone's
-    /// keychain (`BackupKeychain.all()`), a plain `.db.gz` / `.db` from before locking as it is.
-    func restorePhoneBackup(atPath path: String) async -> RestoreResult {
+    /// keychain (`BackupKeychain.all()`) or the `typed` ones, a plain `.db.gz` / `.db` from before locking as it is.
+    func restorePhoneBackup(atPath path: String, typed: [Data]) async -> RestoreResult {
         guard !isDemo, !DeleteAllRun.shared.blocksWork else { return .failed(PhoneBackupRestoreWording.restoreFailed) }
         guard !Self.pretendsRings else { return .failed(Self.pretendNote) }
         guard !isImporting, syncTask == nil, !backups.isSaving else { return .failed(PhoneBackupWording.problem(.busy)) }
@@ -1825,7 +1825,7 @@ final class RingSyncModel: ObservableObject {
         }
         let result: RestoreResult
         do {
-            let keys = BackupKeychain.all()
+            let keys = BackupKeychain.all() + typed
             backups.noteRestore()
             let report = try await store.importPhoneBackup(atPath: path, keys: keys, sealer: AESGCMBackupSealer(), now: Date())
             let summary = Self.summary(of: report, from: .phoneBackup, entries: await restoreEntries(report.files, in: store))
@@ -1907,9 +1907,10 @@ final class RingSyncModel: ObservableObject {
     }
 
     /// After a restore from an earlier install's folder, the person goes on saving there (`PhoneBackupModel.goOn`).
-    func goOnSaving(in folder: PickedBackupFolder, after opened: PhoneBackupSearch.Opened) async -> String? {
+    func goOnSaving(in folder: PickedBackupFolder, seen marker: PhoneBackupFolder.MarkerRead,
+                    after opened: PhoneBackupSearch.Opened) async -> String? {
         guard !isDemo, !DeleteAllRun.shared.blocksWork else { return nil }
-        return await backups.goOn(in: folder, after: opened) {
+        return await backups.goOn(in: folder, seen: marker, after: opened) {
             (store: store, hasData: phoneHasData, busy: busyForBackup, unavailable: backupUnavailableLine)
         }
     }
@@ -1925,11 +1926,11 @@ final class RingSyncModel: ObservableObject {
         backups.backUpNow(store: store, hasData: phoneHasData, busy: busyForBackup, unavailable: backupUnavailableLine)
     }
 
-    /// At the end of a sync that read more than the steps: once a day, only with the app on the screen
-    /// (`PhoneBackupPolicy.byItself`).
-    private func backUpByItself() {
+    /// At the end of a sync that was to read more than the steps: once a day, only with the app on the screen
+    /// (`PhoneBackupPolicy.byItself`). `synced`: whether it read anything.
+    private func backUpByItself(synced: Bool) {
         guard !isDemo, !DeleteAllRun.shared.blocksWork, !Self.pretendsRings else { return }
-        backups.backUpByItself(store: store, hasData: phoneHasData, busy: busyForBackup)
+        backups.backUpByItself(store: store, synced: synced, hasData: phoneHasData, busy: busyForBackup)
     }
 
     /// Why a backup can't run now, when the history isn't open; nil when it is.

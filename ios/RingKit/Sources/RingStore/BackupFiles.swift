@@ -37,4 +37,12 @@ enum BackupFiles {
         }
         return out
     }
+
+    /// The same, for the question whether a copy can go: nil when it holds something under that name that `read` leaves out.
+    /// No version writes such a copy today; another one's file may be.
+    static func readAll(_ source: SQLiteConnection) throws -> [String: Data]? {
+        let files = try read(source)
+        guard try source.scalar("SELECT COUNT(*) FROM sqlite_master WHERE name = 'app_files'")?.int != 0 else { return files }
+        return try source.scalar("SELECT COUNT(*) FROM app_files")?.int == files.count ? files : nil
+    }
 }

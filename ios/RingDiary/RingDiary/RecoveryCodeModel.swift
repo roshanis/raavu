@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class RecoveryCodeModel: ObservableObject {
     enum Purpose {
-        /// Right after the first copy, when the sheet opens by itself, and later from its row.
+        /// Right after the first copy in a folder, when the sheet opens by itself, and later from its row.
         case first, save
         /// The saved code's key is gone, and so is the code.
         case new
@@ -50,10 +50,19 @@ final class RecoveryCodeModel: ObservableObject {
         case .first: break
         }
         guard let held = await SummaryModel.runBlockingIO({ try? BackupKeychain.read() }) else { return fail(RecoveryCodeWording.notKept) }
-        switch BackupKeyChoice.forNewCopy(held: held, codeKeyID: backups.codeKeyID) {
+        switch BackupKeyChoice.forNewCopy(held: held, codeKeyID: backups.codeKeyID, lastKeyID: backups.lastKeyID) {
         case .use(let key):
-            // A key from before 0.7.6 has no code. The new code brings a key of its own, once it is saved.
-            stage = .code(BackupRecoveryCode(key: key) ?? .new())
+            guard let code = BackupRecoveryCode(key: key) else {
+                // A key from before 0.7.6 has no code. The new code brings a key of its own, once it is saved.
+                stage = .code(.new())
+                return
+            }
+            // The sheet that opens by itself shows only the code of a key made for that copy. One that was there before, from
+            // an earlier copy or from iCloud Keychain, is the owner's to see.
+            if purpose == .first, !backups.takeNewKey(BackupLock.keyID(key)) {
+                guard await DeviceOwner.confirm(RecoveryCodeWording.showReason) == .goAhead else { return fail(RecoveryCodeWording.notShown) }
+            }
+            stage = .code(code)
         case .makeNew: stage = .code(.new())
         case .codeKeyMissing:
             backups.noteCodeKeyMissing()
@@ -110,6 +119,10 @@ final class RecoveryCodeModel: ObservableObject {
     }
 
     private func keep(_ code: BackupRecoveryCode) {
+        guard !RingSyncModel.pretendsRings else {
+            problem = RingSyncModel.pretendNote
+            return
+        }
         problem = nil
         Task {
             guard await SummaryModel.runBlockingIO({ BackupKeychain.keep(code.key) }) else {

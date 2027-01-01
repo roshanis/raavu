@@ -83,15 +83,19 @@ public enum RestoreWording {
 
     public static let noAccess = "Raavu can't open that folder. Choose it again."
     public static let noneFound = "There are no Raavu backups in that folder. Their names start with ring-phone-."
-    public static let noneOpened = "None of the backups in that folder could be opened."
+    /// None opened. Raavu tries the newest `tried` of the folder's `all`; the others are in "Choose another backup".
+    public static func noneOpened(tried: Int, of all: Int) -> String {
+        tried < all ? "Raavu tried the newest \(tried) of the \(all) backups in that folder, and none of them could be opened."
+            : all == 1 ? "The one backup in that folder couldn't be opened." : "None of the \(all) backups in that folder could be opened."
+    }
 
     // MARK: the recovery code
 
     public static let codeTitle = "Type your recovery code"
     public static let code =
-        "The key for these backups isn't on this iPhone. Type the recovery code you saved with them."
+        "The key for these backups isn't on this iPhone, so nothing was changed. Type the recovery code you saved with them."
     public static let codeWait =
-        "On the same Apple account, with iCloud Keychain on, the key can also arrive by itself. That can take a few minutes. Without the key or the code, nobody can open these backups."
+        "On the same Apple account, with iCloud Keychain on, the key can also arrive by itself. That can take a few minutes. Backups from before Raavu 0.7.6 have no code, so they need the key. Without the key or the code, nobody can open these backups."
     public static let open = "Open my backups"
     public static let lookAgain = "Look again"
 
@@ -140,10 +144,19 @@ public enum RestoreWording {
     // MARK: going on with the folder
 
     public static let keepFolder = "Go on saving backups in this folder"
-    public static let keepFolderNote =
-        "Raavu then saves a copy there once a day, after a sync. If another phone saves its backups there, that one stops."
+    /// `daily`: whether one a day will be on (`PhoneBackupWording.alertMessage`).
+    public static func keepFolderNote(daily: Bool) -> String {
+        (daily ? "Raavu then saves a copy there once a day, after a sync, and deletes its own old ones."
+            : "Raavu then saves a copy there now, and each time you tap Back up now.")
+            + " If another phone saves its backups there, that one stops."
+    }
     /// After the restore, when the folder couldn't be taken over. `why` is the folder's own line.
     public static func folderNotKept(_ why: String) -> String { "Raavu doesn't save new backups in that folder. \(why)" }
+    /// After the restore, when the folder is this phone's now and its first copy isn't in it.
+    public static func firstCopyMissing(_ why: String?) -> String {
+        "New backups go into that folder from now on, but the first one isn't there yet. "
+            + (why ?? "Tap Back up now in Ring tab > Settings > Your backups.")
+    }
 
     // MARK: done
 

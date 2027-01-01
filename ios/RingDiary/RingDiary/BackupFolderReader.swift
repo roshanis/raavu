@@ -68,26 +68,43 @@ final class BackupFolderReader: PhoneBackupReading {
 
 /// The steps of a restore that touch the folder.
 extension PhoneBackupFiles {
-    private static func search(_ folder: PhoneBackupFolderOnDisk, work: URL, stop: StopSign) -> PhoneBackupSearch {
-        PhoneBackupSearch(folder: BackupFolderReader(folder, stop: stop), work: work, keys: BackupKeychain.all(),
+    private static func search(_ folder: PhoneBackupFolderOnDisk, work: URL, typed: [Data], stop: StopSign) -> PhoneBackupSearch {
+        PhoneBackupSearch(folder: BackupFolderReader(folder, stop: stop), work: work, keys: BackupKeychain.all() + typed,
                           sealer: AESGCMBackupSealer())
     }
 
-    static func newest(bookmark: Data, work: URL, stop: StopSign) -> Outcome<PhoneBackupSearch.Found> {
+    /// `typed`: the keys of the codes the person has typed, which aren't in the keychain yet.
+    static func newest(bookmark: Data, work: URL, typed: [Data], stop: StopSign) -> Outcome<Looked<PhoneBackupSearch.Found>> {
         withFolder(bookmark) { folder in
-            guard let found = try? search(folder, work: work, stop: stop).newest() else { return .failure(.noAccess) }
-            return .success(found)
+            guard let found = try? search(folder, work: work, typed: typed, stop: stop).newest() else { return .failure(.noAccess) }
+            return .success(Looked(found: found, marker: found.opened == nil ? .notDownloaded : marker(in: folder)))
         }
     }
 
-    static func open(_ backup: FoundBackup, bookmark: Data, work: URL,
-                     stop: StopSign) -> Outcome<Result<PhoneBackupSearch.Opened, PhoneBackupLook.Problem>> {
-        withFolder(bookmark) { folder in .success(search(folder, work: work, stop: stop).open(backup)) }
+    static func open(_ backup: FoundBackup, bookmark: Data, work: URL, typed: [Data],
+                     stop: StopSign) -> Outcome<Looked<Result<PhoneBackupSearch.Opened, PhoneBackupLook.Problem>>> {
+        withFolder(bookmark) { folder in
+            let opened = search(folder, work: work, typed: typed, stop: stop).open(backup)
+            return .success(Looked(found: opened, marker: (try? opened.get()) == nil ? .notDownloaded : marker(in: folder)))
+        }
+    }
+
+    /// What a look into the folder gave, and whose folder it was then: only that one is taken over (`adopt`).
+    struct Looked<Value: Sendable>: Sendable {
+        let found: Value
+        let marker: PhoneBackupFolder.MarkerRead
+    }
+
+    private static func marker(in folder: PhoneBackupFolderOnDisk) -> PhoneBackupFolder.MarkerRead {
+        guard let listing = try? folder.list() else { return .notDownloaded }
+        return folder.readMarker(listed: listing.map(\.name))
     }
 
     /// Makes an earlier install's folder this install's, after the person said that its history is theirs (RingStore's
-    /// `PhoneBackupAdoption`, which changes the marker only). The folder's number.
-    static func adopt(bookmark: Data, owner: String) -> Outcome<String> {
-        withFolder(bookmark) { folder in PhoneBackupAdoption.adopt(folder, owner: owner, newFolder: UUID().uuidString) }
+    /// `PhoneBackupAdoption`, which changes the marker only). `seen`: the marker from the look into it.
+    static func adopt(bookmark: Data, seen: PhoneBackupFolder.MarkerRead, owner: String, today: RingDay) -> Outcome<PhoneBackupAdoption.Adopted> {
+        withFolder(bookmark) { folder in
+            PhoneBackupAdoption.adopt(folder, seen: seen, owner: owner, today: today, newFolder: UUID().uuidString)
+        }
     }
 }

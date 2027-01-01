@@ -108,6 +108,26 @@ final class PhoneBackupFinderTests: XCTestCase {
         XCTAssertEqual(problem(try makeCopy(RingDatabase.inMemory()).path, keys: []), .empty)
     }
 
+    /// Every copy that can be saved can be brought back: a day on which the ring counted no step, with its tags.
+    func testACopyWithNothingButZerosStillOpens() throws {
+        let phone = try RingDatabase.inMemory(), tags = ["day-tags.json": Data("{}".utf8)]
+        try phone.upsertSeries(kind: "steps", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-16T09:00")!, value: 0)])
+        let copy = try makeCopy(phone, files: tags)
+        XCTAssertTrue(copy.hasReadings)
+        let seen = try look(copy.path, keys: [])
+        XCTAssertEqual([seen.firstDay.iso, seen.lastDay.iso, "\(seen.nights)"], ["2026-11-16", "2026-11-16", "0"])
+        let empty = try RingDatabase.inMemory()
+        XCTAssertEqual(try empty.importHistory(fromBackupAt: copy.path, now: WallMinute(iso: "2026-11-19T10:00")!,
+                                               kind: HistoryImport.phoneBackupKind).files, tags)
+    }
+
+    /// Zeros before the first real reading don't make the history look longer.
+    func testZerosDontCountBesideReadings() throws {
+        let phone = try BackupSnapshotTests.makePhoneDatabase(at: root.appendingPathComponent("ring.db").path)
+        try phone.upsertSeries(kind: "steps", rows: [SeriesPoint(ts: WallMinute(iso: "2026-10-01T09:00")!, value: 0)])
+        XCTAssertEqual(try look(try makeCopy(phone).path, keys: []).firstDay.iso, "2026-11-17")
+    }
+
     // MARK: - The search
 
     /// A folder with made-up files. `away`: those iCloud lists only by their stand-in; `never`: those that don't arrive.
@@ -215,6 +235,7 @@ final class PhoneBackupFinderTests: XCTestCase {
 final class PhoneBackupAdoptionTests: XCTestCase {
     private let today = RingDay(iso: "2026-11-19")!
     private let file = "ring-phone-2026-11-19.db.gz"
+    private let aside = "ring-phone-2026-11-19.set-aside-1.db.gz"
     private var root: URL!
     private var folder: DirectoryFolder!
     private let key = BackupRecoveryCode.new().key
@@ -231,21 +252,26 @@ final class PhoneBackupAdoptionTests: XCTestCase {
     private func names() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.url.path).sorted() }
     private func bytes(_ name: String) throws -> Data { try Data(contentsOf: folder.url.appendingPathComponent(name)) }
     private func put(_ name: String, _ data: Data) throws { try data.write(to: folder.url.appendingPathComponent(name)) }
-    private func adopt() -> Result<String, PhoneBackupProblem> { PhoneBackupAdoption.adopt(folder, owner: "new", newFolder: "made") }
+    private func marker() throws -> PhoneBackupFolder.MarkerRead { folder.readMarker(listed: try names()) }
+    /// The folder's number. `seen`: the marker from the look into the folder; as it is now when left out.
+    private func adopt(seen: PhoneBackupFolder.MarkerRead? = nil) throws -> Result<String, PhoneBackupProblem> {
+        PhoneBackupAdoption.adopt(folder, seen: try seen ?? marker(), owner: "new", today: today, newFolder: "made").map(\.folder)
+    }
 
     /// Back up now, with the steps of the app.
-    private func backUp(_ phone: RingDatabase, owner: String, written: [WrittenCopy]) throws -> Result<PhoneBackupSaved, PhoneBackupProblem> {
+    private func backUp(_ phone: RingDatabase, owner: String, written: [WrittenCopy], day: RingDay? = nil) throws -> Result<PhoneBackupSaved, PhoneBackupProblem> {
         let work = root.appendingPathComponent("phone-backup-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
         let plain = try phone.writeBackup(toPath: work.appendingPathComponent(file).path)
         let locked = try BackupLock.lockCopy(plain, key: key, sealer: XORSealer())
         let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: [key], sealer: XORSealer(), filesHeld: { _, _ in true })
-        return PhoneBackupSave.save(locked, day: today, into: folder, owner: owner, written: written, newFolder: "folder-1",
+        return PhoneBackupSave.save(locked, day: day ?? today, into: folder, owner: owner, written: written, newFolder: "folder-1",
                                     comparison: comparison)
     }
 
     /// The whole way: a phone saves, Raavu is deleted, a new install restores and goes on in the same folder on the same day.
-    /// The old install, if it is still there, stops.
+    /// The old install, if it is still there, stops. Its copy of today stays beside the new one, whatever is in it: the person
+    /// may have that one's recovery code.
     func testANewInstallGoesOnInItsOldFolder() throws {
         let old = try RingDatabase(path: root.appendingPathComponent("old.db").path), from = WallMinute(iso: "2026-11-17T22:00")!
         try old.upsertSeries(kind: "hr", rows: (0..<40).map { SeriesPoint(ts: from.adding(minutes: 30 * $0)!, value: 58) })
@@ -258,50 +284,76 @@ final class PhoneBackupAdoptionTests: XCTestCase {
         XCTAssertEqual(PhoneBackupSave.check(folder, owner: "new", written: [], day: today), .failure(.otherOwner))
         let mine = root.appendingPathComponent(file).path
         try folder.copyOut(file, toNewFileAt: mine)
-        let look = try PhoneBackupLook.read(mine, keys: [key], sealer: XORSealer())
         let opened = root.appendingPathComponent("opened.db.gz")
         try BackupLock.unlock(try bytes(file), key: key, sealer: XORSealer()).write(to: opened)
         _ = try new.importHistory(fromBackupAt: opened.path, now: WallMinute(iso: "2026-11-19T10:00")!, kind: HistoryImport.phoneBackupKind)
 
-        XCTAssertEqual(adopt(), .success("folder-1"))
+        let adopted = try PhoneBackupAdoption.adopt(folder, seen: marker(), owner: "new", today: today, newFolder: "made").get()
+        XCTAssertEqual(adopted.folder, "folder-1")
         XCTAssertEqual(try bytes(PhoneBackupFolder.markerName), PhoneBackupFolder.markerData(owner: "new", folder: "folder-1"))
         XCTAssertEqual(try names(), [file, PhoneBackupFolder.markerName].sorted())
 
         // Without the record of the copy it opened, today's stays as it is.
         XCTAssertEqual(try backUp(new, owner: "new", written: []), .failure(.todayTaken))
-        let record = WrittenCopy(folder: "folder-1", day: today.iso, bytes: look.bytes, fileSHA256: look.fileSHA256)
-        XCTAssertEqual(record.fileSHA256, first.written.fileSHA256)
+        // `PhoneBackupState.recordingAdopted`
+        XCTAssertEqual(adopted.todaysBytes, first.written.bytes)
+        let record = WrittenCopy(folder: "folder-1", day: today.iso, bytes: try XCTUnwrap(adopted.todaysBytes), stays: true)
         let next = try backUp(new, owner: "new", written: [record]).get()
-        XCTAssertTrue(next.replacedOwnCopy)
-        XCTAssertNil(next.setAsideName)
+        XCTAssertEqual(next.setAsideName, aside)
+        XCTAssertEqual(RingSHA256.hex(try bytes(aside)), first.written.fileSHA256)
+        // From then on today's is this install's own.
+        try new.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-19T11:00")!, value: 61)])
+        XCTAssertTrue(try backUp(new, owner: "new", written: [next.written]).get().replacedOwnCopy)
+        XCTAssertEqual(try names(), [aside, file, PhoneBackupFolder.markerName].sorted())
 
         XCTAssertEqual(PhoneBackupSave.check(folder, owner: "old", written: [first.written], day: today), .failure(.otherOwner))
     }
 
-    /// The person went on without restoring: what only the old copy holds stays beside the new one.
-    func testTodaysOldCopyIsKeptWhenThisPhoneHoldsLess() throws {
+    /// The person brought back an older copy than today's. The new phone can save at once, and today's stays too.
+    func testTodaysCopyIsNoHindranceWhenAnOlderOneWasBroughtBack() throws {
         let old = try BackupSnapshotTests.makePhoneDatabase(at: root.appendingPathComponent("old.db").path)
-        let first = try backUp(old, owner: "old", written: []).get()
-        _ = try adopt().get()
+        let yesterdays = try backUp(old, owner: "old", written: [], day: today.adding(days: -1)).get()
+        try old.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-19T07:00")!, value: 60)])
+        let todays = try backUp(old, owner: "old", written: [yesterdays.written]).get()
+        let adopted = try PhoneBackupAdoption.adopt(folder, seen: marker(), owner: "new", today: today, newFolder: "made").get()
         let new = try RingDatabase(path: root.appendingPathComponent("new.db").path)
         try new.upsertSeries(kind: "hr", rows: [SeriesPoint(ts: WallMinute(iso: "2026-11-19T09:00")!, value: 61)])
-        var record = first.written
-        record.contentSHA256 = nil
-        let next = try backUp(new, owner: "new", written: [record]).get()
-        XCTAssertEqual(next.setAsideName, "ring-phone-2026-11-19.set-aside-1.db.gz")
-        XCTAssertEqual(RingSHA256.hex(try bytes("ring-phone-2026-11-19.set-aside-1.db.gz")), first.written.fileSHA256)
+        let record = WrittenCopy(folder: adopted.folder, day: today.iso, bytes: try XCTUnwrap(adopted.todaysBytes), stays: true)
+        XCTAssertEqual(try backUp(new, owner: "new", written: [record]).get().setAsideName, aside)
+        XCTAssertEqual(RingSHA256.hex(try bytes(aside)), todays.written.fileSHA256)
+        // Only its stand-in is on this phone: nothing is on record, and today's place is taken.
+        try put("." + file + ".icloud", Data())
+        try FileManager.default.removeItem(at: folder.url.appendingPathComponent(file))
+        XCTAssertNil(try PhoneBackupAdoption.adopt(folder, seen: marker(), owner: "new", today: today, newFolder: "made").get().todaysBytes)
+        XCTAssertEqual(try backUp(new, owner: "new", written: []), .failure(.todayTaken))
+    }
+
+    /// Between the look into the folder and "Yes, bring it back", another phone took it over, or it got a marker, or lost it.
+    func testOnlyTheFolderThatWasLookedIntoIsTakenOver() throws {
+        try put(file, Data("a copy".utf8))
+        let without = try marker(), another = PhoneBackupFolder.markerData(owner: "another", folder: "theirs")
+        let old = PhoneBackupFolder.MarkerRead.bytes(PhoneBackupFolder.markerData(owner: "old", folder: "theirs"))
+        XCTAssertEqual(try adopt(seen: old), .failure(.otherOwner))
+        try put(PhoneBackupFolder.markerName, another)
+        XCTAssertEqual(try adopt(seen: old), .failure(.otherOwner))
+        XCTAssertEqual(try adopt(seen: without), .failure(.otherOwner))
+        // It couldn't be read then.
+        XCTAssertEqual(try adopt(seen: .notDownloaded), .failure(.notReadable))
+        XCTAssertEqual(try bytes(PhoneBackupFolder.markerName), another)
+        XCTAssertEqual(folder.changes, [])
+        XCTAssertEqual(try adopt(seen: .bytes(another)), .success("theirs"))
     }
 
     func testCopiesWithoutAMarkerGetOne() throws {
         try put(file, Data("a copy".utf8))
-        XCTAssertEqual(adopt(), .success("made"))
+        XCTAssertEqual(try adopt(), .success("made"))
         XCTAssertEqual(try bytes(PhoneBackupFolder.markerName), PhoneBackupFolder.markerData(owner: "new", folder: "made"))
         XCTAssertEqual(try bytes(file), Data("a copy".utf8))
     }
 
     func testItsOwnFolderStaysAsItIs() throws {
         try put(PhoneBackupFolder.markerName, PhoneBackupFolder.markerData(owner: "new", folder: "mine"))
-        XCTAssertEqual(adopt(), .success("mine"))
+        XCTAssertEqual(try adopt(), .success("mine"))
         XCTAssertEqual(folder.changes, [])
     }
 
@@ -310,19 +362,19 @@ final class PhoneBackupAdoptionTests: XCTestCase {
         try put(PhoneBackupFolder.markerName, marker)
         try put(file, Data("a copy".utf8))
         folder.markerOverride = .notDownloaded
-        XCTAssertEqual(adopt(), .failure(.notReadable))
+        XCTAssertEqual(try adopt(), .failure(.notReadable))
         // Another phone changed the marker after it was read.
         folder.markerOverride = .bytes(PhoneBackupFolder.markerData(owner: "older", folder: "theirs"))
-        XCTAssertEqual(adopt(), .failure(.notSaved))
+        XCTAssertEqual(try adopt(), .failure(.notSaved))
         XCTAssertEqual(try bytes(PhoneBackupFolder.markerName), marker)
         folder.markerOverride = .bytes(Data("{\"schema\":2}".utf8))
-        XCTAssertEqual(adopt(), .failure(.otherOwner))
+        XCTAssertEqual(try adopt(), .failure(.otherOwner))
         folder.markerOverride = nil
         folder.unreachable = true
-        XCTAssertEqual(adopt(), .failure(.noAccess))
+        XCTAssertEqual(try adopt(), .failure(.noAccess))
         folder.unreachable = false
         try put("ring-2026-11-18.db.gz", Data("the Mac's".utf8))
-        XCTAssertEqual(adopt(), .failure(.macFolder))
+        XCTAssertEqual(try adopt(), .failure(.macFolder))
         XCTAssertEqual(try bytes(PhoneBackupFolder.markerName), marker)
         XCTAssertEqual(try bytes(file), Data("a copy".utf8))
     }

@@ -25,7 +25,7 @@ def test_phone_backup_restore_uses_coordinated_read_and_no_deletes():
     assert "history.importPhoneBackup(atPath: path, keys: keys, sealer: sealer, now: minute)" in store
 
     # Model imports off-thread and refreshes summary; the page that opened the copy removes it, whatever happens.
-    assert "func restorePhoneBackup(atPath path: String) async -> RestoreResult" in model
+    assert "func restorePhoneBackup(atPath path: String, typed: [Data]) async -> RestoreResult" in model
     assert "store.importPhoneBackup(atPath: path" in model
     assert "MacBackupCopy.copyPickedBackup(url)" in restore
     for end in ("private func askForCode(", "private func fail(", "func startAgain()", "func close()"):

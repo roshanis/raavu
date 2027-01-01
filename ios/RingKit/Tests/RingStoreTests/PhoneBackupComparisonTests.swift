@@ -212,8 +212,9 @@ final class PhoneBackupComparisonTests: XCTestCase {
         XCTAssertTrue(try backUp(after).replacedOwnCopy)
     }
 
-    /// The phone restored today's copy and holds all of it: the ledger's line doesn't keep a copy that nothing needs.
-    func testARestoredCopyIsReplacedLikeAnyOther() throws {
+    /// This phone holds all of today's copy through a restore: the ledger's line alone doesn't keep a copy. (The app keeps it,
+    /// by `stays`, as in the next test.)
+    func testTheLedgersLineIsNoReasonToKeepACopy() throws {
         try backUp(fullPhone())
         let plain = root.appendingPathComponent("restored.db.gz")
         try BackupLock.unlock(try bytes(file), key: key, sealer: XORSealer()).write(to: plain)
@@ -223,6 +224,25 @@ final class PhoneBackupComparisonTests: XCTestCase {
         let saved = try backUp(after)
         XCTAssertTrue(saved.replacedOwnCopy)
         XCTAssertNil(saved.setAsideName)
+    }
+
+    /// From before a restore: the person may have the code of this one, and the new one can have another key.
+    func testACopyThatStaysIsSetAsideAlsoWhenTheNewOneHoldsAllOfIt() throws {
+        let phone = try fullPhone()
+        let first = try backUp(phone)
+        // `PhoneBackupState.recordingRestore`: there was a restore since.
+        written[0].stays = true
+        // Nothing new since: it is the newest copy already.
+        XCTAssertTrue(try backUp(phone).skippedUnchanged)
+        XCTAssertEqual(written[0].stays, true)
+        try addHeartRate(phone, days: 29...29)
+        let second = try backUp(phone, key: newKey, keys: [newKey, key])
+        XCTAssertEqual(second.setAsideName, aside)
+        XCTAssertEqual(RingSHA256.hex(try bytes(aside)), first.written.fileSHA256)
+        // The next one of the day is an ordinary one again.
+        try addHeartRate(phone, days: 30...30)
+        XCTAssertTrue(try backUp(phone, key: newKey, keys: [newKey, key]).replacedOwnCopy)
+        XCTAssertEqual(try names(), [file, aside, PhoneBackupFolder.markerName])
     }
 
     /// What the ring sent anew since: a longer night, another heart rate, and steps where the hour was still empty. The
@@ -353,6 +373,25 @@ final class PhoneBackupComparisonTests: XCTestCase {
             XCTAssertEqual(comparison.newCopyHoldsAll(of: file, digest: try folder.digest(of: file), in: folder), held)
             XCTAssertEqual(asked, [["day-tags.json": Data("tags".utf8)], ["experiments.json": Data("two".utf8)]])
         }
+    }
+
+    /// An app file that this version doesn't read is no file that the new copy holds.
+    func test_D3_anAppFileThatCantBeReadKeepsTheEarlierCopy() throws {
+        let phone = try fullPhone()
+        let tags = ["day-tags.json": Data("tags".utf8)]
+        let new = try phone.writeBackup(toPath: root.appendingPathComponent("new.db.gz").path, files: tags)
+        let comparison = PhoneBackupComparison(snapshotPath: new.path, keys: [key], sealer: XORSealer(), filesHeld: filesHeld)
+        func holds(_ change: (SQLiteConnection) throws -> Void) throws -> Bool {
+            let database = root.appendingPathComponent(UUID().uuidString + ".db").path
+            _ = try phone.writeBackup(toPath: database, files: tags)
+            try change(SQLiteConnection(path: database))
+            let plain = try Data(contentsOf: URL(fileURLWithPath: database))
+            try BackupLock.lock(plain, key: key, sealer: XORSealer()).write(to: folderURL.appendingPathComponent(file))
+            return comparison.newCopyHoldsAll(of: file, digest: try folder.digest(of: file), in: folder)
+        }
+        XCTAssertTrue(try holds { _ in })
+        XCTAssertFalse(try holds { try $0.execute("INSERT INTO app_files (name, data) VALUES ('big.json', zeroblob(?))", [SQLValue(BackupFiles.mostBytes + 1)]) })
+        XCTAssertFalse(try holds { try $0.execute("INSERT INTO app_files (name, data) VALUES ('words.json', 'text')") })
     }
 
     // MARK: - What can't be compared

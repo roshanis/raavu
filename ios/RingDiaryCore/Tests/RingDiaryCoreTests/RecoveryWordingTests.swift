@@ -38,6 +38,13 @@ final class RecoveryWordingTests: XCTestCase {
         XCTAssertEqual(Set(RestoreWording.Problem.allCases.map(RestoreWording.text)).count, RestoreWording.Problem.allCases.count)
     }
 
+    func testItSaysHowManyBackupsWereTried() {
+        XCTAssertEqual(RestoreWording.noneOpened(tried: 1, of: 1), "The one backup in that folder couldn't be opened.")
+        XCTAssertEqual(RestoreWording.noneOpened(tried: 4, of: 4), "None of the 4 backups in that folder could be opened.")
+        XCTAssertEqual(RestoreWording.noneOpened(tried: 10, of: 34),
+                       "Raavu tried the newest 10 of the 34 backups in that folder, and none of them could be opened.")
+    }
+
     func testTheWordingRules() {
         var texts = [
             RecoveryCodeWording.row, RecoveryCodeWording.save, RecoveryCodeWording.show, RecoveryCodeWording.notSaved,
@@ -54,13 +61,14 @@ final class RecoveryWordingTests: XCTestCase {
             RecoveryCodeWording.otherBackups, RecoveryCodeWording.notThisOne, RecoveryCodeWording.notKept,
             RestoreWording.startTitle, RestoreWording.noBackup, RestoreWording.chooseFolder,
             RestoreWording.fromThisFolder, RestoreWording.withoutBackup, RestoreWording.lookingTitle, RestoreWording.looking, RestoreWording.noAccess,
-            RestoreWording.noneFound, RestoreWording.noneOpened, RestoreWording.codeTitle, RestoreWording.code,
+            RestoreWording.noneFound, RestoreWording.noneOpened(tried: 10, of: 34), RestoreWording.codeTitle, RestoreWording.code,
         ]
         texts += [
             RestoreWording.codeWait, RestoreWording.open, RestoreWording.lookAgain, RestoreWording.yoursTitle,
             RestoreWording.goes(from: "2026-03-03", to: "2026-12-29", nights: 2), RestoreWording.yoursNote, RestoreWording.yes,
             RestoreWording.otherFolder, RestoreWording.otherCopy, RestoreWording.otherCopies,
-            RestoreWording.saved(on: "2026-12-29", setAside: 1), RestoreWording.keepFolder, RestoreWording.keepFolderNote,
+            RestoreWording.saved(on: "2026-12-29", setAside: 1), RestoreWording.keepFolder, RestoreWording.keepFolderNote(daily: true),
+            RestoreWording.keepFolderNote(daily: false), RestoreWording.firstCopyMissing("Because."), RestoreWording.firstCopyMissing(nil),
             RestoreWording.folderNotKept("Because."), RestoreWording.restoringTitle, RestoreWording.doneTitle,
             RestoreWording.setUpRing, RestoreWording.done, RestoreWording.cancel,
         ]

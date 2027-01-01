@@ -542,7 +542,7 @@ def test_the_summary_after_a_sync_holds_background_time():
     task = _body(finish, "Task {")
     steps = [ln.strip() for ln in task.strip("{}").splitlines() if ln.strip()]
     assert steps == ["await refreshPhoneSummary()", "HealthExportModel.shared.trigger(.syncEnded)", "refreshPairing()",
-                     "planAutomaticSync()", "if !stepsOnly { backUpByItself() }", "grace.end()"]
+                     "planAutomaticSync()", "if !stepsOnly { backUpByItself(synced: outcome != .failed) }", "grace.end()"]
     assert finish.count("grace.end()") == 2
     # Then, holding no background time, the pairing line once more when the link can tell: it answers only
     # once its systemHoldDelay has passed since the app let the ring go, which a sync that reached the ring
@@ -1533,9 +1533,11 @@ def test_backup_code_changes_files_only_through_its_rules():
     # after `isOwnCopy`. It removes nothing.
     save = _code(RINGSTORE / "PhoneBackupSave.swift")
     protocol = save[save.index("public protocol PhoneBackupFolderAccess"):save.index("public enum PhoneBackupProblem")]
-    # One call removes a file, and it names the digest too. A folder that doesn't implement it removes nothing.
-    named = "func remove(_ name: String, expecting digest: String) throws"
-    assert re.findall(r"(?i)func (?:remove|delete)\w*\(.*", protocol) == [named, named + " { throw PhoneBackupCannot() }"]
+    # One call removes a file, and it names its digest and the digest of the copy that holds all of it. A folder that doesn't
+    # implement it removes nothing.
+    named = "func remove(_ name: String, expecting digest: String, while keeper: String, has keeperDigest: String) throws"
+    assert re.findall(r"(?i)func (?:remove|delete)\w*\(.*", protocol) == [named, named + " {"]
+    assert named + " {\n        throw PhoneBackupCannot()\n    }" in protocol
     assert ".remove(" not in save
     body = _function(save, "save")
     assert "access.copy(localFile: copy.path, to: temp)" in body
@@ -1552,30 +1554,41 @@ def test_backup_code_changes_files_only_through_its_rules():
 
 
 def test_D10_a_backup_is_deleted_in_one_place_only_and_with_its_bytes_checked():
-    # The removal checks the file's bytes inside its own coordinated write, right before it.
+    # The removal checks the bytes of the file and of the newest copy inside its own coordinated access, right before it.
     files = _code(APP / "PhoneBackupFiles.swift")
     remove = _function(files, "remove")
-    assert "coordinate(writingItemAt: file(name), options: .forDeleting" in remove
-    assert (remove.index("coordinate(") < remove.index("fileDigest(at: url) == digest else { throw PhoneBackupFileChanged() }")
+    assert "coordinate(readingItemAt: file(keeper), options: [], writingItemAt: file(name), options: .forDeleting" in remove
+    assert (remove.index("coordinate(") < remove.index("fileDigest(at: newer)) == keeperDigest else { throw PhoneBackupKeeperChanged() }")
+            < remove.index("fileDigest(at: url) == digest else { throw PhoneBackupFileChanged() }")
             < remove.index("removeItem(at: url)"))
     # One caller in RingStore, after the place, the record and everything in the copy were looked at.
     callers = {p.name: _code(p).count(".remove(name") for p in sorted((HERE / "ios").glob("*/Sources/**/*.swift"))}
     callers |= {p.name: _code(p).count(".remove(") for p in (APP / "PhoneBackupFiles.swift", APP / "PhoneBackupModel.swift")}
     assert {name: n for name, n in callers.items() if n} == {"PhoneBackupClearing.swift": 1}
-    run = _function(_code(RINGSTORE / "PhoneBackupClearing.swift"), "run")
+    clearing = _code(RINGSTORE / "PhoneBackupClearing.swift")
+    run = clearing[clearing.index("func run("):]
     steps = ["PhoneBackupRetention.pastTheirPlace(", "copy.stays != true && copy != newest", "let digest = copy.fileSHA256, !digest.isEmpty",
              "copy.damage == damage", "access.isOnThisPhone(name)", "comparison.look(into: name, digest: digest", "case .held:",
-             "access.remove(name, expecting: digest)"]
+             "guard isStillOurs() else { return cleared }",
+             "access.remove(name, expecting: digest, while: PhoneBackupName(day: newestDay).fileName, has: newestDigest)"]
     assert [run.index(step) for step in steps] == sorted(run.index(step) for step in steps)
-    # The app runs it only after a save, with the switch on, and only there an answer changed since doesn't count.
-    save = files[files.index("static func save("):files.index("static func removeSnapshot(")]
-    assert files.count("PhoneBackupClearing.run(") == 1 and "clearsOut ? PhoneBackupClearing.run(" in save
-    assert save.count("comparison(changedSince: false)") == 1 and save.count("comparison(changedSince: true)") == 1
-    assert save.index("comparison(changedSince: false)") < save.index("PhoneBackupClearing.run(") < save.index("comparison(changedSince: true)")
+    # Only there an answer changed since doesn't count.
+    clear, save = _function(files, "clearOut"), _function(files, "save")
+    assert files.count("PhoneBackupClearing.run(") == 1 and "PhoneBackupClearing.run(" in clear
+    assert "comparison(with: plain, changedSince: true)" in clear and "comparison(with: plain, changedSince: false)" in save
+    assert files.count("changedSince: true") == 1
+    # The app runs it only with the switch on, not while the copy before is still waiting for iCloud, and only once the new
+    # copy is on record: without a record that copy would never count as this phone's own again, and closing the app in
+    # between would shut the whole day.
     model = _code(APP / "PhoneBackupModel.swift")
-    assert "let clearsOut = daily" in _function(model, "save") and model.count("clearsOut: clearsOut") == 1
+    saving = _function(model, "save")
+    assert (saving.index("PhoneBackupFiles.save(") < saving.index("keep(state.recordingSuccess(") < saving.index("if daily, lastIsThere {") < saving.index("await clearOut(")
+            < saving.index("isSaving = false", saving.index("await clearOut(")))
+    assert saving.index("let lastIsThere = await refreshUploadNotice()") < saving.index("store.writeBackup(")
+    assert model.count("PhoneBackupPolicy.clearsOut(") == 1 and "return true" not in _function(model, "refreshUploadNotice")
+    assert model.count("await clearOut(") == 1 and model.count("PhoneBackupFiles.clearOut(") == 1
     # What stays is written down, and a restore marks everything saved before it, before it adds anything.
-    assert ".recordingCleared(folder: s.written.folder, removed: done.cleared.removed.map(\\.day)," in model
+    assert "state.recordingCleared(folder: saved.written.folder, removed: done.removed.map(\\.day), staying: done.staying.map(\\.day))" in model
     assert "stays: $0.stays)" in model and "stays: s.written.stays)" in model
     restore = _function(_code(APP / "RingSyncModel.swift"), "restorePhoneBackup")
     assert restore.index("backups.noteRestore()") < restore.index("store.importPhoneBackup(")
@@ -1585,7 +1598,7 @@ def test_D10_a_backup_is_deleted_in_one_place_only_and_with_its_bytes_checked():
 def test_a_backup_by_itself_comes_once_a_day_after_a_sync():
     model = _code(APP / "PhoneBackupModel.swift")
     by_itself = _function(model, "backUpByItself")
-    assert "PhoneBackupPolicy.byItself(on: daily, foreground: UIApplication.shared.applicationState == .active, busy: busy," in by_itself
+    assert "PhoneBackupPolicy.byItself(on: daily, synced: synced, foreground: UIApplication.shared.applicationState == .active," in by_itself
     assert "!isDemo, !isSaving, !deleting" in by_itself and "problem" not in by_itself
     assert by_itself.index("else { return }") < by_itself.index("save(store, in: bookmark, byItself: true)")
     # It says nothing when a sync got in its way or there is nothing to save.
@@ -1599,10 +1612,13 @@ def test_a_backup_by_itself_comes_once_a_day_after_a_sync():
     assert "!isDemo, !DeleteAllRun.shared.blocksWork, !Self.pretendsRings" in ring
     # On for a folder chosen since 0.7.6, whose alert says it. A folder from before has no value stored, so it is off there.
     assert "daily = defaults.bool(forKey: Key.daily)" in model
-    assert "setDaily(true)" in _function(model, "startUsing") and model.count("setDaily(") == 2
+    # Someone who turned it off has it off in the next folder too.
+    assert "setDaily(dailyOnceChosen)" in _function(model, "startUsing") and model.count("setDaily(") == 2
+    assert "var dailyOnceChosen: Bool { defaults.object(forKey: Key.daily) as? Bool ?? true }" in model
     section = _code(APP / "BackupSection.swift")
     assert "Toggle(PhoneBackupWording.daily, isOn: Binding(get: { backups.daily }, set: { backups.setDaily($0) }))" in section
     assert "backups.daily ? PhoneBackupWording.footerOnDaily : PhoneBackupWording.footerOn" in section
+    assert "alertMessage(databaseBytes: databaseBytes, daily: backups.dailyOnceChosen)" in section
 
 
 def test_today_says_when_the_last_backup_is_old():
@@ -1630,11 +1646,11 @@ def test_a_backup_never_takes_the_place_of_a_fuller_one():
             < backup.index("PhoneBackupFiles.save(locked, plain: copy,"))
     # The save looks into the earlier copy, with the unlocked snapshot and every key this phone holds.
     files = _code(APP / "PhoneBackupFiles.swift")
-    save = files[files.index("static func save("):files.index("static func removeSnapshot(")]
-    assert "let keys = BackupKeychain.all()" in save and "PhoneBackupComparison(snapshotPath: plain.path, keys: keys," in save
-    assert "comparison: comparison(changedSince: false))" in save
-    # The unlocked snapshot is still there then: only the save's own end removes it.
-    assert save.index("defer { removeSnapshot(copy) }") < save.index("PhoneBackupComparison(")
+    assert "PhoneBackupComparison(snapshotPath: plain.path, keys: BackupKeychain.all()," in _function(files, "comparison")
+    assert "comparison: comparison(with: plain, changedSince: false))" in _function(files, "save")
+    # The unlocked snapshot is still there then, and for the clearing out: only the backup's own end removes it.
+    assert (backup.index("return", backup.index("codeKeyMissing = true")) < backup.index("defer { PhoneBackupFiles.removeSnapshot(copy) }")
+            < backup.index("PhoneBackupFiles.save(locked"))
     # A copy that was kept is named once under "Last backup", until the next backup starts.
     assert "keptNotice = s.setAsideName.map(PhoneBackupWording.kept)" in backup
     assert backup.index("keptNotice = nil") < backup.index("Task {")

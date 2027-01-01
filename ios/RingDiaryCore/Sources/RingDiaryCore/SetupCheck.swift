@@ -37,14 +37,22 @@ public enum SetupCheck {
         /// A folder for Your backups was chosen, and when the last copy was saved in it.
         public var backupFolderChosen: Bool
         public var lastBackupAt: Date?
-        /// The person has saved the recovery code of the copies.
-        public var recoveryCodeSaved: Bool
+        public var recoveryCode: RecoveryCode
         /// The ring confirmed every logging setting chosen in the app: nil before a sync has read them.
         /// False is not "off". It also covers a setting just changed here, and one the ring didn't answer for.
         public var loggingIsOn: Bool?
 
+        /// Whether the person could open the last copy without this iPhone's keychain.
+        public enum RecoveryCode: Equatable, Sendable, CaseIterable {
+            case notSaved, opensLastCopy
+            /// The last copy was locked with another key than the saved code's.
+            case newerThanLastCopy
+            /// Its key is gone from the keychain, so no copy is saved.
+            case keyMissing
+        }
+
         public init(ringChosen: Bool, problem: SyncProblem?, log: PhoneSyncLog, databaseOK: Bool?,
-                    databaseOpened: Bool, backupFolderChosen: Bool, lastBackupAt: Date?, recoveryCodeSaved: Bool,
+                    databaseOpened: Bool, backupFolderChosen: Bool, lastBackupAt: Date?, recoveryCode: RecoveryCode,
                     loggingIsOn: Bool?) {
             self.ringChosen = ringChosen
             self.problem = problem
@@ -53,7 +61,7 @@ public enum SetupCheck {
             self.databaseOpened = databaseOpened
             self.backupFolderChosen = backupFolderChosen
             self.lastBackupAt = lastBackupAt
-            self.recoveryCodeSaved = recoveryCodeSaved
+            self.recoveryCode = recoveryCode
             self.loggingIsOn = loggingIsOn
         }
     }
@@ -203,7 +211,14 @@ public enum SetupCheck {
     static func backups(_ f: Facts, now: Date) -> Line {
         guard f.backupFolderChosen else { return Line(.check, "Backups", "no folder chosen (Ring tab > Settings > Your backups)") }
         guard let last = f.lastBackupAt else { return Line(.check, "Backups", "folder chosen, no copy saved yet") }
-        return Line(now.timeIntervalSince(last) <= backupLate && f.recoveryCodeSaved ? .ok : .check, "Backups",
-                    "last copy saved \(ago(last, now: now))" + (f.recoveryCodeSaved ? "" : "; no recovery code saved yet"))
+        let code: String
+        switch f.recoveryCode {
+        case .opensLastCopy: code = ""
+        case .notSaved: code = "; no recovery code saved yet"
+        case .newerThanLastCopy: code = "; your recovery code doesn't open it yet"
+        case .keyMissing: code = "; the key for your recovery code is gone, so no new ones are saved"
+        }
+        return Line(now.timeIntervalSince(last) <= backupLate && f.recoveryCode == .opensLastCopy ? .ok : .check, "Backups",
+                    "last copy saved \(ago(last, now: now))" + code)
     }
 }

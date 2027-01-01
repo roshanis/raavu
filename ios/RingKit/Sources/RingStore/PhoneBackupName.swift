@@ -144,8 +144,8 @@ public struct WrittenCopy: Codable, Hashable, Sendable {
     /// The mark of what damage the app's own files had seen by then (`SavedEntries.damage`), "" without any. Absent on
     /// records from before 0.7.1, whose copies hold none of these files.
     public var damage: String?
-    /// True for a copy that `PhoneBackupClearing` never removes and never looks into again: it holds something that a later
-    /// copy lacked, or there was a restore since. Absent otherwise.
+    /// True for a copy that `PhoneBackupClearing` never removes and never looks into again, and that no copy of the same day
+    /// takes the place of: it holds something that a later copy lacked, or there was a restore since. Absent otherwise.
     public var stays: Bool?
 
     public init(folder: String, day: String, bytes: Int64, contentSHA256: String? = nil, fileSHA256: String? = nil,

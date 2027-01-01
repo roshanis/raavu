@@ -112,10 +112,11 @@ the owner chose to drop it on 2026-12-13. The jumps are listed in SCORES.md, "Wh
   delete the app itself and install it again, it leaves everything in Health up to the day of the new
   install as it is. (Both go by the phone's date, so they hold while that is right.)
 - **D9** Once you have saved a recovery code, every new backup is locked so that this code opens it. When its key
-  is gone from the phone, nothing is saved until you type the code or make a new one, and Raavu says so.
+  is gone from the phone, nothing is saved until the key is back or you make a new code, and Raavu says so.
 - **D10** Raavu deletes a backup only if this phone made it, nobody has changed the file since, and nothing in it is
   missing from the newest copy, apart from answers you have changed since. The newest 7 stay, one a week for the
-  8 weeks before them, and every copy from before a restore. With "Back up once a day" off it deletes none.
+  8 weeks before them, and every copy from before a restore. With "Back up once a day" off it deletes none. A
+  second backup on the same day takes the place of the first only if it has everything in it, with the same answers.
 
 ## Privacy
 

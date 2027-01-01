@@ -58,7 +58,8 @@ public struct PhoneBackupComparison {
                 try Self.unpack(snapshotPath, to: newPath)
                 _ = try HistoryImport.checkSource(SQLiteConnection.openReadOnly(path: earlierPath))
                 let new = try RingDatabase(path: newPath), earlier = try RingDatabase(path: earlierPath)
-                return try filesHeld(BackupFiles.read(earlier.connection), BackupFiles.read(new.connection))
+                guard let earlierFiles = try BackupFiles.readAll(earlier.connection) else { return false }
+                return try filesHeld(earlierFiles, BackupFiles.read(new.connection))
                     && new.holdsAll(of: earlier, itself: newPath)
             } ? .held : .hasMore
         } catch is NotReadNow {
