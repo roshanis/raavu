@@ -605,7 +605,8 @@ re-exports nothing; import `RingKit` too).
   `scanForCandidates(duration:)` gives the "choose your ring" list (`RingCandidate`): first the rings iOS
   holds paired to this phone (from `retrieveConnectedPeripherals`, named `R0…`, `R1…`, `COLMI R0…`, `COLMI R1…` or `COLMI Ring …`, seen advertising in the same search, or the pinned
   ring; `RingCandidate.paired`; `pairedToThisPhone`, no address), then the rings seen advertising, nearest first
-  (`RingCandidate.merged`). The link saves no choice itself. `RingTryout.choose` puts the
+  (`RingCandidate.merged`). The app asks before the first ring is tried (`RingPin.firstAsking`) and before one that may
+  not be the ring chosen before (`RingPin.choice`). The link saves no choice itself. `RingTryout.choose` puts the
   tapped ring in a `TrialPinStore`, which the link reads, connects and finds the two services, asks once more
   whether the try was stopped, and only then calls the app's `keep`, which saves the ring and starts the first
   sync over the open connection. Any other ending lets the ring go and leaves the saved one. A connection that

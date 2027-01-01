@@ -111,6 +111,7 @@ public enum FirstSetup {
     public static let chooseAnotherNote =
         "What Raavu has read from the ring saved now stays on this iPhone and counts as yours. If that ring is yours too, that's fine. "
         + "If it's someone else's, delete it first: tap Cancel, finish this setup, then open Raavu's Settings > Delete all my data. "
+        + "If that ring is in iPhone Settings > Bluetooth, tap ⓘ next to it, then Forget This Device. "
         + "Raavu then starts from the beginning, and you can choose your own ring."
     /// Above the list while a ring paired to this iPhone stands first in it, ahead of nearer ones.
     public static let pairedFirst = "The first ring is already paired to this iPhone. Check that it's yours."
@@ -123,11 +124,11 @@ public enum FirstSetup {
         "Tap \(RingPhase.ready.search ?? ""). If your iPhone asks, allow Bluetooth.",
     ]
 
-    /// What a tap does, before the search and right above the rings that were found, on every way to them. In full it stands
+    /// What connecting to a ring does, before the search and right above the rings that were found, on every way to them. In full it stands
     /// under the rings (`changes`), also for a ring that records already.
-    public static let changesInShort = "Raavu adds its readings to yours, changes what it records and can set its clock."
+    public static let changesInShort = "Raavu then adds its readings to yours, can change what it records and can set its clock."
     public static let beforeTheSearch = "Next you tap your ring in a list. " + changesInShort
-    public static let changesTitle = "When you tap your ring, Raavu:"
+    public static let changesTitle = "When Raavu connects to your ring, it:"
     public static func changes(_ prefs: RingLoggingPreferences) -> [String] {
         let records = ["heart rate"] + (prefs.stressEnabled ? ["stress"] : []) + (prefs.spo2Enabled ? ["blood oxygen"] : [])
         return [
@@ -139,8 +140,15 @@ public enum FirstSetup {
     public static let exactChanges = "See the exact settings"
     /// Over the rings that were found, also when it is only one.
     public static let onlyYours = "Tap only your own ring. " + changesInShort
+    /// The question before the first ring is connected to, in setup and on the Ring tab. Nothing in what a ring sends says
+    /// whose it is, and a tap on somebody else's would read their history and could change what it records.
+    public static let firstRingTitle = "Is this your ring?"
+    public static let firstRing =
+        "Raavu can't tell whose ring this is. If it's someone else's, Raavu would read their data as yours and could change their ring's settings. "
+        + "Not sure? Tap Cancel, take your ring away from other rings and look again."
+    public static let firstRingYes = "Yes, it's mine"
     /// While the search runs.
-    public static let keepClose = "Keep your ring close to this iPhone. This takes a few seconds."
+    public static let keepClose = "Keep your ring close to this iPhone, and other rings away. This takes a few seconds."
 
     /// While the tapped ring is connected to, and while its first sync runs on a ring iOS hasn't paired yet.
     public static let pairing = "If your iPhone asks to pair the ring, tap Pair."

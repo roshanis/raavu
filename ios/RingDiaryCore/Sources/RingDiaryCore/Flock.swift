@@ -291,7 +291,7 @@ public struct Flock: Sendable {
         case flying
         /// The same picture stays: nobody sees it, or the shape is done. Nothing is worked out or drawn then.
         case held
-        /// A picture that never moved: Reduce Motion or Low Power Mode.
+        /// A picture that never moved: Reduce Motion or Low Power Mode (not on the ring's screen in setup, `FlockView.fliesInLowPower`).
         case still
     }
 

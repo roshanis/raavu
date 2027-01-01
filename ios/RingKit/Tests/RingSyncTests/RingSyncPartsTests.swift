@@ -477,6 +477,40 @@ final class PairedRingPinTests: XCTestCase {
                        .cannotPin)
     }
 
+    func testTheFirstRingIsNeverChosenSilently() {
+        // A friend's first setup with two other people's rings in reach: nothing shows whose a ring is.
+        let id = UUID()
+        let advertised = RingCandidate(peripheralID: id, address: address, name: "R09 sample", rssi: -40)
+        let paired = RingCandidate(peripheralID: id, address: nil, name: "R09 sample", rssi: 0, pairedToThisPhone: true)
+        for ring in [advertised, paired] {
+            XCTAssertEqual(RingPin.firstAsking(ring, current: nil), ring.pin.map { .confirm($0) })
+            // Once a ring is chosen it is `choice`: that ring needs no question, another one does.
+            for pin in [RingPin(address: address, peripheralID: id), RingPin(address: otherAddress, peripheralID: UUID())] {
+                XCTAssertEqual(RingPin.firstAsking(ring, current: pin), RingPin.choice(ring, current: pin))
+            }
+        }
+        let unknown = RingCandidate(peripheralID: id, address: nil, name: nil, rssi: -50)
+        XCTAssertEqual(RingPin.firstAsking(unknown, current: nil), .cannotPin)
+    }
+
+    func testAPersonWhoAskedForAnotherRingSeesTheChosenOneLast() {
+        func ring(_ address: RingAddress?, _ rssi: Int, paired: Bool = false) -> RingCandidate {
+            RingCandidate(peripheralID: UUID(), address: address, name: "R09", rssi: rssi, pairedToThisPhone: paired)
+        }
+        let wrong = ring(nil, 0, paired: true), near = ring(address, -40), far = ring(otherAddress, -80)
+        let list = [wrong, near, far]
+        XCTAssertEqual(RingCandidate.chosenLast(list, pin: wrong.pin), [near, far, wrong])
+        XCTAssertEqual(RingCandidate.chosenLast(list, pin: near.pin), [wrong, far, near])
+        XCTAssertEqual(RingCandidate.chosenLast(list, pin: nil), list)
+        // Another device with the saved ring's address isn't surely that ring: it stays ahead of it, behind the others.
+        let copy = ring(address, -60)
+        XCTAssertEqual(RingCandidate.chosenLast([wrong, copy, far], pin: RingPin(address: address, peripheralID: wrong.peripheralID)),
+                       [far, copy, wrong])
+        // A pin with only an address still moves its ring.
+        XCTAssertEqual(RingCandidate.chosenLast([near, far], pin: RingPin(address: address)), [far, near])
+        XCTAssertEqual(RingCandidate.chosenLast(list, pin: RingPin(address: nil, peripheralID: UUID())), list)
+    }
+
     func testChoosingAnotherPairedRingIsNeverSilent() {
         // The wife's-ring case: iOS holds another R09 paired to this phone, and the pinned ring was chosen
         // by its address. Picking the paired ring would replace an address-checked pin with an
