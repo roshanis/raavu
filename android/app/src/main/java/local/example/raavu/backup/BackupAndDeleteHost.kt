@@ -305,12 +305,21 @@ data class BackupRestoreUiState(
  */
 object BackupAndRestoreHost {
     private val processId: String = java.util.UUID.randomUUID().toString()
+
+    // Final check Point 2: In production the worker thread has NO custom UncaughtExceptionHandler
+    // so an unexpected crash surfaces normally instead of being swallowed and leaving backupBusy stuck.
+    // Tests may opt in via setCaptureWorkerErrorsForTest(true) and must turn it off in finally.
+    @Volatile
+    private var captureWorkerErrorsForTest: Boolean = false
     private val lastWorkerError = AtomicReference<Throwable?>(null)
+    private val testErrorHandler = Thread.UncaughtExceptionHandler { _, t ->
+        lastWorkerError.compareAndSet(null, t)
+    }
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "raavu-backup-restore").apply {
             isDaemon = true
-            setUncaughtExceptionHandler { _, t ->
-                lastWorkerError.compareAndSet(null, t)
+            if (captureWorkerErrorsForTest) {
+                uncaughtExceptionHandler = testErrorHandler
             }
         }
     }
@@ -556,6 +565,21 @@ object BackupAndRestoreHost {
         stagedToClean?.cleanup()
         synchronized(stateLock) {
             state = BackupRestoreUiState()
+        }
+    }
+
+    internal fun setCaptureWorkerErrorsForTest(enabled: Boolean) {
+        captureWorkerErrorsForTest = enabled
+        lastWorkerError.set(null)
+        val applied = CountDownLatch(1)
+        executor.execute {
+            Thread.currentThread().uncaughtExceptionHandler = if (enabled) testErrorHandler else null
+            applied.countDown()
+        }
+        try {
+            applied.await(5, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
     }
 

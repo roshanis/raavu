@@ -288,13 +288,8 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             }
             let dst = url(name)
             let src = url(from)
-            if let tamper = tamperTargetBeforeReplace, tamper == name {
-                tamperTargetBeforeReplace = nil
-                try Data("tampered-in-between".utf8).write(to: dst, options: .atomic)
-            }
-            guard try PhoneBackupSave.fileDigest(at: dst) == digest else {
-                throw PhoneBackupFileChanged()
-            }
+            // Final check Point 1: Verify temporary copy FIRST, then fresh listing/set-aside slot,
+            // then read today's file LAST (size + digest) right before moveItem with nothing in between.
             if let wantNewDigest = expectedNewDigest, expectedNewBytes > 0 {
                 let srcBytes = try Data(contentsOf: src)
                 let srcDigest = try PhoneBackupSave.fileDigest(at: src)
@@ -306,7 +301,15 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             guard let setAsideName = setAsideNames.first(where: { !existing.contains($0) && !existing.contains(".\($0).icloud") }) else {
                 throw AndroidBackupFolderError.failed("no_set_aside_name")
             }
-            let oldSize = (try? FileManager.default.attributesOfItem(atPath: dst.path)[.size] as? NSNumber)?.int64Value
+            if let tamper = tamperTargetBeforeReplace, tamper == name {
+                tamperTargetBeforeReplace = nil
+                try Data("tampered-in-between".utf8).write(to: dst, options: .atomic)
+            }
+            let oldBytesData = try Data(contentsOf: dst)
+            let oldSize = Int64(oldBytesData.count)
+            guard try PhoneBackupSave.fileDigest(at: dst) == digest else {
+                throw PhoneBackupFileChanged()
+            }
             let setAsideURL = url(setAsideName)
             try FileManager.default.moveItem(at: dst, to: setAsideURL)
             runFileKeys.removeValue(forKey: name)
@@ -4892,6 +4895,7 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
         private var runHandles: [String: TrackedDoc] = [:]
         private var seenReservedNames: Set<String> = []
         private var observedExistingDocs: [String: String] = [:]
+        private var observedExistingSizeAndDigest: [String: SizeDigest] = [:]
         private var lastRenamedTargetName: String?
         private var lastRenamedDoc: TrackedDoc?
         private var expectedNewDigest: String?
@@ -5121,6 +5125,14 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             if hasOtherDocumentNamed(pre, name: to, ownIds: [srcId]) {
                 throw AndroidBackupFolderError.failed("destination_exists")
             }
+            // Final check Point 1: Listing first, today's bytes LAST right before renameDocument.
+            if to.contains(".set-aside-"),
+               runHandles[from] == nil,
+               let expectedSizeDigest = observedExistingSizeAndDigest[from] {
+                guard let liveCheck = streamSizeAndDigest(srcId), liveCheck == expectedSizeDigest else {
+                    throw AndroidBackupFolderError.failed("source_bytes_changed")
+                }
+            }
             let renamed = drive.renameDocument(srcId, to: to)
             let cand = renamed ?? srcId
             let ok = drive.queryDisplayName(cand) == to ||
@@ -5218,11 +5230,8 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                 guard m.count == 1 else { throw AndroidBackupFolderError.failed("source_missing") }
                 sourceId = m[0].id
             }
-            guard let oldCheck = streamSizeAndDigest(targetId) else {
-                throw AndroidBackupFolderError.failed("digest_failed")
-            }
-            guard oldCheck.digest == expectedOldDigest else { throw PhoneBackupFileChanged() }
-            let expectedOldBytes = oldCheck.size
+            // Final check Point 1: Check temp copy FIRST, fresh listing with name/occupant checks
+            // next, then read today's file LAST right before renameDocument with nothing in between.
             guard let srcCheck = streamSizeAndDigest(sourceId),
                   srcCheck.size == expectedNewBytes, srcCheck.digest == expectedNewDigest else {
                 throw AndroidBackupFolderError.failed("new_file_mismatch")
@@ -5243,6 +5252,16 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             if hasOtherDocumentNamed(preStage, name: targetName, ownIds: [targetId]) {
                 throw AndroidBackupFolderError.failed("target_ambiguous")
             }
+            guard let oldCheck = streamSizeAndDigest(targetId) else {
+                throw AndroidBackupFolderError.failed("digest_failed")
+            }
+            if oldCheck.digest != expectedOldDigest ||
+                (runHandles[targetName] == nil &&
+                    observedExistingSizeAndDigest[targetName] != nil &&
+                    oldCheck != observedExistingSizeAndDigest[targetName]) {
+                throw PhoneBackupFileChanged()
+            }
+            let expectedOldBytes = oldCheck.size
             let staged = drive.renameDocument(targetId, to: setAsideName)
             let stageCand = staged ?? targetId
             var confirmedOldId: String?
@@ -5405,12 +5424,18 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
             guard let id = resolveHandleForRead(name), let chk = streamSizeAndDigest(id) else {
                 throw AndroidBackupFolderError.failed("size_failed")
             }
+            if runHandles[name] == nil && observedExistingSizeAndDigest[name] == nil {
+                observedExistingSizeAndDigest[name] = chk
+            }
             return chk.size
         }
 
         func digest(of name: String) throws -> String {
             guard let id = resolveHandleForRead(name), let chk = streamSizeAndDigest(id) else {
                 throw AndroidBackupFolderError.failed("digest_failed")
+            }
+            if runHandles[name] == nil && observedExistingSizeAndDigest[name] == nil {
+                observedExistingSizeAndDigest[name] = chk
             }
             return chk.digest
         }
@@ -6030,13 +6055,20 @@ final class BackupAndDeleteBridgeTests: XCTestCase {
                   FileManager.default.fileExists(atPath: src.path) else {
                 throw AndroidBackupFolderError.failed("missing")
             }
-            let liveDigest = try PhoneBackupSave.fileDigest(at: dst)
-            guard liveDigest == digest else {
-                throw PhoneBackupFileChanged()
+            if let wantNewDigest = expectedNewDigest, expectedNewBytes > 0 {
+                let srcBytes = try Data(contentsOf: src)
+                let srcDigest = try PhoneBackupSave.fileDigest(at: src)
+                guard Int64(srcBytes.count) == expectedNewBytes, srcDigest == wantNewDigest else {
+                    throw AndroidBackupFolderError.failed("new_file_mismatch")
+                }
             }
             let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
             guard let sa = setAsideCandidates.first(where: { !existing.contains($0) }) else {
                 throw AndroidBackupFolderError.failed("no_set_aside_name")
+            }
+            let liveDigest = try PhoneBackupSave.fileDigest(at: dst)
+            guard liveDigest == digest else {
+                throw PhoneBackupFileChanged()
             }
             let saURL = url(sa)
             try FileManager.default.moveItem(at: dst, to: saURL)

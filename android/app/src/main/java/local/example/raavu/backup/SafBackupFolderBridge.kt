@@ -709,6 +709,9 @@ class SafBackupFolderBridge internal constructor(
         if (toName in seenReservedNames && runHandles[toName]?.handle != srcHandle) {
             return "destination_exists"
         }
+        val preChildren = queryChildren() ?: return "list_failed"
+        val srcOwnHandles = setOf(srcHandle)
+        val srcOwnDocIds = setOfNotNull(srcDocId)
         if (toName.contains(".set-aside-")) {
             val observed = observedExistingDocs[fromName]
             if (trackedSrc == null && observed != null) {
@@ -717,21 +720,6 @@ class SafBackupFolderBridge internal constructor(
                     return "source_changed"
                 }
             }
-            // Extra-round Point 1: Path-based IDs stay identical when another file replaces
-            // `fromName` in place, so compare the live streamed size + SHA-256 against the
-            // initial bytes read from `fromName` earlier in this run.
-            val expectedBytesAndDigest = observedExistingSizeAndDigest[fromName]
-            if (trackedSrc == null && expectedBytesAndDigest != null) {
-                val liveCheck = streamSizeAndDigest(srcHandle)
-                if (liveCheck == null || liveCheck != expectedBytesAndDigest) {
-                    return "source_bytes_changed"
-                }
-            }
-        }
-        val preChildren = queryChildren() ?: return "list_failed"
-        val srcOwnHandles = setOf(srcHandle)
-        val srcOwnDocIds = setOfNotNull(srcDocId)
-        if (toName.contains(".set-aside-")) {
             val srcShownAtFrom = preChildren.any {
                 it.name == fromName && isKnownOwnEntry(it, srcOwnHandles, srcOwnDocIds)
             }
@@ -741,6 +729,18 @@ class SafBackupFolderBridge internal constructor(
         }
         if (hasOtherDocumentNamed(preChildren, toName, ownHandles = srcOwnHandles, ownDocIds = srcOwnDocIds)) {
             return "destination_exists"
+        }
+        // Final check Point 1: In rename() to a set-aside name, read today's bytes LAST — right
+        // after the fresh listing and right before ops.renameDocument() with nothing in between.
+        // Never use the size from the listing to decide.
+        if (toName.contains(".set-aside-")) {
+            val expectedBytesAndDigest = observedExistingSizeAndDigest[fromName]
+            if (trackedSrc == null && expectedBytesAndDigest != null) {
+                val liveCheck = streamSizeAndDigest(srcHandle)
+                if (liveCheck == null || liveCheck != expectedBytesAndDigest) {
+                    return "source_bytes_changed"
+                }
+            }
         }
 
         return try {
@@ -931,21 +931,14 @@ class SafBackupFolderBridge internal constructor(
                 newDocId = matches[0].documentId
             }
 
-            // R1: Re-verify the existing file under targetName still matches the recorded old digest.
-            val oldCheck = streamSizeAndDigest(targetHandle) ?: return "digest_failed"
-            if (oldCheck.second != expectedOldDigest) {
-                return BackupFolderCallbacks.ERROR_FILE_CHANGED
-            }
-            val expectedOldBytes = oldCheck.first
-
-            // R2: Re-verify the new temp file matches expectedNewBytes & expectedNewDigest BEFORE moving target.
+            // R1 (Final check Point 1): Verify the new temporary copy FIRST.
             val sourceCheck = streamSizeAndDigest(sourceHandle) ?: return "source_verify_failed"
             if (sourceCheck.first != expectedNewBytes || sourceCheck.second != expectedNewDigest) {
                 return "new_file_mismatch"
             }
 
-            // R3 (A2, A4 & Round 5 B1, B2): Fresh listing AFTER all reading of bytes is done, right
-            // before staging old copy to a free visible set-aside name:
+            // R2 (A2, A4 & Round 5 B1, B2): Fresh listing with name and occupant checks (never
+            // using the listing's size to decide):
             // - Skip any slot already seen in use during this run (B1 / Codex 1).
             // - Require that this SAME target document is still shown under `targetName` with no
             //   other document there (B2 / Codex 2).
@@ -965,6 +958,17 @@ class SafBackupFolderBridge internal constructor(
             if (hasOtherDocumentNamed(preStageChildren, targetName, targetOwnHandles, targetOwnDocIds)) {
                 return "target_ambiguous"
             }
+
+            // R3 (Final check Point 1): Read today's file LAST and compare its streamed size and
+            // SHA-256 right before ops.renameDocument() with nothing in between.
+            val oldCheck = streamSizeAndDigest(targetHandle) ?: return "digest_failed"
+            val observedOldBytesAndDigest = observedExistingSizeAndDigest[targetName]
+            if (oldCheck.second != expectedOldDigest ||
+                (trackedTarget == null && observedOldBytesAndDigest != null && oldCheck != observedOldBytesAndDigest)
+            ) {
+                return BackupFolderCallbacks.ERROR_FILE_CHANGED
+            }
+            val expectedOldBytes = oldCheck.first
 
             // R4: Rename the old copy to the visible set-aside name and confirm via handle first (A3).
             val stagedHandle = try {
@@ -1618,31 +1622,37 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
             if (trackedSrc != null && fileKeyOf(src) != trackedSrc.fileKey) {
                 return "source_missing"
             }
-            val oldCheck = streamSizeAndDigest(target) ?: return "digest_failed"
-            if (oldCheck.second != expectedOldDigest) {
-                return BackupFolderCallbacks.ERROR_FILE_CHANGED
-            }
-            val expectedOldBytes = oldCheck.first
-            val oldFileKey = fileKeyOf(target)
-            val observedOldKey = observedExistingFileKeys[targetName]
-            if (!runFileKeys.containsKey(targetName) && observedOldKey != null && oldFileKey != observedOldKey) {
-                return "target_changed"
-            }
+            // Final check Point 1: Verify the new temporary copy FIRST.
             val srcCheck = streamSizeAndDigest(src) ?: return "source_verify_failed"
             if (srcCheck.first != expectedNewBytes || srcCheck.second != expectedNewDigest) {
                 return "new_file_mismatch"
             }
             val newFileKey = fileKeyOf(src)
 
-            // A2 & Round 5 B1/B2: Stage old copy under a free visible name from shared
-            // PhoneBackupName.setAsideNames, verifying target is still this same file right before staging.
+            // Fresh directory/name check next: pick a free visible set-aside name and verify
+            // target is still present with the expected file key.
             val setAsideName = setAsideCandidates.firstOrNull { cand ->
                 !child(cand).exists() && !runFileKeys.containsKey(cand) && cand !in seenReservedNames
             } ?: return "no_set_aside_name"
-            if (!target.isFile || (oldFileKey != null && fileKeyOf(target) != oldFileKey)) {
+            if (!target.isFile) {
                 return "target_moved_or_missing"
             }
+            val oldFileKey = fileKeyOf(target)
+            val observedOldKey = observedExistingFileKeys[targetName]
+            if (!runFileKeys.containsKey(targetName) && observedOldKey != null && oldFileKey != observedOldKey) {
+                return "target_changed"
+            }
             val staging = child(setAsideName)
+            // Read today's file LAST and compare size and digest right before target.renameTo()
+            // with nothing in between.
+            val oldCheck = streamSizeAndDigest(target) ?: return "digest_failed"
+            val observedOldBytesAndDigest = observedExistingSizeAndDigest[targetName]
+            if (oldCheck.second != expectedOldDigest ||
+                (!runFileKeys.containsKey(targetName) && observedOldBytesAndDigest != null && oldCheck != observedOldBytesAndDigest)
+            ) {
+                return BackupFolderCallbacks.ERROR_FILE_CHANGED
+            }
+            val expectedOldBytes = oldCheck.first
             if (!target.renameTo(staging) || !staging.isFile || target.exists()) {
                 if (staging.isFile && !target.exists()) {
                     val keyMatch = oldFileKey == null || fileKeyOf(staging) == oldFileKey

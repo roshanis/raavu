@@ -2131,57 +2131,61 @@ class BackupFolderAndParserUnitTest {
             //    checkBackupFolderCall, releases unused grants via the injected callback, finishes
             //    cleanly on the worker, and throws zero uncaught worker exceptions (Extra-round Point 3).
             BackupAndRestoreHost.resetForTest()
-            BackupAndRestoreHost.clearWorkerErrorForTest()
-            val acceptedUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu"
-            val releasedKeepUris = mutableListOf<String?>()
-            BackupAndRestoreHost.releaseUnusedTreePermissions = { _, keepUri ->
-                releasedKeepUris.add(keepUri)
-                true
-            }
-            val workerFinished = CountDownLatch(1)
-            val acceptedCalled = CountDownLatch(1)
-            val localDir = tempFolder.newFolder("r5-a1-extstorage-mock")
-            BackupAndRestoreHost.folderBridgeFactory = { _, _, _ -> LocalDirBackupFolderBridge(localDir) }
-            BackupAndRestoreHost.checkBackupFolderCall = { _, _, uri, _, _, _ ->
-                assertEquals(acceptedUri, uri)
-                acceptedCalled.countDown()
-                EngineResult.Success(
-                    local.example.raavu.engine.BackupFolderCheckResult(
-                        accepted = true,
-                        folderName = "Raavu",
-                        problemCode = null,
-                        problemMessage = null,
-                        readyForBackup = false,
-                        hasRingData = true
-                    )
-                )
-            }
-            val finishListener: (BackupRestoreUiState) -> Unit = { s ->
-                if (!s.backupBusy && s.settingsReloadSeq >= 1L) workerFinished.countDown()
-            }
-            BackupAndRestoreHost.addListener(finishListener)
+            BackupAndRestoreHost.setCaptureWorkerErrorsForTest(true)
             try {
-                BackupAndRestoreHost.handlePickedBackupFolderUri(
-                    appCtx = ctx,
-                    storageDir = storage,
-                    dbPath = dbPath,
-                    uriString = acceptedUri,
-                    onStarted = {},
-                    folderNameProvider = { "Raavu" },
-                    releaseIfRejected = {},
-                    tzId = "America/Chicago",
-                    use24h = true,
-                    localeId = "en-US",
-                    allowLocal = false
-                )
-                assertTrue("Phone storage authority must be accepted", acceptedCalled.await(5, TimeUnit.SECONDS))
-                assertTrue("Worker must finish cleanly after accepting phone storage folder", workerFinished.await(5, TimeUnit.SECONDS))
+                val acceptedUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu"
+                val releasedKeepUris = mutableListOf<String?>()
+                BackupAndRestoreHost.releaseUnusedTreePermissions = { _, keepUri ->
+                    releasedKeepUris.add(keepUri)
+                    true
+                }
+                val workerFinished = CountDownLatch(1)
+                val acceptedCalled = CountDownLatch(1)
+                val localDir = tempFolder.newFolder("r5-a1-extstorage-mock")
+                BackupAndRestoreHost.folderBridgeFactory = { _, _, _ -> LocalDirBackupFolderBridge(localDir) }
+                BackupAndRestoreHost.checkBackupFolderCall = { _, _, uri, _, _, _ ->
+                    assertEquals(acceptedUri, uri)
+                    acceptedCalled.countDown()
+                    EngineResult.Success(
+                        local.example.raavu.engine.BackupFolderCheckResult(
+                            accepted = true,
+                            folderName = "Raavu",
+                            problemCode = null,
+                            problemMessage = null,
+                            readyForBackup = false,
+                            hasRingData = true
+                        )
+                    )
+                }
+                val finishListener: (BackupRestoreUiState) -> Unit = { s ->
+                    if (!s.backupBusy && s.settingsReloadSeq >= 1L) workerFinished.countDown()
+                }
+                BackupAndRestoreHost.addListener(finishListener)
+                try {
+                    BackupAndRestoreHost.handlePickedBackupFolderUri(
+                        appCtx = ctx,
+                        storageDir = storage,
+                        dbPath = dbPath,
+                        uriString = acceptedUri,
+                        onStarted = {},
+                        folderNameProvider = { "Raavu" },
+                        releaseIfRejected = {},
+                        tzId = "America/Chicago",
+                        use24h = true,
+                        localeId = "en-US",
+                        allowLocal = false
+                    )
+                    assertTrue("Phone storage authority must be accepted", acceptedCalled.await(5, TimeUnit.SECONDS))
+                    assertTrue("Worker must finish cleanly after accepting phone storage folder", workerFinished.await(5, TimeUnit.SECONDS))
+                } finally {
+                    BackupAndRestoreHost.removeListener(finishListener)
+                }
+                assertTrue("Worker queue must drain cleanly", BackupAndRestoreHost.awaitIdleForTest(5_000L))
+                assertNull("Worker must not throw an uncaught exception", BackupAndRestoreHost.takeWorkerErrorForTest())
+                assertEquals("Injected releaseUnusedTreePermissions callback must run with keepUri", listOf<String?>(acceptedUri), releasedKeepUris)
             } finally {
-                BackupAndRestoreHost.removeListener(finishListener)
+                BackupAndRestoreHost.setCaptureWorkerErrorsForTest(false)
             }
-            assertTrue("Worker queue must drain cleanly", BackupAndRestoreHost.awaitIdleForTest(5_000L))
-            assertNull("Worker must not throw an uncaught exception", BackupAndRestoreHost.takeWorkerErrorForTest())
-            assertEquals("Injected releaseUnusedTreePermissions callback must run with keepUri", listOf<String?>(acceptedUri), releasedKeepUris)
         } finally {
             BackupAndRestoreHost.checkBackupFolderCall = prevCheck
             BackupAndRestoreHost.runBackupCall = prevRun
@@ -2519,5 +2523,259 @@ class BackupFolderAndParserUnitTest {
         assertArrayEquals("MyArchive.db.gz must keep its bytes", oldBytes, files2[archiveName])
         assertFalse("No set-aside file may be created", files2.containsKey(setAside1))
         assertFalse("Own temp file must be removed", files2.containsKey(tmpName))
+    }
+
+    @Test
+    fun finalCheckPoint1PathIdsReplaceLeavesOtherFileUntouchedWhenSwappedDuringTempRereadDifferentAndSameSize() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val archiveName = "MyArchive.db.gz"
+        val oldBytes = ByteArray(4096) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+        val newBytes = ByteArray(6144) { i -> ((i * 17 + 13) and 0xFF).toByte() }
+        val otherDifferentSize = "other-18-byte-file".toByteArray(StandardCharsets.UTF_8)
+        val otherSameSize = ByteArray(oldBytes.size) { i -> ((i * 29 + 3) and 0xFF).toByte() }
+        assertEquals(18, otherDifferentSize.size)
+        assertEquals(oldBytes.size, otherSameSize.size)
+        assertFalse(oldBytes.contentEquals(otherSameSize))
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val prefix = "primary:Documents/Raavu/"
+
+        fun runSwapDuringTempRereadCase(label: String, replacementBytes: ByteArray) {
+            val files = linkedMapOf(todayName to oldBytes.copyOf())
+            var inReplace = false
+            var swappedDuringTempReread = false
+            val ops = object : SafDocumentOps {
+                private fun nameOf(handle: Any): String = (handle as String).removePrefix(prefix)
+                override fun queryChildren(): List<SafChildEntry> =
+                    files.entries.map { (name, bytes) ->
+                        val id = prefix + name
+                        SafChildEntry(id, id, name, "application/octet-stream", bytes.size.toLong())
+                    }
+                override fun queryDisplayName(handle: Any): String? {
+                    val n = nameOf(handle)
+                    return if (files.containsKey(n)) n else null
+                }
+                override fun createDocument(mimeType: String, displayName: String): Any? {
+                    if (files.containsKey(displayName)) return null
+                    files[displayName] = ByteArray(0)
+                    return prefix + displayName
+                }
+                override fun renameDocument(handle: Any, displayName: String): Any? {
+                    val oldName = nameOf(handle)
+                    val bytes = files[oldName] ?: return null
+                    if (files.containsKey(displayName)) return null
+                    files.remove(oldName)
+                    files[displayName] = bytes
+                    return prefix + displayName
+                }
+                override fun deleteDocument(handle: Any): Boolean = files.remove(nameOf(handle)) != null
+                override fun openInputStream(handle: Any): java.io.InputStream? {
+                    val n = nameOf(handle)
+                    val bytes = files[n]?.copyOf() ?: return null
+                    // Simulate another app moving todayName -> MyArchive.db.gz and placing
+                    // replacementBytes at todayName (EXACT SAME path-based ID!) while replace()
+                    // is rereading the temporary copy!
+                    if (inReplace && n == tmpName && !swappedDuringTempReread) {
+                        swappedDuringTempReread = true
+                        files[archiveName] = files.remove(todayName)!!
+                        files[todayName] = replacementBytes.copyOf()
+                    }
+                    return java.io.ByteArrayInputStream(bytes)
+                }
+                override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? {
+                    val n = nameOf(handle)
+                    if (!files.containsKey(n)) return null
+                    return object : java.io.ByteArrayOutputStream() {
+                        override fun close() {
+                            super.close()
+                            files[n] = toByteArray()
+                        }
+                    }
+                }
+                override fun queryAssetLength(handle: Any): Long? = files[nameOf(handle)]?.size?.toLong()
+            }
+
+            val bridge = SafBackupFolderBridge(ops)
+            // Initial read at start of backup observes oldBytes under todayName.
+            assertEquals(oldBytes.size.toLong(), bridge.sizeOf(todayName))
+            assertEquals(sha256(oldBytes), bridge.digestOf(todayName))
+            assertNull(bridge.create(tmpName, newBytes))
+
+            inReplace = true
+            val replaceErr = bridge.replace(
+                targetName = todayName,
+                fromName = tmpName,
+                expectedOldDigest = sha256(oldBytes),
+                expectedNewDigest = sha256(newBytes),
+                expectedNewBytes = newBytes.size.toLong(),
+                setAsideCandidates = arrayOf(setAside1)
+            )
+            inReplace = false
+
+            assertTrue("$label: swap must have fired while rereading temp copy", swappedDuringTempReread)
+            assertEquals(
+                "$label: replace() must detect the changed bytes LAST and return file_changed without renaming",
+                BackupFolderCallbacks.ERROR_FILE_CHANGED,
+                replaceErr
+            )
+            assertArrayEquals("$label: other file must keep its name and bytes", replacementBytes, files[todayName])
+            assertArrayEquals("$label: moved backup must keep its bytes at $archiveName", oldBytes, files[archiveName])
+            assertFalse("$label: no set-aside file may be created", files.containsKey(setAside1))
+
+            // Fallback set-aside rename after file_changed must also refuse and move nothing.
+            assertEquals("source_bytes_changed", bridge.rename(todayName, setAside1))
+            assertArrayEquals("$label: other file stays untouched after fallback rename", replacementBytes, files[todayName])
+            assertFalse("$label: no set-aside file created by fallback", files.containsKey(setAside1))
+            assertNull(bridge.deleteOwnTemp(tmpName, sha256(newBytes)))
+            assertFalse(files.containsKey(tmpName))
+        }
+
+        // Case 1: Different size (18 bytes replacing 4096 bytes) during temp reread.
+        runSwapDuringTempRereadCase("different-size", otherDifferentSize)
+        // Case 2: Same size, different bytes (4096 bytes replacing 4096 bytes) during temp reread.
+        runSwapDuringTempRereadCase("same-size-other-bytes", otherSameSize)
+
+        // Case 3: In rename() to a set-aside name, swap happens during the pre-rename listing
+        // (the 2nd queryChildren inside rename, after source lookup) -> listing must run BEFORE
+        // reading today's bytes so rename catches it and moves nothing!
+        val files3 = linkedMapOf(todayName to oldBytes.copyOf())
+        var inSetAsideRename = false
+        var renameListCalls = 0
+        var swappedDuringRenameListing = false
+        val ops3 = object : SafDocumentOps {
+            private fun nameOf(handle: Any): String = (handle as String).removePrefix(prefix)
+            override fun queryChildren(): List<SafChildEntry> {
+                if (inSetAsideRename) {
+                    renameListCalls += 1
+                    if (renameListCalls == 2 && !swappedDuringRenameListing && files3.containsKey(todayName)) {
+                        swappedDuringRenameListing = true
+                        files3[archiveName] = files3.remove(todayName)!!
+                        files3[todayName] = otherSameSize.copyOf()
+                    }
+                }
+                return files3.entries.map { (name, bytes) ->
+                    val id = prefix + name
+                    SafChildEntry(id, id, name, "application/octet-stream", bytes.size.toLong())
+                }
+            }
+            override fun queryDisplayName(handle: Any): String? {
+                val n = nameOf(handle)
+                return if (files3.containsKey(n)) n else null
+            }
+            override fun createDocument(mimeType: String, displayName: String): Any? = null
+            override fun renameDocument(handle: Any, displayName: String): Any? {
+                val oldName = nameOf(handle)
+                val bytes = files3[oldName] ?: return null
+                if (files3.containsKey(displayName)) return null
+                files3.remove(oldName)
+                files3[displayName] = bytes
+                return prefix + displayName
+            }
+            override fun deleteDocument(handle: Any): Boolean = files3.remove(nameOf(handle)) != null
+            override fun openInputStream(handle: Any): java.io.InputStream? =
+                files3[nameOf(handle)]?.let { java.io.ByteArrayInputStream(it) }
+            override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? = null
+            override fun queryAssetLength(handle: Any): Long? = files3[nameOf(handle)]?.size?.toLong()
+        }
+        val bridge3 = SafBackupFolderBridge(ops3)
+        assertEquals(sha256(oldBytes), bridge3.digestOf(todayName))
+        inSetAsideRename = true
+        val renameErr3 = bridge3.rename(todayName, setAside1)
+        inSetAsideRename = false
+        assertTrue("Swap must have fired during pre-rename listing", swappedDuringRenameListing)
+        assertEquals("source_bytes_changed", renameErr3)
+        assertArrayEquals(otherSameSize, files3[todayName])
+        assertArrayEquals(oldBytes, files3[archiveName])
+        assertFalse(files3.containsKey(setAside1))
+    }
+
+    @Test
+    fun finalCheckPoint2WorkerExceptionsAreNotSwallowedByDefaultAndCapturedOnlyWhenTestOptedIn() {
+        val storage = tempFolder.newFolder("fc-p2-worker-eh")
+        val dbPath = File(storage, "ring.db").absolutePath
+        val ctx = selfAppContext()
+        val prevBridge = BackupAndRestoreHost.folderBridgeFactory
+        val prevCheck = BackupAndRestoreHost.checkBackupFolderCall
+        val prevDefaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val validUri = "content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FRaavu"
+        try {
+            // 1. Default production behavior (capture OFF): uncaught exception MUST NOT be
+            //    swallowed by BackupAndRestoreHost — it reaches the JVM/Android default handler!
+            BackupAndRestoreHost.resetForTest()
+            BackupAndRestoreHost.setCaptureWorkerErrorsForTest(false)
+            val defaultHit = CountDownLatch(1)
+            val defaultCaught = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            Thread.setDefaultUncaughtExceptionHandler { _, t ->
+                defaultCaught.compareAndSet(null, t)
+                defaultHit.countDown()
+            }
+            BackupAndRestoreHost.folderBridgeFactory = { _, _, _ ->
+                throw IllegalStateException("simulated-uncaught-worker-crash-default")
+            }
+            BackupAndRestoreHost.handlePickedBackupFolderUri(
+                appCtx = ctx,
+                storageDir = storage,
+                dbPath = dbPath,
+                uriString = validUri,
+                onStarted = {},
+                folderNameProvider = { "Raavu" },
+                releaseIfRejected = {},
+                tzId = "America/Chicago",
+                use24h = true,
+                localeId = "en-US",
+                allowLocal = false
+            )
+            assertTrue(
+                "With test capture OFF, uncaught worker exception must reach default UncaughtExceptionHandler",
+                defaultHit.await(5, TimeUnit.SECONDS)
+            )
+            assertEquals("simulated-uncaught-worker-crash-default", defaultCaught.get()?.message)
+            assertTrue("Replacement worker thread should drain cleanly", BackupAndRestoreHost.awaitIdleForTest(5_000L))
+            assertNull(
+                "With test capture OFF, BackupAndRestoreHost must not swallow or store the exception",
+                BackupAndRestoreHost.takeWorkerErrorForTest()
+            )
+
+            // 2. Test-opt-in mode (capture ON): exception is captured in takeWorkerErrorForTest()
+            //    and does NOT hit the default UncaughtExceptionHandler.
+            BackupAndRestoreHost.resetForTest()
+            BackupAndRestoreHost.setCaptureWorkerErrorsForTest(true)
+            val defaultHitWhileCaptured = AtomicBoolean(false)
+            Thread.setDefaultUncaughtExceptionHandler { _, _ ->
+                defaultHitWhileCaptured.set(true)
+            }
+            BackupAndRestoreHost.folderBridgeFactory = { _, _, _ ->
+                throw IllegalStateException("simulated-uncaught-worker-crash-captured")
+            }
+            BackupAndRestoreHost.handlePickedBackupFolderUri(
+                appCtx = ctx,
+                storageDir = storage,
+                dbPath = dbPath,
+                uriString = validUri,
+                onStarted = {},
+                folderNameProvider = { "Raavu" },
+                releaseIfRejected = {},
+                tzId = "America/Chicago",
+                use24h = true,
+                localeId = "en-US",
+                allowLocal = false
+            )
+            assertTrue("Worker queue should drain after captured crash", BackupAndRestoreHost.awaitIdleForTest(5_000L))
+            val captured = BackupAndRestoreHost.takeWorkerErrorForTest()
+            assertNotNull("With test capture ON, takeWorkerErrorForTest() must return the exception", captured)
+            assertEquals("simulated-uncaught-worker-crash-captured", captured?.message)
+            assertFalse(
+                "With test capture ON, default UncaughtExceptionHandler should not fire",
+                defaultHitWhileCaptured.get()
+            )
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(prevDefaultHandler)
+            BackupAndRestoreHost.setCaptureWorkerErrorsForTest(false)
+            BackupAndRestoreHost.folderBridgeFactory = prevBridge
+            BackupAndRestoreHost.checkBackupFolderCall = prevCheck
+            BackupAndRestoreHost.resetForTest()
+        }
     }
 }
