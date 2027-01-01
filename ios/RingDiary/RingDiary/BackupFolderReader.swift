@@ -76,18 +76,18 @@ extension PhoneBackupFiles {
     /// `typed`: the keys of the codes the person has typed, which aren't in the keychain yet.
     static func newest(bookmark: Data, work: URL, typed: [Data], stop: StopSign) -> Outcome<Looked<PhoneBackupSearch.Found>> {
         withFolder(bookmark) { folder in
-            let listed = names(in: folder)
+            let listed = listing(of: folder)
             guard let found = try? search(folder, work: work, typed: typed, stop: stop).newest() else { return .failure(.noAccess) }
-            return .success(Looked(found: found, folder: seen(folder, names: listed, opened: found.opened != nil)))
+            return .success(Looked(found: found, folder: seen(folder, listing: listed, opened: found.opened != nil)))
         }
     }
 
     static func open(_ backup: FoundBackup, bookmark: Data, work: URL, typed: [Data],
                      stop: StopSign) -> Outcome<Looked<Result<PhoneBackupSearch.Opened, PhoneBackupLook.Problem>>> {
         withFolder(bookmark) { folder in
-            let listed = names(in: folder)
+            let listed = listing(of: folder)
             let opened = search(folder, work: work, typed: typed, stop: stop).open(backup)
-            return .success(Looked(found: opened, folder: seen(folder, names: listed, opened: (try? opened.get()) != nil)))
+            return .success(Looked(found: opened, folder: seen(folder, listing: listed, opened: (try? opened.get()) != nil)))
         }
     }
 
@@ -98,18 +98,19 @@ extension PhoneBackupFiles {
     }
 
     /// Listed before the search, so a backup that arrives during it counts as a new one.
-    private static func names(in folder: PhoneBackupFolderOnDisk) -> [String] { ((try? folder.list()) ?? []).map(\.name) }
+    private static func listing(of folder: PhoneBackupFolderOnDisk) -> [ListedBackup] { (try? folder.list()) ?? [] }
 
     /// The marker counts only when a copy opened; it can take half a minute to arrive.
-    private static func seen(_ folder: PhoneBackupFolderOnDisk, names: [String], opened: Bool) -> PhoneBackupAdoption.Seen {
-        .init(marker: opened ? folder.readMarker(listed: names) : .notDownloaded, names: names)
+    private static func seen(_ folder: PhoneBackupFolderOnDisk, listing: [ListedBackup], opened: Bool) -> PhoneBackupAdoption.Seen {
+        .init(marker: opened ? folder.readMarker(listed: listing.map(\.name)) : .notDownloaded, listing: listing)
     }
 
-    /// Right before the history in `opened` comes back: nil when the folder changed since `seen` (RingStore's
-    /// `PhoneBackupAdoption.lookAgain`). One that can't be opened now changes nothing.
-    static func lookAgain(bookmark: Data, since seen: PhoneBackupAdoption.Seen, opened: PhoneBackupSearch.Opened) -> PhoneBackupAdoption.Seen? {
+    /// Right before the history in `opened` comes back: nil when its dates are old (RingStore's `PhoneBackupAdoption.lookAgain`).
+    /// `chosen`: the person took it from the list. A folder that can't be opened now changes nothing.
+    static func lookAgain(bookmark: Data, since seen: PhoneBackupAdoption.Seen, opened: PhoneBackupSearch.Opened,
+                          chosen: Bool) -> PhoneBackupAdoption.Seen? {
         let looked = withFolder(bookmark) { folder in
-            .success(PhoneBackupAdoption.lookAgain(folder, since: seen, opened: opened.backup.fileName, digest: opened.look.fileSHA256))
+            .success(PhoneBackupAdoption.lookAgain(folder, since: seen, opened: opened.file, chosen: chosen))
         }.result
         switch looked {
         case .success(let now): return now
@@ -118,10 +119,15 @@ extension PhoneBackupFiles {
     }
 
     /// Makes an earlier install's folder this install's, after the person said that its history is theirs (RingStore's
-    /// `PhoneBackupAdoption`, which changes the marker only). `seen`: the marker from the look into it.
-    static func adopt(bookmark: Data, seen: PhoneBackupFolder.MarkerRead, owner: String, today: RingDay) -> Outcome<PhoneBackupAdoption.Adopted> {
+    /// `PhoneBackupAdoption`, which changes the marker only). `seen`: the folder right before `opened` came back.
+    static func adopt(bookmark: Data, seen: PhoneBackupAdoption.Seen, opened: PhoneBackupSearch.Opened, owner: String,
+                      today: RingDay) -> Outcome<PhoneBackupAdoption.Adopted> {
         withFolder(bookmark) { folder in
-            PhoneBackupAdoption.adopt(folder, seen: seen, owner: owner, today: today, newFolder: UUID().uuidString)
+            PhoneBackupAdoption.adopt(folder, seen: seen, opened: opened.file, owner: owner, today: today, newFolder: UUID().uuidString)
         }
     }
+}
+
+private extension PhoneBackupSearch.Opened {
+    var file: PhoneBackupAdoption.Opened { .init(backup, digest: look.fileSHA256) }
 }

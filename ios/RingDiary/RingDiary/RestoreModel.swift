@@ -50,7 +50,7 @@ final class RestoreModel: ObservableObject {
     /// The copy the person chose from the list: a code is typed for this one, and "Look again" means it.
     private var chosen: FoundBackup?
     /// The folder when the copy on the screen was opened (`PhoneBackupAdoption`): which backups it had, and whose it was.
-    private var seen = PhoneBackupAdoption.Seen(marker: .notDownloaded, names: [])
+    private var seen = PhoneBackupAdoption.Seen(marker: .notDownloaded, listing: [])
     /// The private copies' own folder in the app's temporary folder, and the sign that stops the search in it.
     private var work: (folder: URL, stop: StopSign)?
 
@@ -93,16 +93,18 @@ final class RestoreModel: ObservableObject {
         source = new
         chosen = nil
         typedCodes = []
-        look()
+        look(saying: nil)
     }
 
     /// "Look again", and after a code was typed: the copy that the person chose, or the newest that opens now.
-    func lookAgain() {
-        if let chosen { open(chosen) } else { look() }
+    func lookAgain() { lookAgain(saying: nil) }
+
+    private func lookAgain(saying line: String?) {
+        if let chosen { open(chosen, saying: line) } else { look(saying: line) }
     }
 
     /// Finds the newest copy that opens, with the keys this phone holds now. `line` stands above it.
-    private func look(saying line: String? = nil) {
+    private func look(saying line: String?) {
         guard let source, let work = begin() else { return }
         copies = []
         copy = nil
@@ -143,8 +145,8 @@ final class RestoreModel: ObservableObject {
         }
     }
 
-    /// Another copy than the newest, as the person chose it from the list.
-    func open(_ backup: FoundBackup) {
+    /// Another copy than the newest, as the person chose it from the list. `line` stands above it.
+    func open(_ backup: FoundBackup, saying line: String? = nil) {
         guard case .folder(let picked)? = source, let work = begin() else { return }
         chosen = backup
         copy = nil
@@ -159,7 +161,9 @@ final class RestoreModel: ObservableObject {
             case .success(let looked):
                 seen = looked.folder
                 switch looked.found {
-                case .success(let opened): show(Copy(opened))
+                case .success(let opened):
+                    show(Copy(opened))
+                    problem = line
                 case .failure(.noKey(let id)): askForCode([id])
                 case .failure(let problem): fail(RestoreWording.text(.init(problem)))
                 }
@@ -259,10 +263,9 @@ final class RestoreModel: ObservableObject {
         waitingFor = PhoneBackupRestoreWording.restoring
         stage = .restoring
         Task {
-            guard await folderIsAsSeen(for: copy) else {
-                chosen = nil
+            guard await datesAreRight(for: copy) else {
                 stage = .choose
-                return look(saying: RestoreWording.folderChanged)
+                return lookAgain(saying: RestoreWording.folderChanged)
             }
             switch await ring.restorePhoneBackup(atPath: copy.path, typed: typedKeys) {
             case .failed(let line):
@@ -273,10 +276,13 @@ final class RestoreModel: ObservableObject {
                 let kept = await keepKey(of: copy)
                 if goesOn, case .folder(let picked)? = source, let opened = copy.opened {
                     waitingFor = PhoneBackupWording.saving
-                    folderLine = kept ? await ring.goOnSaving(in: picked, seen: seen.marker, after: opened)
+                    folderLine = kept ? await ring.goOnSaving(in: picked, seen: seen, after: opened)
                         : RestoreWording.folderNotKept(RecoveryCodeWording.notKept)
                 } else if !kept {
                     folderLine = RestoreWording.keyNotKept
+                } else {
+                    // A typed code is the one in use now, and this phone may have a folder already.
+                    ring.backUpForCode()
                 }
                 stage = .done
                 end()
@@ -285,12 +291,12 @@ final class RestoreModel: ObservableObject {
     }
 
     /// The dates on the screen can be old: another phone may have saved in the folder while the page was open. Then nothing comes
-    /// back before the person has seen the newest copy.
-    private func folderIsAsSeen(for copy: Copy) async -> Bool {
+    /// back before the person has seen the new ones. Somebody who chose an older copy knows that there are newer ones.
+    private func datesAreRight(for copy: Copy) async -> Bool {
         guard case .folder(let picked)? = source, let opened = copy.opened else { return true }
-        let before = seen
+        let before = seen, chosen = self.chosen != nil
         guard let now = await SummaryModel.runBlockingIO({
-            PhoneBackupFiles.lookAgain(bookmark: picked.bookmark, since: before, opened: opened)
+            PhoneBackupFiles.lookAgain(bookmark: picked.bookmark, since: before, opened: opened, chosen: chosen)
         }) else { return false }
         seen = now
         return true

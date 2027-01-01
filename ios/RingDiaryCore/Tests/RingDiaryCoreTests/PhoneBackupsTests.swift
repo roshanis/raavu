@@ -176,17 +176,28 @@ final class PhoneBackupsTests: XCTestCase {
         XCTAssertFalse(byItself(saved, "2026-11-19T18:00:00Z", code: "bb"))
     }
 
-    /// A sync that failed can have read part of the day. It doesn't use up the day's backup, but somebody whose syncs all break
-    /// off still gets one every other day.
-    func testAFailedSyncCountsOnlyWhenThereWasNoBackupYesterday() {
-        let broken = Moment(synced: false)
-        let saved = PhoneBackupState().recordingSuccess(at: date("2026-11-18T07:00:00Z"), day: "2026-11-18",
-                                                        copy: .init(folder: "f", day: "2026-11-18", bytes: 1))
-        XCTAssertFalse(byItself(saved, "2026-11-18T22:00:00Z", "Europe/London", broken))
-        XCTAssertFalse(byItself(saved, "2026-11-19T23:59:00Z", "Europe/London", broken))
-        XCTAssertTrue(byItself(saved, "2026-11-19T07:00:00Z"))
-        XCTAssertTrue(byItself(saved, "2026-11-20T00:00:00Z", "Europe/London", broken))
-        XCTAssertFalse(byItself(saved, "2026-11-20T05:00:00Z", "America/Chicago", broken), "the days are those where the phone is")
+    /// A sync that failed can have read part of the day, so a backup follows it too. That one doesn't use up the day: the next
+    /// sync that doesn't fail is followed by another, once.
+    func testABackupAfterAFailedSyncDoesntUseUpTheDay() {
+        let broken = Moment(synced: false), copy = PhoneBackupState.Copy(folder: "f", day: "2026-11-19", bytes: 1)
+        let yesterdays = PhoneBackupState().recordingSuccess(at: date("2026-11-18T07:00:00Z"), day: "2026-11-18",
+                                                             copy: .init(folder: "f", day: "2026-11-18", bytes: 1), synced: true)
+        XCTAssertFalse(byItself(yesterdays, "2026-11-18T22:00:00Z", "Europe/London", broken), "the day has its backup")
+        XCTAssertTrue(byItself(yesterdays, "2026-11-19T07:00:00Z", "Europe/London", broken))
+        let part = yesterdays.recordingSuccess(at: date("2026-11-19T07:00:00Z"), day: "2026-11-19", copy: copy, synced: false)
+        XCTAssertEqual(part.afterFailedSync, true)
+        XCTAssertFalse(byItself(part, "2026-11-19T08:00:00Z", "Europe/London", broken), "one of these a day")
+        XCTAssertTrue(byItself(part, "2026-11-19T08:00:00Z"))
+        XCTAssertFalse(byItself(part, "2026-11-19T08:00:00Z", "Europe/London", Moment(on: false)))
+        XCTAssertTrue(byItself(part, "2026-11-20T00:00:00Z", "Europe/London", broken))
+        // After a restart too, and a tap in between says nothing about the sync.
+        XCTAssertTrue(byItself(.decode(part.encoded()), "2026-11-19T08:00:00Z"))
+        let tapped = part.recordingSuccess(at: date("2026-11-19T07:30:00Z"), day: "2026-11-19", copy: copy)
+        XCTAssertTrue(byItself(tapped, "2026-11-19T08:00:00Z"))
+        let whole = tapped.recordingSuccess(at: date("2026-11-19T08:00:00Z"), day: "2026-11-19", copy: copy, synced: true)
+        XCTAssertNil(whole.afterFailedSync)
+        for moment in [broken, Moment()] { XCTAssertFalse(byItself(whole, "2026-11-19T20:00:00Z", "Europe/London", moment)) }
+        XCTAssertNil(part.recordingChosen(at: date("2026-11-19T09:00:00Z")).afterFailedSync)
         // Nothing saved in this folder yet.
         XCTAssertTrue(byItself(PhoneBackupState().recordingChosen(at: date("2026-11-19T06:00:00Z")), "2026-11-19T07:00:00Z", "Europe/London", broken))
     }

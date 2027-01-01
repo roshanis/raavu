@@ -285,8 +285,10 @@ when the folder is chosen, when the person taps Back up now and, if they leave t
   `PhoneBackupRetention.isOwnCopy` says this install wrote it (same folder number, day and size).
 - `PhoneBackupComparison`, which the app passes to `PhoneBackupSave.save`, unpacks that earlier file and the
   new copy and compares them row by row: the earlier one is replaced only when the new one lacks nothing of
-  it. Past readings and nights count too, and the app compares its own files itself (`filesHeld`). When the
-  earlier one can't be opened, or the new one lacks something, it is kept under a set-aside name.
+  it and has the same key. Past readings and nights count too, and the app compares its own files itself
+  (`filesHeld`). Otherwise, also when the earlier one can't be opened, it is kept under a set-aside name.
+- `RingHistory.importPhoneBackup(atPath:now:)` brings a copy back by the same import, under
+  `withNoDeletes`, and records `HistoryImport.phoneBackupKind` ("phone-backup") in the ledger.
 - `BackupRecoveryCode` is a backup key as 28 letters and digits to keep: 16 random bytes and a 12-bit check, from
   which the 32-byte key is worked out. `BackupKeyChoice.forNewCopy` says which key locks a new copy: the saved
   code's, or none when that one is gone; without a saved code the key of the first copy, then that of the last, then
@@ -294,7 +296,8 @@ when the folder is chosen, when the person taps Back up now and, if they leave t
 - `PhoneBackupSearch` finds the newest copy in a folder that opens, through `PhoneBackupReading` (the app's
   coordinated file access), and says why newer ones didn't. `PhoneBackupLook` says from when to when a copy goes.
 - `PhoneBackupAdoption` writes a new owner into an earlier install's marker, by the same checked swap as a copy. Right
-  before a history comes back, `lookAgain` finds out whether another backup was saved there since it was looked into.
+  before a history comes back, `lookAgain` finds out whether a newer backup came since or the opened one changed, and
+  `adopt` checks the same once more.
 - `SleepTimes.add(_:)` and `holdsAll(of:in:)` bring the corrected sleep times of a copy back and compare them.
 
 ### RingScores in short

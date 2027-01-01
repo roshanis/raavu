@@ -72,7 +72,7 @@ def test_a_code_typed_for_a_restore_counts_only_after_yes_bring_it_back():
         assert "typedCodes = []" in _body(RESTORE, end), end
     assert '.onChange(of: model.stage) { typed = "" }' in VIEW
     # It is for the copy on the page: one that the person chose stays the one that is opened.
-    assert "lookAgain()" in typed and "if let chosen { open(chosen) } else { look() }" in _body(RESTORE, "func lookAgain(")
+    assert "lookAgain()" in typed and "if let chosen { open(chosen, saying: line) } else { look(saying: line) }" in _body(RESTORE, "private func lookAgain(saying")
 
 
 def test_the_code_is_shown_after_the_phones_own_question_and_not_in_the_app_switcher():
@@ -120,7 +120,7 @@ def test_a_restore_goes_on_with_a_folder_only_when_it_was_asked():
     on = _body(BACKUPS, "func goOn(")
     assert on.index("PhoneBackupFiles.adopt(") < on.index("startUsing(") < on.index("state.recordingAdopted(") < on.index("backUpNow(store:")
     # Only the folder they looked into, and the page waits for the first copy and says when there is none.
-    assert "seen: marker" in on and on.index("?.value") < on.index("RestoreWording.firstCopyMissing(")
+    assert "seen: seen, opened: opened" in on and on.index("?.value") < on.index("RestoreWording.firstCopyMissing(")
 
 
 def test_the_first_setup_offers_the_way_back():
@@ -142,6 +142,9 @@ def test_a_code_saved_during_a_backup_gets_a_copy_of_its_own():
     follow = _body(_code("RingSyncModel.swift"), "func backUpForCode(")
     assert follow.index("await backups.whenSaved()") < follow.index("if backups.needsCopyForCode { backUpNow() }")
     assert SECTION.count("ring.backUpForCode()") == 1 and VIEW.count("ring.backUpForCode()") == 1
+    # Also after a restore that doesn't go on in its folder: this phone can have one already, whose copies have another key.
+    back = _body(RESTORE, "func bringBack(")
+    assert back.index("ring.goOnSaving(") < back.index("} else if !kept {") < back.index("} else {", back.index("keyNotKept")) < back.index("ring.backUpForCode()")
     needs = _body(BACKUPS, "var needsCopyForCode: Bool")
     assert "state.lastBackupAt == nil || !lastCopyOpens(with: codeKeyID)" in needs, "also when none could be saved before"
 
@@ -160,15 +163,19 @@ def test_a_missing_key_is_looked_for_again():
 
 def test_a_folder_that_changed_is_looked_into_again_before_anything_comes_back():
     back = _body(RESTORE, "func bringBack(")
-    look = back.index("guard await folderIsAsSeen(for: copy) else {")
-    assert look < back.index("return look(saying: RestoreWording.folderChanged)") < back.index("ring.restorePhoneBackup(")
-    seen = _body(RESTORE, "private func folderIsAsSeen(")
-    assert "PhoneBackupFiles.lookAgain(bookmark: picked.bookmark, since: before, opened: opened)" in seen and "seen = now" in seen
+    look = back.index("guard await datesAreRight(for: copy) else {")
+    assert look < back.index("return lookAgain(saying: RestoreWording.folderChanged)") < back.index("ring.restorePhoneBackup(")
+    assert "chosen = nil" not in back, "a choice from the list stays"
+    dates = _body(RESTORE, "private func datesAreRight(")
+    assert "chosen = self.chosen != nil" in dates and "seen = now" in dates
+    assert "PhoneBackupFiles.lookAgain(bookmark: picked.bookmark, since: before, opened: opened, chosen: chosen)" in dates
     # The folder is listed before the search, so what arrives in between counts as new.
     reader = _code("BackupFolderReader.swift")
     for start, step in (("static func newest(", ".newest()"), ("static func open(", ".open(backup)")):
         body = _body(reader, start)
-        assert body.index("let listed = names(in: folder)") < body.index(step) < body.index("seen(folder, names: listed,")
+        assert body.index("let listed = listing(of: folder)") < body.index(step) < body.index("seen(folder, listing: listed,")
     # What can't be kept afterwards is said, also when no folder is gone on with.
     assert back.index("} else if !kept {") < back.index("folderLine = RestoreWording.keyNotKept")
-    assert "case .failure(.notReadable): return RestoreWording.folderStillDownloading" in _body(BACKUPS, "func goOn(")
+    on = _body(BACKUPS, "func goOn(")
+    assert "case .failure(.notReadable): return RestoreWording.folderStillDownloading" in on
+    assert "case .failure(.otherOwner): return RestoreWording.folderChangedMeanwhile" in on

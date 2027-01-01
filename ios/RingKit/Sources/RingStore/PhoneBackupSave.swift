@@ -13,9 +13,9 @@
 //   swap. An own copy without that proof (no digest on record, a different digest, or a file that
 //   changed while the new copy was being written) is kept under a set-aside name and the fresh copy
 //   takes today's name. With a `PhoneBackupComparison`, so is an own copy that holds anything the new one
-//   doesn't: a history that was lost and partly synced again never takes the place of the full one. So is
-//   every copy from before a restore (`WrittenCopy.stays`): it may be the one that the person's recovery code
-//   opens, and the new one can have another key. Any other file of that day (compressed or legacy ".db"), or only its iCloud stand-in, is left as it is and
+//   doesn't (a history that was lost and partly synced again never takes the place of the full one), and one
+//   that is locked with another key: it may be the last that somebody's recovery code opens. So is
+//   every copy from before a restore (`WrittenCopy.stays`): its answers can be the newer ones. Any other file of that day (compressed or legacy ".db"), or only its iCloud stand-in, is left as it is and
 //   nothing is written ("today taken").
 // - When the folder already has this install's newest backup with the exact same verified database
 //   SHA-256 (`contentSHA256`) and verified file digest, no duplicate file is written
@@ -129,7 +129,8 @@ public struct PhoneBackupSaved: Hashable, Sendable {
     public var skippedUnchanged: Bool
     /// The name today's earlier file was kept under, when it was no longer the file this install wrote
     /// (a different file of the same size, or the copy after damage), when the app's own files were damaged since, when
-    /// it holds something the new copy doesn't, or when it is from before a restore; nil otherwise.
+    /// it holds something the new copy doesn't, when it is locked with another key, or when it is from before a restore; nil
+    /// otherwise.
     public var setAsideName: String?
 
     public init(written: WrittenCopy, wroteMarker: Bool, replacedOwnCopy: Bool, skippedUnchanged: Bool = false,
@@ -243,7 +244,7 @@ public enum PhoneBackupSave {
         // recorded for it. Without that proof (no digest on record, as for copies made before digests
         // were kept, or a different digest) the file is kept under a set-aside name and the fresh copy
         // takes today's name. A file that cannot be read is left alone and nothing is written. A proven own
-        // copy still stays when it holds something that the new one lacks.
+        // copy still stays when it holds something that the new one lacks, or opens with another key.
         var setAside: String?
         var expected: String?
         if plan.replacesOwnCopy {
@@ -255,7 +256,7 @@ public enum PhoneBackupSave {
             if !known.isEmpty {
                 guard let inFolder = try? access.digest(of: plan.name.fileName) else { return .failure(.notSaved) }
                 if let own = known.first(where: { $0.fileSHA256 == inFolder }), own.stays != true, damage == own.damage ?? damage,
-                   comparison?.newCopyHoldsAll(of: plan.name.fileName, digest: inFolder, in: access) ?? true {
+                   comparison?.mayReplace(plan.name.fileName, digest: inFolder, with: copy, in: access) ?? true {
                     proven = true
                     expected = inFolder
                 }

@@ -52,22 +52,25 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
     /// code new copies are locked with it too (RingKit's `BackupKeyChoice`). A copy saved with another key while this one
     /// was gone doesn't change it: somebody can have its code.
     public var keyID: String?
+    /// True when the last backup by itself came after a sync that failed, so it can lack most of the day. Absent otherwise.
+    public var afterFailedSync: Bool?
 
     /// At most this many copies are remembered; the oldest days go first.
     public static let maxWritten = 400
 
     public init(lastBackupAt: Date? = nil, lastBackupDay: String? = nil, lastFailureAt: Date? = nil,
-                chosenAt: Date? = nil, written: [Copy] = [], keyID: String? = nil) {
+                chosenAt: Date? = nil, written: [Copy] = [], keyID: String? = nil, afterFailedSync: Bool? = nil) {
         self.lastBackupAt = lastBackupAt
         self.lastBackupDay = lastBackupDay
         self.lastFailureAt = lastFailureAt
         self.chosenAt = chosenAt
         self.written = written
         self.keyID = keyID
+        self.afterFailedSync = afterFailedSync
     }
 
     private enum CodingKeys: String, CodingKey {
-        case lastBackupAt, lastBackupDay, lastFailureAt, chosenAt, written, keyID
+        case lastBackupAt, lastBackupDay, lastFailureAt, chosenAt, written, keyID, afterFailedSync
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,6 +81,7 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
         chosenAt = try c.decodeIfPresent(Date.self, forKey: .chosenAt)
         written = try c.decodeIfPresent([Copy].self, forKey: .written) ?? []
         keyID = try c.decodeIfPresent(String.self, forKey: .keyID)
+        afterFailedSync = try c.decodeIfPresent(Bool.self, forKey: .afterFailedSync)
     }
 
     /// The stored state; an empty state when nothing is stored or it does not decode.
@@ -94,9 +98,11 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
     }
 
     /// A backup was saved at `at` as the copy `copy` of `day`. An earlier entry for the same folder and
-    /// day (the copy it took the place of) is dropped.
-    public func recordingSuccess(at: Date, day: String, copy: Copy) -> PhoneBackupState {
+    /// day (the copy it took the place of) is dropped. `synced`: for one by itself, whether the sync before it didn't fail; a tap
+    /// says nothing about that.
+    public func recordingSuccess(at: Date, day: String, copy: Copy, synced: Bool? = nil) -> PhoneBackupState {
         var next = self
+        if let synced { next.afterFailedSync = synced ? nil : true }
         next.lastBackupAt = at
         next.lastBackupDay = day
         next.lastFailureAt = nil
@@ -132,6 +138,7 @@ public struct PhoneBackupState: Codable, Equatable, Sendable {
     public func recordingChosen(at: Date) -> PhoneBackupState {
         var next = self
         next.chosenAt = at
+        next.afterFailedSync = nil
         next.lastBackupAt = nil
         next.lastBackupDay = nil
         next.lastFailureAt = nil
@@ -198,17 +205,16 @@ public enum PhoneBackupPolicy {
 
     /// Whether a backup may run by itself now, at the end of a sync: with the switch on, and only when none was made today
     /// (by itself or by a tap, also one that found nothing new). One that the saved recovery code doesn't open isn't enough.
-    /// It says nothing when it doesn't run. `synced`: that sync didn't fail. One that failed would use up the day's backup
-    /// without most of the day's readings, so it counts only when there was none yesterday either: somebody whose syncs all
-    /// break off gets one every other day. `codeKeyID`: of the saved code, in hex. `codeKeyMissing`: that key is gone, so nothing
+    /// It says nothing when it doesn't run. `synced`: that sync didn't fail. One that failed can have read part of the day, so
+    /// it counts too, but its backup doesn't use up the day: the next sync that doesn't fail is followed by another one.
+    /// `codeKeyID`: of the saved code, in hex. `codeKeyMissing`: that key is gone, so nothing
     /// could be saved.
     public static func byItself(on: Bool, synced: Bool, foreground: Bool, busy: Bool, hasFolder: Bool, hasData: Bool,
                                 codeKeyID: String?, codeKeyMissing: Bool, state: PhoneBackupState, now: Date,
                                 calendar: Calendar = .current) -> Bool {
         guard on, foreground, !busy, hasFolder, hasData, !codeKeyMissing else { return false }
-        if !synced, let last = state.lastBackupAt, let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: now)),
-           last >= yesterday { return false }
-        if codeKeyID.map(state.lastCopyOpens) ?? true {
+        let addsToToday = synced && state.afterFailedSync == true
+        if !addsToToday, codeKeyID.map(state.lastCopyOpens) ?? true {
             let today = String(WallClock.isoMinute(now, timeZone: calendar.timeZone).prefix(10))
             if state.lastBackupDay == today { return false }
             if let last = state.lastBackupAt, calendar.isDate(last, inSameDayAs: now) { return false }

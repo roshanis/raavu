@@ -86,8 +86,9 @@ final class PhoneBackupModel: ObservableObject {
         folderName = defaults.data(forKey: Key.bookmark) == nil ? nil : (defaults.string(forKey: Key.folderName) ?? "")
         lastBackupAt = state.lastBackupAt
         codeKeyID = defaults.data(forKey: Key.codeKeyID)
-        // A folder from before 0.7.6. Written down, so that the daily one stays off when the same folder is picked again.
-        if hasFolder, !deleting, defaults.object(forKey: Key.daily) == nil { defaults.set(false, forKey: Key.daily) }
+        // A folder from before 0.7.6, also one that backups were stopped for. Written down, so that the daily one stays off when
+        // the same folder is picked again.
+        if hasFolder || state.chosenAt != nil, !deleting, defaults.object(forKey: Key.daily) == nil { defaults.set(false, forKey: Key.daily) }
         daily = defaults.bool(forKey: Key.daily)
         checkCodeKey()
         // Once per launch, before any backup or Mac import can start: copies of the ring data left in the
@@ -229,10 +230,10 @@ final class PhoneBackupModel: ObservableObject {
     }
 
     /// The person has brought back the history in `opened`, a copy in `folder`, and goes on saving there: the folder's
-    /// marker gets this install's number (`PhoneBackupAdoption`) if it is still the one from their look into it, `marker`,
+    /// marker gets this install's number (`PhoneBackupAdoption`) if the folder is still as it was right before, `seen`,
     /// then the first backup runs, as after choosing a folder. Returns once that is saved, or the line that says what didn't
     /// work.
-    func goOn(in folder: PickedBackupFolder, seen marker: PhoneBackupFolder.MarkerRead, after opened: PhoneBackupSearch.Opened,
+    func goOn(in folder: PickedBackupFolder, seen: PhoneBackupAdoption.Seen, after opened: PhoneBackupSearch.Opened,
               current: () -> (store: PhoneRingStore?, hasData: Bool, busy: Bool, unavailable: String?)) async -> String? {
         guard !isDemo, !isSaving, !deleting else { return RestoreWording.folderNotKept(PhoneBackupWording.problem(.busy)) }
         let owner = self.owner
@@ -241,13 +242,14 @@ final class PhoneBackupModel: ObservableObject {
         problem = nil
         earlierFolder = nil
         let taken = await SummaryModel.runBlockingIO {
-            PhoneBackupFiles.adopt(bookmark: folder.bookmark, seen: marker, owner: owner, today: day)
+            PhoneBackupFiles.adopt(bookmark: folder.bookmark, seen: seen, opened: opened, owner: owner, today: day)
         }
         isSaving = false
         guard !deleting else { return nil }
         let adopted: PhoneBackupAdoption.Adopted
         switch taken.result {
         case .failure(.notReadable): return RestoreWording.folderStillDownloading
+        case .failure(.otherOwner): return RestoreWording.folderChangedMeanwhile
         case .failure(let p): return RestoreWording.folderNotKept(Self.text(p, folderInUse: false))
         case .success(let a): adopted = a
         }
@@ -396,7 +398,7 @@ final class PhoneBackupModel: ObservableObject {
         case .notNow:
             return nil
         }
-        return save(store, in: bookmark, byItself: false)
+        return save(store, in: bookmark, synced: nil)
     }
 
     /// At the end of a sync: a backup by itself, if `PhoneBackupPolicy.byItself` allows it. No line when it doesn't.
@@ -407,11 +409,13 @@ final class PhoneBackupModel: ObservableObject {
               PhoneBackupPolicy.byItself(on: daily, synced: synced, foreground: UIApplication.shared.applicationState == .active,
                                          busy: busy, hasFolder: true, hasData: hasData, codeKeyID: codeKeyID?.hexText,
                                          codeKeyMissing: codeKeyMissing, state: state, now: Date()) else { return }
-        save(store, in: bookmark, byItself: true)
+        save(store, in: bookmark, synced: synced)
     }
 
+    /// `synced`: for a backup by itself, whether the sync before it didn't fail; nil for one that the person asked for.
     @discardableResult
-    private func save(_ store: PhoneRingStore, in bookmark: Data, byItself: Bool) -> Task<Void, Never> {
+    private func save(_ store: PhoneRingStore, in bookmark: Data, synced: Bool?) -> Task<Void, Never> {
+        let byItself = synced != nil
         let owner = self.owner
         let written = self.written
         let day = Self.day(Date())
@@ -507,7 +511,7 @@ final class PhoneBackupModel: ObservableObject {
                                                   bytes: s.written.bytes, contentSHA256: s.written.contentSHA256,
                                                   fileSHA256: s.written.fileSHA256, damage: s.written.damage, keyID: keyID.hexText,
                                                   stays: s.written.stays)
-                keep(state.recordingSuccess(at: Date(), day: s.written.day, copy: entry))
+                keep(state.recordingSuccess(at: Date(), day: s.written.day, copy: entry, synced: synced))
                 keptNotice = s.setAsideName.map(PhoneBackupWording.kept)
                 codeKeyMissing = false
                 newKeyID = isNew && isFirstCopy ? keyID : nil

@@ -1561,9 +1561,10 @@ def test_a_backup_by_itself_comes_once_a_day_after_a_sync():
     by_itself = _function(model, "backUpByItself")
     assert "PhoneBackupPolicy.byItself(on: daily, synced: synced, foreground: UIApplication.shared.applicationState == .active," in by_itself
     assert "!isDemo, !isSaving, !deleting" in by_itself and "problem" not in by_itself
-    assert by_itself.index("else { return }") < by_itself.index("save(store, in: bookmark, byItself: true)")
+    assert by_itself.index("else { return }") < by_itself.index("save(store, in: bookmark, synced: synced)")
     # It says nothing when a sync got in its way or there is nothing to save.
     save = _function(model, "save") + model[model.index("private func finishBusy("):]
+    assert "let byItself = synced != nil" in save and "recordingSuccess(at: Date(), day: s.written.day, copy: entry, synced: synced)" in save
     assert save.count("finishBusy(says: !byItself)") == 2 and "if !byItself { problem = PhoneBackupWording.problem(.noData) }" in save
     # Someone who leaves the app then doesn't cut it off.
     assert save.index('BackgroundGrace.begin("Your backups")') < save.index("Task {") < save.index("defer { grace.end() }")
@@ -1573,7 +1574,7 @@ def test_a_backup_by_itself_comes_once_a_day_after_a_sync():
     assert "!isDemo, !DeleteAllRun.shared.blocksWork, !Self.pretendsRings" in ring
     # On for a folder chosen since 0.7.6, whose alert says it. With a folder from before it is off, and that is written down at
     # the first start, so picking the same folder again doesn't turn it on.
-    legacy = "if hasFolder, !deleting, defaults.object(forKey: Key.daily) == nil { defaults.set(false, forKey: Key.daily) }"
+    legacy = "if hasFolder || state.chosenAt != nil, !deleting, defaults.object(forKey: Key.daily) == nil { defaults.set(false, forKey: Key.daily) }"
     start = model[model.index("    init() {"):model.index("var hasFolder: Bool")]
     assert start.index("folderName = defaults.data(") < start.index(legacy) < start.index("daily = defaults.bool(forKey: Key.daily)")
     # Once off, it is off in the next folder too.
@@ -1599,7 +1600,7 @@ def test_a_backup_never_takes_the_place_of_a_fuller_one():
     # Issue 282: the snapshot's own readings decide whether there is anything to save, before a key is asked for and
     # before the folder is touched, and an empty one is removed without counting as a failed or a good backup.
     model = _code(APP / "PhoneBackupModel.swift")
-    assert "save(store, in: bookmark, byItself: false)" in _function(model, "backUpNow")
+    assert "save(store, in: bookmark, synced: nil)" in _function(model, "backUpNow")
     backup = _function(model, "save")
     empty = backup[backup.index("guard copy.hasReadings else {"):]
     empty = empty[:empty.index("return")]

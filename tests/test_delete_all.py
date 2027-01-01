@@ -116,7 +116,7 @@ def test_nothing_opens_syncs_or_writes_while_a_deletion_is_unfinished():
     assert code.index("!deleting") < code.index("defaults.set(")
     assert backups.count("defaults.set(") == sum(_function(backups, name).count("defaults.set(") for name in (
         "private func startUsing(", "func setDaily(", "func useCode(", "private func keep(", "private func refresh(_ fresh")) + 2   # the owner number, and:
-    assert "if hasFolder, !deleting, defaults.object(forKey: Key.daily) == nil { defaults.set(false, forKey: Key.daily) }" in backups
+    assert "if hasFolder || state.chosenAt != nil, !deleting, defaults.object(forKey: Key.daily) == nil { defaults.set(false, forKey: Key.daily) }" in backups
     # Health is asked again after a cold start without making the ring model, which reads and tidies the settings.
     assert "RingSyncModel.shared" not in _function(health, "private func makeRunner()")
     removal = _function(health, "func removeForDeletion() async") + _function(health, "private func removeNow(")

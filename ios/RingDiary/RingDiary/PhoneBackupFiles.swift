@@ -150,9 +150,10 @@ final class PhoneBackupFolderOnDisk: PhoneBackupFolderAccess {
     }
 
     /// Asks for no download. A file that a cloud service took off the phone has its name and size here, but takes up no space.
+    /// A folder that doesn't say how much space (on a server, for one) has no such files.
     func isOnThisPhone(_ name: String) -> Bool {
         let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
-        guard let values = try? file(name).resourceValues(forKeys: keys), values.totalFileAllocatedSize ?? 0 > 0 else { return false }
+        guard let values = try? file(name).resourceValues(forKeys: keys), values.totalFileAllocatedSize ?? 1 > 0 else { return false }
         return values.isUbiquitousItem != true || values.ubiquitousItemDownloadingStatus == .current
     }
 

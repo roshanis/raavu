@@ -71,7 +71,8 @@ final class RecoveryWordingTests: XCTestCase {
             RestoreWording.otherFolder, RestoreWording.otherCopy, RestoreWording.otherCopies,
             RestoreWording.saved(on: "2026-12-29", setAside: 1), RestoreWording.keepFolder, RestoreWording.keepFolderNote(daily: true),
             RestoreWording.keepFolderNote(daily: false), RestoreWording.firstCopyMissing("Because."), RestoreWording.firstCopyMissing(nil),
-            RestoreWording.folderNotKept("Because."), RestoreWording.folderStillDownloading, RestoreWording.folderChanged,
+            RestoreWording.folderNotKept("Because."), RestoreWording.folderStillDownloading, RestoreWording.folderChangedMeanwhile,
+            RestoreWording.folderChanged,
             RestoreWording.keyNotKept, RestoreWording.restoringTitle, RestoreWording.doneTitle,
             RestoreWording.setUpRing, RestoreWording.done, RestoreWording.cancel,
         ]

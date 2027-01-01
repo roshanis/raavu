@@ -152,11 +152,14 @@ public enum RestoreWording {
     }
     /// After the restore, when the folder couldn't be taken over. `why` is the folder's own line.
     public static func folderNotKept(_ why: String) -> String { "Raavu doesn't save new backups in that folder. \(why)" }
-    /// The same, when iCloud hasn't brought its marker or today's copy.
+    /// The same, when iCloud hasn't brought its marker, today's copy or the one that was opened.
     public static let folderStillDownloading =
         folderNotKept("It is still downloading from iCloud. To use it, choose it again later in Ring tab > Settings > Your backups.")
-    /// After "Yes, bring it back", before anything was added: another phone saved there while the page was open.
-    public static let folderChanged = "Another backup was just saved in that folder, so nothing was added yet. Check the dates again."
+    /// The same, when another phone saved there, or took it over, while the history came back.
+    public static let folderChangedMeanwhile =
+        folderNotKept("It changed while your history came back: another phone may be saving there. To use it, choose it again in Ring tab > Settings > Your backups.")
+    /// After "Yes, bring it back", before anything was added: a newer backup came while the page was open, or this one was saved again.
+    public static let folderChanged = "The backups in that folder have changed since you looked, so nothing was added yet. Check the dates again."
     /// After the restore, when the keychain didn't take the key of the code that was typed, and no folder is gone on with.
     public static let keyNotKept = "Raavu couldn't keep the key of your recovery code, so new backups won't open with that code."
     /// After the restore, when the folder is this phone's now and its first copy isn't in it.

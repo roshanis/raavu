@@ -364,13 +364,14 @@ final class PhoneBackupComparisonTests: XCTestCase {
         XCTAssertEqual(try backUp(phone, files: ["day-tags.json": Data("tags".utf8)]).setAsideName, aside)
         // The app says it, from the files of the two copies.
         let plain = try phone.writeBackup(toPath: root.appendingPathComponent("again.db.gz").path, files: ["experiments.json": Data("two".utf8)])
+        let locked = try BackupLock.lockCopy(plain, key: key, sealer: XORSealer())
         var asked: [[String: Data]] = []
         for held in [true, false] {
             let comparison = PhoneBackupComparison(snapshotPath: plain.path, keys: [key], sealer: XORSealer()) {
                 asked = [$0, $1]
                 return held
             }
-            XCTAssertEqual(comparison.newCopyHoldsAll(of: file, digest: try folder.digest(of: file), in: folder), held)
+            XCTAssertEqual(comparison.mayReplace(file, digest: try folder.digest(of: file), with: locked, in: folder), held)
             XCTAssertEqual(asked, [["day-tags.json": Data("tags".utf8)], ["experiments.json": Data("two".utf8)]])
         }
     }
@@ -380,6 +381,7 @@ final class PhoneBackupComparisonTests: XCTestCase {
         let phone = try fullPhone()
         let tags = ["day-tags.json": Data("tags".utf8)]
         let new = try phone.writeBackup(toPath: root.appendingPathComponent("new.db.gz").path, files: tags)
+        let locked = try BackupLock.lockCopy(new, key: key, sealer: XORSealer())
         let comparison = PhoneBackupComparison(snapshotPath: new.path, keys: [key], sealer: XORSealer(), filesHeld: filesHeld)
         func holds(_ change: (SQLiteConnection) throws -> Void) throws -> Bool {
             let database = root.appendingPathComponent(UUID().uuidString + ".db").path
@@ -387,7 +389,7 @@ final class PhoneBackupComparisonTests: XCTestCase {
             try change(SQLiteConnection(path: database))
             let plain = try Data(contentsOf: URL(fileURLWithPath: database))
             try BackupLock.lock(plain, key: key, sealer: XORSealer()).write(to: folderURL.appendingPathComponent(file))
-            return comparison.newCopyHoldsAll(of: file, digest: try folder.digest(of: file), in: folder)
+            return comparison.mayReplace(file, digest: try folder.digest(of: file), with: locked, in: folder)
         }
         XCTAssertTrue(try holds { _ in })
         XCTAssertFalse(try holds { try $0.execute("INSERT INTO app_files (name, data) VALUES ('big.json', zeroblob(?))", [SQLValue(BackupFiles.mostBytes + 1)]) })
@@ -462,15 +464,43 @@ final class PhoneBackupComparisonTests: XCTestCase {
         XCTAssertEqual(try restored(file, key: newKey), 28 * 48)
     }
 
-    /// A second key came from iCloud and is the newest now, and the phone still has the old one: the new copy, which can
-    /// be compared, takes the old one's place.
-    func testACopyWithAnOlderKeyThatIsStillHereIsReplaced() throws {
+    /// The phone has both keys, so the earlier copy can be compared, and the new one holds all of it. It stays all the same: the
+    /// person may have the code of its key only. Also on the way back: a second key was used while the first was gone, and the
+    /// copy of today is the only one that it opens.
+    func test_D3_aCopyWithAnotherKeyIsNeverReplaced() throws {
+        let phone = try fullPhone()
+        try backUp(phone, day: try XCTUnwrap(RingDay(iso: "2026-12-28")))
+        let yesterdays = try bytes("ring-phone-2026-12-28.db.gz")
+        try addHeartRate(phone, days: 29...29)
+        XCTAssertNil(try backUp(phone, key: newKey).setAsideName)
+        let only = try bytes(file)
+        for more in [[:], ["more.json": Data("{}".utf8)]] {
+            written.removeAll { $0.day == today.iso }
+            written.append(WrittenCopy(folder: "folder-1", day: today.iso, bytes: Int64(only.count), fileSHA256: RingSHA256.hex(only), damage: ""))
+            try only.write(to: folderURL.appendingPathComponent(file))
+            try? FileManager.default.removeItem(at: folderURL.appendingPathComponent(aside))
+            let saved = try backUp(phone, keys: [newKey, key], files: more)
+            XCTAssertFalse(saved.skippedUnchanged)
+            XCTAssertFalse(saved.replacedOwnCopy)
+            XCTAssertEqual(saved.setAsideName, aside)
+            XCTAssertEqual(try bytes(aside), only)
+            XCTAssertEqual(try restored(aside, key: newKey), 29 * 48)
+            XCTAssertEqual(try restored(file), 29 * 48)
+            XCTAssertEqual(try bytes("ring-phone-2026-12-28.db.gz"), yesterdays)
+        }
+        // With the same key the next one takes its place again.
+        XCTAssertTrue(try backUp(phone, keys: [newKey, key], files: ["more.json": Data("{}".utf8), "a.json": Data()]).replacedOwnCopy)
+        XCTAssertEqual(try bytes(aside), only)
+    }
+
+    /// A copy from before locking opens without any key. A locked one takes its place.
+    func testACopyFromBeforeLockingGivesWay() throws {
         let phone = try fullPhone()
         try backUp(phone)
-        let saved = try backUp(phone, key: newKey, keys: [newKey, key])
-        XCTAssertFalse(saved.skippedUnchanged)
-        XCTAssertTrue(saved.replacedOwnCopy)
-        XCTAssertEqual(try restored(file, key: newKey), 28 * 48)
+        let plain = try Data(contentsOf: work.appendingPathComponent(file))
+        try plain.write(to: folderURL.appendingPathComponent(file))
+        written = [WrittenCopy(folder: "folder-1", day: today.iso, bytes: Int64(plain.count), fileSHA256: RingSHA256.hex(plain))]
+        XCTAssertTrue(try backUp(phone).replacedOwnCopy)
     }
 
     /// The file changes between the first look and the comparison: it isn't the one the record names any more.
@@ -480,9 +510,9 @@ final class PhoneBackupComparisonTests: XCTestCase {
         let comparison = PhoneBackupComparison(snapshotPath: work.appendingPathComponent(file).path, keys: [key],
                                                sealer: XORSealer(), filesHeld: filesHeld)
         let digest = try folder.digest(of: file)
-        XCTAssertTrue(comparison.newCopyHoldsAll(of: file, digest: digest, in: folder))
-        XCTAssertFalse(comparison.newCopyHoldsAll(of: file, digest: String(repeating: "0", count: 64), in: folder))
         let locked = PhoneBackupCopy(path: work.appendingPathComponent(file + ".locked").path, bytes: 1, sha256: "")
+        XCTAssertTrue(comparison.mayReplace(file, digest: digest, with: locked, in: folder))
+        XCTAssertFalse(comparison.mayReplace(file, digest: String(repeating: "0", count: 64), with: locked, in: folder))
         XCTAssertTrue(comparison.isLockedAlike(file, digest: digest, as: locked, in: folder))
         XCTAssertFalse(comparison.isLockedAlike(file, digest: "0", as: locked, in: folder))
         // A copy from before locking is not locked alike.

@@ -1907,10 +1907,10 @@ final class RingSyncModel: ObservableObject {
     }
 
     /// After a restore from an earlier install's folder, the person goes on saving there (`PhoneBackupModel.goOn`).
-    func goOnSaving(in folder: PickedBackupFolder, seen marker: PhoneBackupFolder.MarkerRead,
+    func goOnSaving(in folder: PickedBackupFolder, seen: PhoneBackupAdoption.Seen,
                     after opened: PhoneBackupSearch.Opened) async -> String? {
         guard !isDemo, !DeleteAllRun.shared.blocksWork else { return nil }
-        return await backups.goOn(in: folder, seen: marker, after: opened) {
+        return await backups.goOn(in: folder, seen: seen, after: opened) {
             (store: store, hasData: phoneHasData, busy: busyForBackup, unavailable: backupUnavailableLine)
         }
     }
