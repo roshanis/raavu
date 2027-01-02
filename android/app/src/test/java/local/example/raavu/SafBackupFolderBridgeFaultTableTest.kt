@@ -487,6 +487,7 @@ class SafBackupFolderBridgeFaultTableTest {
 
         var attemptedOldMoveOrReplace = false
         var movedOldToSetAside: String? = null
+        var reportedKeptAs: String? = null
         var finalSetAside: String? = null
         var copiedTemp = false
 
@@ -504,18 +505,49 @@ class SafBackupFolderBridgeFaultTableTest {
             }
             // Mirrors NoSpaceTrackingFolderAccess.verifyEarlierCopyAfterFailure()!
             val afterNames = listNames()
-            for (cand in setAsideCandidates) {
-                val isListedNew = afterNames != null && cand in afterNames && cand !in initialSetAsides
-                val isMovedThisRun = movedOldToSetAside == cand && cand !in initialSetAsides
-                if (!isListedNew && !isMovedThisRun) continue
-                val d = bridge.digestOf(cand)
-                if (d != null && d in recordedDigests) {
-                    return SimulatedSaveOutcome(
-                        saved = false,
-                        problemCode = "not_saved",
-                        setAsideName = cand,
-                        sentence = "The new backup couldn't be saved. Your earlier backup is still safe as $cand in your backups folder."
-                    )
+            val kept = reportedKeptAs
+            if (kept != null) {
+                if (kept.isNotEmpty() &&
+                    kept != todayName &&
+                    afterNames != null &&
+                    kept in afterNames &&
+                    kept !in initialNames
+                ) {
+                    val d = bridge.digestOf(kept)
+                    if (d != null && d in recordedDigests) {
+                        return SimulatedSaveOutcome(
+                            saved = false,
+                            problemCode = "not_saved",
+                            setAsideName = kept,
+                            sentence = "The new backup couldn't be saved. Your earlier backup is still safe as $kept in your backups folder."
+                        )
+                    }
+                }
+            } else {
+                if (movedOldToSetAside == null && afterNames != null && todayName in afterNames) {
+                    val todayDig = bridge.digestOf(todayName)
+                    if (todayDig != null && todayDig in recordedDigests) {
+                        return SimulatedSaveOutcome(
+                            saved = false,
+                            problemCode = "not_saved",
+                            setAsideName = null,
+                            sentence = "The last backup couldn't be saved."
+                        )
+                    }
+                }
+                for (cand in setAsideCandidates) {
+                    val isListedNew = afterNames != null && cand in afterNames && cand !in initialSetAsides
+                    val isMovedThisRun = movedOldToSetAside == cand && cand !in initialSetAsides
+                    if (!isListedNew && !isMovedThisRun) continue
+                    val d = bridge.digestOf(cand)
+                    if (d != null && d in recordedDigests) {
+                        return SimulatedSaveOutcome(
+                            saved = false,
+                            problemCode = "not_saved",
+                            setAsideName = cand,
+                            sentence = "The new backup couldn't be saved. Your earlier backup is still safe as $cand in your backups folder."
+                        )
+                    }
                 }
             }
             if (afterNames != null && todayName in afterNames) {
@@ -568,6 +600,9 @@ class SafBackupFolderBridgeFaultTableTest {
                     )
                 }
             } else if (repErr != null) {
+                if (repErr.startsWith(BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX)) {
+                    reportedKeptAs = repErr.removePrefix(BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX)
+                }
                 return finishFailure()
             } else {
                 // Replace succeeded! Zero post-delete provider checks (Round 3 Point 2).

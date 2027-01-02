@@ -452,8 +452,10 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
     private var activeFolder: String = ""
     private var recordedDigestsByFolder: [String: Set<String>] = [:]
     private var hasCapturedInitialSetAsides = false
+    private var initialListedNames: Set<String> = []
     private var initialListedSetAsideNames: Set<String> = []
     private var movedOldToSetAside: String?
+    private var reportedKeptAsName: String?
     private var _attemptedMoveOrReplaceOldCopy = false
     private var _todayChangedBeforeSetAside = false
     private var createdTempEntries: [(name: String, digest: String)] = []
@@ -494,8 +496,10 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
             activeFolder = initialFolder
             recordedDigestsByFolder = recordedTodayDigestsByFolder
             hasCapturedInitialSetAsides = false
+            initialListedNames = []
             initialListedSetAsideNames = []
             movedOldToSetAside = nil
+            reportedKeptAsName = nil
             _attemptedMoveOrReplaceOldCopy = false
             _todayChangedBeforeSetAside = false
             createdTempEntries = []
@@ -612,7 +616,8 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
             lock.withLock {
                 if !hasCapturedInitialSetAsides {
                     hasCapturedInitialSetAsides = true
-                    initialListedSetAsideNames = Set(items.map(\.name)).intersection(setAsideCandidates)
+                    initialListedNames = Set(items.map(\.name))
+                    initialListedSetAsideNames = initialListedNames.intersection(setAsideCandidates)
                 }
             }
             return items
@@ -801,6 +806,13 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
             try base.replace(name, with: from, expecting: digest)
         } catch {
             recordIfNoSpace(error)
+            if case AndroidBackupFolderError.failed(let code) = error,
+               code.hasPrefix("kept_as:") {
+                let keptName = String(code.dropFirst("kept_as:".count))
+                if !keptName.isEmpty {
+                    lock.withLock { reportedKeptAsName = keptName }
+                }
+            }
             throw error
         }
         // Round 3 Point 2: Nothing may fail the save after `base.replace` deletes the old copy; the
@@ -812,8 +824,10 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
             (
                 targetName: expectedTargetName,
                 setAsidesOrdered: setAsideOrdered,
+                initialNames: initialListedNames,
                 initialSetAsides: initialListedSetAsideNames,
                 movedSetAside: movedOldToSetAside,
+                reportedKeptAs: reportedKeptAsName,
                 recordedDigests: recordedDigestsByFolder[activeFolder] ?? []
             )
         }
@@ -822,18 +836,45 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         }
         let afterListing = try? base.list()
         let listedNames = afterListing.map { Set($0.map(\.name)) }
-        // Round 3 Point 3 + Addition + Round 4 A1: Check every new set-aside name for today in
-        // the fresh listing (and the set-aside handle this run moved to, in case the listing lags)
-        // and confirm its bytes against the recorded digests before ever saying "still safe as <name>".
-        for candidate in state.setAsidesOrdered {
-            let isListedNew = listedNames?.contains(candidate) == true && !state.initialSetAsides.contains(candidate)
-            let isMovedThisRun = state.movedSetAside == candidate && !state.initialSetAsides.contains(candidate)
-            guard isListedNew || isMovedThisRun else {
-                continue
-            }
-            if let liveDigest = try? base.digest(of: candidate),
+        // Point 1 (8311893258): When replace() explicitly reported the real file name our old
+        // backup landed at (for example a provider conflict name like `...set-aside-1.db (1).gz`)
+        // via `kept_as:<name>`, verify THAT exact file first and never fall through to another
+        // set-aside slot (which may hold a separate incoming file with identical bytes!).
+        if let reported = state.reportedKeptAs {
+            if !reported.isEmpty,
+               reported != state.targetName,
+               listedNames?.contains(reported) == true,
+               !state.initialNames.contains(reported),
+               let liveDigest = try? base.digest(of: reported),
                state.recordedDigests.contains(liveDigest) {
-                return .keptAt(candidate)
+                return .keptAt(reported)
+            }
+        } else {
+            // Point 1 (8311893258): When we did not report a kept-as name and did not move today's
+            // copy to a set-aside slot ourselves, check whether today's backup is intact under
+            // today's name BEFORE scanning set-aside slots — otherwise a separate byte-identical
+            // incoming file that landed in set-aside-1 (after we moved our own copy back to today's
+            // name) would be misreported as our kept copy.
+            if state.movedSetAside == nil,
+               let target = state.targetName,
+               listedNames?.contains(target) == true,
+               let liveTodayDigest = try? base.digest(of: target),
+               state.recordedDigests.contains(liveTodayDigest) {
+                return .backAtToday
+            }
+            // Round 3 Point 3 + Addition + Round 4 A1: Check every new set-aside name for today in
+            // the fresh listing (and the set-aside handle this run moved to, in case the listing lags)
+            // and confirm its bytes against the recorded digests before ever saying "still safe as <name>".
+            for candidate in state.setAsidesOrdered {
+                let isListedNew = listedNames?.contains(candidate) == true && !state.initialSetAsides.contains(candidate)
+                let isMovedThisRun = state.movedSetAside == candidate && !state.initialSetAsides.contains(candidate)
+                guard isListedNew || isMovedThisRun else {
+                    continue
+                }
+                if let liveDigest = try? base.digest(of: candidate),
+                   state.recordedDigests.contains(liveDigest) {
+                    return .keptAt(candidate)
+                }
             }
         }
         // If listing failed and our moved set-aside handle could not be confirmed above, stay unconfirmed.
