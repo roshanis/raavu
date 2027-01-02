@@ -78,10 +78,12 @@ class EngineEmulatorTest {
         private const val EXPECTED_READINESS = 99
         private const val EXPECTED_ACTIVITY = 92
 
-        // Explicit allowlist of permissions the app may request in Part 2 (Android 12+ BLE only).
+        // Explicit allowlist of permissions the app may request: Android 12+ BLE + USE_BIOMETRIC
+        // (normal permission required by platform BiometricPrompt for Restore / Delete all).
         private val ALLOWED_PERMISSIONS: Set<String> = setOf(
             android.Manifest.permission.BLUETOOTH_SCAN,
-            android.Manifest.permission.BLUETOOTH_CONNECT
+            android.Manifest.permission.BLUETOOTH_CONNECT,
+            android.Manifest.permission.USE_BIOMETRIC
         )
     }
 
@@ -91,6 +93,7 @@ class EngineEmulatorTest {
     @Before
     fun cleanSyncStateBeforeEachTest() {
         TodayTestOverrides.reset()
+        TodayTestOverrides.autoSampleEnabled = true
         runShellCommand("wm dismiss-keyguard")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         cleanupDefaultSyncFiles(context)
@@ -126,17 +129,32 @@ class EngineEmulatorTest {
         TodayTestOverrides.reset()
     }
 
-    private fun cleanupDefaultSyncFiles(context: Context) {
+    private fun cleanupDefaultSyncFiles(context: Context, markSetupComplete: Boolean = true) {
         val syncDb = SampleDataSupport.syncDatabaseFile(context)
         listOf(
             syncDb,
             File("${syncDb.absolutePath}-wal"),
             File("${syncDb.absolutePath}-shm"),
-            File(context.filesDir, "raavu-sync-state.json")
+            File(context.filesDir, "raavu-sync-state.json"),
+            File(context.filesDir, "raavu-settings.json"),
+            File(context.filesDir, "raavu-settings.json.damaged"),
+            File(context.filesDir, "raavu-privacy-on"),
+            File(context.filesDir, "sleep-times.json"),
+            File(context.filesDir, "score-revision.json")
         ).forEach { it.delete() }
         RaavuSyncHost.resetAndReconfigure(context)
         RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
         RaavuSyncHost.engineClient.resetPretendRing()
+        if (markSetupComplete) {
+            RaavuSyncHost.engineClient.updateSettings(
+                context.filesDir.absolutePath,
+                """{"action":"finish_setup"}"""
+            )
+            RaavuSyncHost.engineClient.updateSettings(
+                context.filesDir.absolutePath,
+                """{"action":"note_features_seen"}"""
+            )
+        }
     }
 
     private fun waitForHostSyncStatus(

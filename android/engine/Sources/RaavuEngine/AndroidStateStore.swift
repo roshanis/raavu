@@ -194,6 +194,11 @@ public final class AndroidStateStore: @unchecked Sendable {
     private var cached: AndroidSyncState
 
     public init(directoryURL: URL, fileName: String = AndroidStateStore.defaultFileName) throws {
+        do {
+            try DataGate.shared.check()
+        } catch {
+            throw AndroidStateStoreError.ioFailed("Data deletion is in progress.")
+        }
         let dirPath = directoryURL.path
         guard !dirPath.utf8.contains(0), !fileName.utf8.contains(0),
               !dirPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -233,7 +238,12 @@ public final class AndroidStateStore: @unchecked Sendable {
     /// If disk persistence fails, the in-memory cached state is NOT modified.
     @discardableResult
     public func update(_ transform: (inout AndroidSyncState) -> Void) throws -> AndroidSyncState {
-        try lock.withLock {
+        do {
+            try DataGate.shared.check()
+        } catch {
+            throw AndroidStateStoreError.ioFailed("Data deletion is in progress.")
+        }
+        return try lock.withLock {
             var next = cached
             transform(&next)
             next.schemaVersion = AndroidSyncState.currentSchemaVersion
@@ -531,52 +541,60 @@ public final class AndroidStateStore: @unchecked Sendable {
             throw AndroidStateStoreError.ioFailed("JSON encode failed: \(error.localizedDescription)")
         }
 
-        let dirURL = targetURL.deletingLastPathComponent()
         do {
-            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-        } catch {
-            throw AndroidStateStoreError.ioFailed("Could not create directory: \(error.localizedDescription)")
-        }
+            try AndroidDataGateBarrier.withAccess {
+                let dirURL = targetURL.deletingLastPathComponent()
+                do {
+                    try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                } catch {
+                    throw AndroidStateStoreError.ioFailed("Could not create directory: \(error.localizedDescription)")
+                }
 
-        let tempName = ".\(targetURL.lastPathComponent).tmp.\(UUID().uuidString)"
-        let tempURL = dirURL.appendingPathComponent(tempName, isDirectory: false)
-        let tempPath = tempURL.path
-        let targetPath = targetURL.path
+                let tempName = ".\(targetURL.lastPathComponent).tmp.\(UUID().uuidString)"
+                let tempURL = dirURL.appendingPathComponent(tempName, isDirectory: false)
+                let tempPath = tempURL.path
+                let targetPath = targetURL.path
 
-        let fd = open(tempPath, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
-        guard fd >= 0 else {
-            throw AndroidStateStoreError.ioFailed("open(\(tempName)) failed with errno \(errno)")
-        }
+                let fd = open(tempPath, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
+                guard fd >= 0 else {
+                    throw AndroidStateStoreError.ioFailed("open(\(tempName)) failed with errno \(errno)")
+                }
 
-        var cleanupTemp = true
-        defer {
-            if cleanupTemp {
-                _ = unlink(tempPath)
+                var cleanupTemp = true
+                defer {
+                    if cleanupTemp {
+                        _ = unlink(tempPath)
+                    }
+                }
+
+                do {
+                    try writeAll(fd: fd, data: data)
+                    try fsyncFD(fd)
+                } catch {
+                    _ = close(fd)
+                    throw error
+                }
+
+                guard close(fd) == 0 else {
+                    throw AndroidStateStoreError.ioFailed("close(\(tempName)) failed with errno \(errno)")
+                }
+
+                guard rename(tempPath, targetPath) == 0 else {
+                    throw AndroidStateStoreError.ioFailed("rename failed with errno \(errno)")
+                }
+                cleanupTemp = false
+
+                // Fsync parent directory so the renamed directory entry survives sudden power loss.
+                let dirFD = open(dirURL.path, O_RDONLY | O_DIRECTORY)
+                if dirFD >= 0 {
+                    _ = fsync(dirFD)
+                    _ = close(dirFD)
+                }
             }
-        }
-
-        do {
-            try writeAll(fd: fd, data: data)
-            try fsyncFD(fd)
+        } catch let storeErr as AndroidStateStoreError {
+            throw storeErr
         } catch {
-            _ = close(fd)
-            throw error
-        }
-
-        guard close(fd) == 0 else {
-            throw AndroidStateStoreError.ioFailed("close(\(tempName)) failed with errno \(errno)")
-        }
-
-        guard rename(tempPath, targetPath) == 0 else {
-            throw AndroidStateStoreError.ioFailed("rename failed with errno \(errno)")
-        }
-        cleanupTemp = false
-
-        // Fsync parent directory so the renamed directory entry survives sudden power loss.
-        let dirFD = open(dirURL.path, O_RDONLY | O_DIRECTORY)
-        if dirFD >= 0 {
-            _ = fsync(dirFD)
-            _ = close(dirFD)
+            throw AndroidStateStoreError.ioFailed("Data deletion is in progress.")
         }
     }
 

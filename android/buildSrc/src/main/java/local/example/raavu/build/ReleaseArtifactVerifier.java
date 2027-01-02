@@ -55,12 +55,16 @@ public final class ReleaseArtifactVerifier {
     public static final String REMOVED_ANDROIDX_RECEIVER_PERMISSION =
         "${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION";
 
-    // Explicit permission allowlist (Part 2: Android 12+ Bluetooth scan + connect only; never location or INTERNET).
+    // Explicit permission allowlist: Android 12+ Bluetooth scan + connect and normal USE_BIOMETRIC
+    // for platform BiometricPrompt screen-lock confirmation on Restore and Delete all my data.
+    // Never INTERNET, location, storage, or deprecated USE_FINGERPRINT.
     public static final String PERMISSION_BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN";
     public static final String PERMISSION_BLUETOOTH_CONNECT = "android.permission.BLUETOOTH_CONNECT";
+    public static final String PERMISSION_USE_BIOMETRIC = "android.permission.USE_BIOMETRIC";
     public static final Set<String> ALLOWED_PERMISSIONS = Set.of(
         PERMISSION_BLUETOOTH_SCAN,
-        PERMISSION_BLUETOOTH_CONNECT
+        PERMISSION_BLUETOOTH_CONNECT,
+        PERMISSION_USE_BIOMETRIC
     );
 
     // Required domains that must be fully excluded in backup_rules.xml and data_extraction_rules.xml.
@@ -74,7 +78,7 @@ public final class ReleaseArtifactVerifier {
         "data_extraction_rules.xml"
     );
 
-    // Exact 18 JNI exports permitted in Release libRaavuEngineJNI.so.
+    // Exact 30 JNI exports permitted in Release libRaavuEngineJNI.so.
     public static final Set<String> ALLOWED_RELEASE_JNI_EXPORTS = Set.of(
         "Java_local_example_raavu_engine_NativeEngine_nativeEngineInfo",
         "Java_local_example_raavu_engine_NativeEngine_nativeDayScores",
@@ -82,6 +86,11 @@ public final class ReleaseArtifactVerifier {
         "Java_local_example_raavu_engine_NativeEngine_nativeToggleCardFold",
         "Java_local_example_raavu_engine_NativeEngine_nativeTrendsPage",
         "Java_local_example_raavu_engine_NativeEngine_nativeMarkWeekSeen",
+        "Java_local_example_raavu_engine_NativeEngine_nativeRingBattery",
+        "Java_local_example_raavu_engine_NativeEngine_nativeSettingsSnapshot",
+        "Java_local_example_raavu_engine_NativeEngine_nativeUpdateSettings",
+        "Java_local_example_raavu_engine_NativeEngine_nativeSleepTimeChoices",
+        "Java_local_example_raavu_engine_NativeEngine_nativeCorrectSleepTimes",
         "Java_local_example_raavu_engine_NativeEngine_nativeSetLoggingPreferences",
         "Java_local_example_raavu_engine_NativeEngine_nativeTurnOnLogging",
         "Java_local_example_raavu_engine_NativeEngine_nativeConfigureSync",
@@ -93,17 +102,26 @@ public final class ReleaseArtifactVerifier {
         "Java_local_example_raavu_engine_NativeEngine_nativeCancelSync",
         "Java_local_example_raavu_engine_NativeEngine_nativeForgetRing",
         "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioEvent",
-        "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioPacket"
+        "Java_local_example_raavu_engine_NativeEngine_nativeOnRadioPacket",
+        "Java_local_example_raavu_engine_NativeEngine_nativeCheckBackupFolder",
+        "Java_local_example_raavu_engine_NativeEngine_nativeStopBackups",
+        "Java_local_example_raavu_engine_NativeEngine_nativeRunBackup",
+        "Java_local_example_raavu_engine_NativeEngine_nativeInspectBackupFile",
+        "Java_local_example_raavu_engine_NativeEngine_nativeRestoreBackup",
+        "Java_local_example_raavu_engine_NativeEngine_nativeDeleteAllStatus",
+        "Java_local_example_raavu_engine_NativeEngine_nativeDeleteAllAction"
     );
 
     // Debug-only symbols/classes/strings that must never ship in Release .so exports or .dex.
     public static final List<String> FORBIDDEN_DEBUG_TOKENS = List.of(
         "DebugNativeEngine",
+        "DebugDeleteStepHook",
         "ProcessRestartProbeService",
         "nativeSeedSampleDatabase",
         "nativeProbeRuntime",
         "nativeSetPretendRingMode",
         "nativeResetPretendRing",
+        "nativeSetDeleteAllStepHook",
         "PretendRingLink",
         "FakeRing",
         "pretend-ring",

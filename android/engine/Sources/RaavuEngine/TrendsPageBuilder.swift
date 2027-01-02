@@ -15,7 +15,8 @@ public enum RingBatteryBuilder {
         lastSync: StoredLastSync?,
         now: Date,
         timeZone: TimeZone,
-        locale: Locale = .current
+        locale: Locale = .current,
+        fromDatabase: Bool = true
     ) -> RingBatteryPayload {
         let syncAt = lastSync.map { Date(timeIntervalSince1970: $0.atUnixSeconds) }
         let syncBatteryAt = lastSync?.batteryAtUnixSeconds.map { Date(timeIntervalSince1970: $0) }
@@ -78,7 +79,8 @@ public enum RingBatteryBuilder {
             projectionLine: projectionLine,
             warn: !noReadings && battery.projection.warn,
             chargeSoonLabel: "Charge soon",
-            lastSyncedText: lastSyncedText
+            lastSyncedText: lastSyncedText,
+            fromDatabase: fromDatabase
         )
     }
 
@@ -94,7 +96,106 @@ public enum RingBatteryBuilder {
             lastPercent: nil,
             projection: BatteryProjection(ratePercentPerHour: nil, hoursLeft: nil, daysLeft: nil, warn: false)
         )
-        return build(battery: empty, lastSync: lastSync, now: now, timeZone: timeZone, locale: locale)
+        return build(battery: empty, lastSync: lastSync, now: now, timeZone: timeZone, locale: locale, fromDatabase: false)
+    }
+
+    /// Reads Ring's battery overview and formats `"Synced …"` in the requested 12h/24h & locale
+    /// directly, so opening Ring or reacting to a clock/zone change works even when Today's first
+    /// read failed (`initialPageLoaded == false`) or no Trends page exists yet (Leftovers #5 & #9).
+    public static func fetch(
+        storageDir: String,
+        dbPath: String,
+        timeZoneID: String,
+        nowUnixSeconds: Int64,
+        use24HourClock: Bool,
+        localeID: String = "",
+        liveController: AndroidSyncController? = nil
+    ) -> EngineEnvelope<RingBatteryPayload> {
+        guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
+            return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+        }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
+        }
+        let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedStorage.isEmpty, !trimmedDB.isEmpty else {
+            return .failure(code: "invalid_path", message: "Storage or database path is empty.")
+        }
+        guard let timeZone = EngineBridge.resolveTimeZone(timeZoneID) else {
+            return .failure(code: "invalid_timezone", message: "A valid IANA or GMT offset time zone identifier is required.")
+        }
+
+        let now = nowUnixSeconds > 0 ? Date(timeIntervalSince1970: TimeInterval(nowUnixSeconds)) : Date()
+        let locale = AndroidWording.resolveLocale(localeID)
+        let useLive = (liveController != nil && liveController!.dbPath == trimmedDB)
+
+        let lastSync: StoredLastSync?
+        let batterySince: WallMinute?
+        let stateNewer: Bool
+        if useLive, let liveController {
+            let ctx = liveController.trendsSyncContext()
+            lastSync = ctx.lastSync
+            batterySince = ctx.batterySince
+            stateNewer = (ctx.stateErrorCode == "newer_format")
+        } else {
+            do {
+                let store = try AndroidStateStore(storageDir: trimmedStorage)
+                lastSync = store.state.lastSync
+                batterySince = store.state.batterySinceISO.flatMap(WallMinute.init(iso:))
+                stateNewer = false
+            } catch AndroidStateStoreError.newerVersion {
+                lastSync = nil
+                batterySince = nil
+                stateNewer = true
+            } catch {
+                lastSync = nil
+                batterySince = nil
+                stateNewer = false
+            }
+        }
+
+        if stateNewer {
+            return .success(TodayPageBuilder.formatLock.withLock {
+                let previousStyle = ClockText.style
+                ClockText.style = use24HourClock ? .hours24 : .hours12
+                defer { ClockText.style = previousStyle }
+                return buildEmpty(lastSync: lastSync, now: now, timeZone: timeZone, locale: locale)
+            })
+        }
+
+        do {
+            let overview: BatteryOverview
+            if useLive, let liveController {
+                overview = try liveController.readBatteryOverviewSync(
+                    now: now,
+                    timeZone: timeZone,
+                    batterySince: batterySince
+                )
+            } else {
+                overview = try EngineBridge.dbLock.withLock {
+                    try AndroidDataGateBarrier.withAccess {
+                        let history = try RingHistory(path: trimmedDB)
+                        let minute = WallMinute(instant: now, timeZone: timeZone)
+                            ?? AndroidRingStore.phoneNow(at: now, timeZone: timeZone).wall.minute
+                        return try history.batteryOverview(through: minute.ringDay, now: minute, ringSince: batterySince)
+                    }
+                }
+            }
+            return .success(TodayPageBuilder.formatLock.withLock {
+                let previousStyle = ClockText.style
+                ClockText.style = use24HourClock ? .hours24 : .hours12
+                defer { ClockText.style = previousStyle }
+                return build(battery: overview, lastSync: lastSync, now: now, timeZone: timeZone, locale: locale, fromDatabase: true)
+            })
+        } catch {
+            return .success(TodayPageBuilder.formatLock.withLock {
+                let previousStyle = ClockText.style
+                ClockText.style = use24HourClock ? .hours24 : .hours12
+                defer { ClockText.style = previousStyle }
+                return buildEmpty(lastSync: lastSync, now: now, timeZone: timeZone, locale: locale)
+            })
+        }
     }
 
     private static func whenLine(_ iso: String, now: Date, timeZone: TimeZone, locale: Locale) -> String? {
@@ -196,10 +297,15 @@ public enum TrendsPageBuilder {
         use24HourClock: Bool,
         useImperialUnits: Bool,
         localeID: String = "",
-        liveController: AndroidSyncController? = nil
+        isSampleData: Bool = false,
+        liveController: AndroidSyncController? = nil,
+        afterHistoryRead: ((Int) -> Void)? = nil
     ) -> EngineEnvelope<TrendsPageSnapshot> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+        }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
         }
         let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -212,7 +318,9 @@ public enum TrendsPageBuilder {
 
         let clampedRange = (rangeDays == 30) ? 30 : 7
         let now = nowUnixSeconds > 0 ? Date(timeIntervalSince1970: TimeInterval(nowUnixSeconds)) : Date()
-        let units: UnitSystem = useImperialUnits ? .imperial : .metric
+        let settingsFileState = AndroidSettingsStore.read(storageDir: trimmedStorage)
+        let appSettings = settingsFileState.effectiveSettings
+        let units: UnitSystem = appSettings.effectiveUnits(phoneUseImperial: useImperialUnits)
         let locale = AndroidWording.resolveLocale(localeID)
         let useLive = (liveController != nil && liveController!.dbPath == trimmedDB)
 
@@ -224,6 +332,37 @@ public enum TrendsPageBuilder {
         }
 
         var syncContext = readContext()
+
+        // Privacy mode (Promise P2): omit all scores, readings, Last week, charts, and explainers.
+        if DisplayPreferences.privacyCover(enabled: appSettings.privacyMode) != nil {
+            let cover = settingsFileState.privacyCoverPayload()
+            let privacyBattery = RingBatteryBuilder.fetch(
+                storageDir: trimmedStorage,
+                dbPath: trimmedDB,
+                timeZoneID: timeZoneID,
+                nowUnixSeconds: nowUnixSeconds,
+                use24HourClock: use24HourClock,
+                localeID: localeID,
+                liveController: liveController
+            ).data
+            return .success(buildEmptySnapshot(
+                emptyState: "privacy_mode",
+                emptyMessage: cover.detail,
+                emptyDetail: nil,
+                emptySpinning: false,
+                rangeDays: clampedRange,
+                now: now,
+                timeZone: timeZone,
+                use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
+                syncProblemText: nil,
+                ringBattery: privacyBattery,
+                privacyCover: cover,
+                includeExplainers: false,
+                includeFooter: false
+            ))
+        }
         if syncContext.stateErrorCode == "newer_format" {
             let msg = AndroidWording.syncProblemText(for: .dataFromNewerVersion)
                 ?? RingWording.dataFromNewerVersion
@@ -246,27 +385,29 @@ public enum TrendsPageBuilder {
         var historyData: TrendsHistoryData?
         do {
             for attempt in 0..<3 {
-                if attempt > 0 {
-                    syncContext = readContext()
-                }
+                let attemptContext = (attempt == 0) ? syncContext : readContext()
                 if useLive, let liveController {
                     let read = try liveController.readTrendsHistorySync(
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince
+                        batterySince: attemptContext.batterySince,
+                        ownSleepNeed: appSettings.ownSleepNeedMinutes
                     )
+                    afterHistoryRead?(attempt)
                     let genAfter = liveController.currentDataGeneration()
+                    syncContext = attemptContext
                     historyData = read
-                    if genAfter == syncContext.dataGeneration {
+                    if genAfter == attemptContext.dataGeneration {
                         break
                     }
-                    syncContext = liveController.trendsSyncContext()
                 } else {
+                    syncContext = attemptContext
                     historyData = try readStandaloneHistory(
                         dbPath: trimmedDB,
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince
+                        batterySince: attemptContext.batterySince,
+                        ownSleepNeed: appSettings.ownSleepNeedMinutes
                     )
                     break
                 }
@@ -383,17 +524,22 @@ public enum TrendsPageBuilder {
                 )), nil)
             }
 
-            let isStandaloneSample = !useLive && !syncContext.hasRing && syncContext.lastSync == nil && syncContext.settledWeekEnd == nil
+            let indexData = PageData(
+                version: syncContext.dataGeneration,
+                stepsReadAt: historyData.inFlightStepsReadAt ?? syncContext.syncLog.stepsReadAt
+            )
             let (page, settledToRecord) = assemblePageLocked(
                 data: historyData,
+                indexData: indexData,
                 sync: syncContext,
                 rangeDays: clampedRange,
                 now: now,
                 timeZone: timeZone,
                 units: units,
+                hideStress: appSettings.hideStress,
                 locale: locale,
                 ringBattery: ringBattery,
-                isStandaloneSample: isStandaloneSample
+                isSampleData: isSampleData
             )
             return (.success(page), settledToRecord)
         }
@@ -433,16 +579,22 @@ public enum TrendsPageBuilder {
         dbPath: String,
         now: Date,
         timeZone: TimeZone,
-        batterySince: WallMinute?
+        batterySince: WallMinute?,
+        ownSleepNeed: Int? = nil
     ) throws -> TrendsHistoryData {
-        let store = try RingHistory(path: dbPath)
-        store.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: dbPath)
-        return try AndroidRingStore.extractTrendsData(
-            from: store,
-            now: now,
-            timeZone: timeZone,
-            batterySince: batterySince
-        )
+        try EngineBridge.dbLock.withLock {
+            try AndroidDataGateBarrier.withAccess {
+                let store = try RingHistory(path: dbPath)
+                store.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: dbPath)
+                return try AndroidRingStore.extractTrendsData(
+                    from: store,
+                    now: now,
+                    timeZone: timeZone,
+                    batterySince: batterySince,
+                    ownSleepNeed: ownSleepNeed
+                )
+            }
+        }
     }
 
     private static func buildEmptySnapshot(
@@ -457,7 +609,10 @@ public enum TrendsPageBuilder {
         locale: Locale,
         lastSync: StoredLastSync?,
         syncProblemText: String?,
-        ringBattery: RingBatteryPayload?
+        ringBattery: RingBatteryPayload?,
+        privacyCover: PrivacyCoverPayload? = nil,
+        includeExplainers: Bool = true,
+        includeFooter: Bool = true
     ) -> TrendsPageSnapshot {
         TodayPageBuilder.formatLock.withLock {
             let previousStyle = ClockText.style
@@ -478,7 +633,10 @@ public enum TrendsPageBuilder {
                 now: now,
                 timeZone: timeZone,
                 syncProblemText: syncProblemText,
-                ringBattery: resolvedBattery
+                ringBattery: resolvedBattery,
+                privacyCover: privacyCover,
+                includeExplainers: includeExplainers,
+                includeFooter: includeFooter
             )
         }
     }
@@ -492,7 +650,10 @@ public enum TrendsPageBuilder {
         now: Date,
         timeZone: TimeZone,
         syncProblemText: String?,
-        ringBattery: RingBatteryPayload?
+        ringBattery: RingBatteryPayload?,
+        privacyCover: PrivacyCoverPayload? = nil,
+        includeExplainers: Bool = true,
+        includeFooter: Bool = true
     ) -> TrendsPageSnapshot {
         let todayISO = WallClock.today(timeZone: timeZone, now: now)
         return TrendsPageSnapshot(
@@ -502,6 +663,8 @@ public enum TrendsPageBuilder {
             emptyMessage: emptyMessage,
             emptyDetail: emptyDetail,
             emptySpinning: emptySpinning,
+            privacyCover: privacyCover,
+            stressAndStepsTitle: "Stress and steps",
             todayIso: todayISO,
             rangeDays: rangeDays,
             hasData: false,
@@ -518,8 +681,8 @@ public enum TrendsPageBuilder {
             weekendSleep: nil,
             dataCoverage: nil,
             ringBattery: ringBattery,
-            explainers: AndroidExplainers.allPayloads(),
-            footerLines: emptyFooterLines
+            explainers: includeExplainers ? AndroidExplainers.allPayloads() : [:],
+            footerLines: includeFooter ? emptyFooterLines : []
         )
     }
 
@@ -580,14 +743,16 @@ public enum TrendsPageBuilder {
 
     private static func assemblePageLocked(
         data: TrendsHistoryData,
+        indexData: PageData,
         sync: SyncContext,
         rangeDays: Int,
         now: Date,
         timeZone: TimeZone,
         units: UnitSystem,
+        hideStress: Bool,
         locale: Locale,
         ringBattery: RingBatteryPayload,
-        isStandaloneSample: Bool
+        isSampleData: Bool
     ) -> (TrendsPageSnapshot, String?) {
         let todayISO = data.today.iso
         let allTrends = data.dashboardDays.map { InternalTrendDay($0, locale: locale) }
@@ -608,7 +773,7 @@ public enum TrendsPageBuilder {
             var cal = Calendar(identifier: .gregorian)
             cal.timeZone = timeZone
             let settled: Bool
-            if isStandaloneSample {
+            if isSampleData {
                 settled = true
             } else {
                 settled = WeekReview.isSettled(
@@ -628,7 +793,7 @@ public enum TrendsPageBuilder {
             let moreRows = WeekReviewWording.moreRows(review, locale: locale).map {
                 WeekReviewRowPayload(id: $0.id, title: $0.title, value: $0.value, caption: $0.caption, spoken: $0.spoken)
             }
-            let shouldMarkSeen = !isStandaloneSample && settled && review.enoughDays && (sync.seenWeekEnd != review.weekEnd)
+            let shouldMarkSeen = !isSampleData && settled && review.enoughDays && (sync.seenWeekEnd != review.weekEnd)
             return WeekReviewPayload(
                 title: WeekReviewWording.title,
                 rangeLabel: WeekReviewWording.range(review, locale: locale),
@@ -673,6 +838,8 @@ public enum TrendsPageBuilder {
                 emptyMessage: emptyMsg,
                 emptyDetail: nil,
                 emptySpinning: false,
+                privacyCover: nil,
+                stressAndStepsTitle: hideStress ? "Steps" : "Stress and steps",
                 todayIso: todayISO,
                 rangeDays: rangeDays,
                 hasData: false,
@@ -694,15 +861,12 @@ public enum TrendsPageBuilder {
             ), settledWeekToRecord)
         }
 
-        // Today in-progress status (`TrendsScreen.swift:179-184`, matching Today screen):
-        // use `syncLog.stepsReadAt` alone — never fall back to a general sync timestamp so a
-        // partial sync without steps never marks today's Activity or steps as finished.
-        let stepsAsOfDate: Date? = sync.syncLog.stepsReadAt
-        let stepsAsOfWall: WallMinute? = stepsAsOfDate.flatMap { WallMinute(instant: $0, timeZone: timeZone) }
+        // Today in-progress status from THIS Trends read's `PageData` (`TrendsScreen.swift:190`
+        // using `dash.indexData.stepsAsOf`), never from a newer sync or a general sync timestamp.
         let todayInProgress = DashboardWording.activityInProgress(
             day: todayISO,
             today: todayISO,
-            stepsReadAt: stepsAsOfWall?.iso
+            stepsReadAt: indexData.stepsAsOf(in: timeZone)
         )
         let activityInProgress = shown.last?.iso == todayISO && shown.last?.activity != nil && todayInProgress
         let stepsInProgress = shown.last?.iso == todayISO && todayInProgress
@@ -817,8 +981,8 @@ public enum TrendsPageBuilder {
             ),
         ]
 
-        // Stress and steps card (`TrendsScreen.swift:227-235`).
-        let stressChart = buildMetricChart(
+        // Stress and steps card (`TrendsScreen.swift:227-235`, respecting `hideStress`).
+        let stressChart: TrendsMetricChartPayload? = hideStress ? nil : buildMetricChart(
             title: "Stress",
             unit: "",
             decimals: 0,
@@ -874,7 +1038,13 @@ public enum TrendsPageBuilder {
                 temperature: d.temp
             )
         }
-        let grid = DataCoverageCalendar.build(days: coverageInputs, throughISO: todayISO, windowDays: 7, units: units)
+        let grid = DataCoverageCalendar.build(
+            days: coverageInputs,
+            throughISO: todayISO,
+            windowDays: 7,
+            units: units,
+            locale: locale
+        )
         let coveragePayload = DataCoveragePayload(
             title: "Data coverage",
             summaryLine: grid.summaryLine,
@@ -908,6 +1078,8 @@ public enum TrendsPageBuilder {
             emptyMessage: nil,
             emptyDetail: nil,
             emptySpinning: false,
+            privacyCover: nil,
+            stressAndStepsTitle: hideStress ? "Steps" : "Stress and steps",
             todayIso: todayISO,
             rangeDays: rangeDays,
             hasData: true,

@@ -5,24 +5,42 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.format.DateFormat
+import android.util.Base64
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import local.example.raavu.backup.BackupAndRestoreHost
+import local.example.raavu.backup.BackupPasswordPromptKind
+import local.example.raavu.backup.BackupRestoreUiState
+import local.example.raavu.backup.DeleteAllHost
+import local.example.raavu.backup.DeviceLockPrompt
 import local.example.raavu.ble.RaavuSyncHost
+import local.example.raavu.engine.BackupInspectionResult
 import local.example.raavu.engine.DayScores
+import local.example.raavu.engine.DeleteAllStatusInfo
+import local.example.raavu.engine.EarlyPrivacyModeReader
 import local.example.raavu.engine.EngineError
 import local.example.raavu.engine.EngineResult
+import local.example.raavu.engine.FeatureItem
 import local.example.raavu.engine.NativeEngine
 import local.example.raavu.engine.NativeEngineClient
+import local.example.raavu.engine.PrivacyCoverReason
+import local.example.raavu.engine.RestoreResult
 import local.example.raavu.engine.RingBatteryInfo
 import local.example.raavu.engine.SampleDataSupport
+import local.example.raavu.engine.SettingsSnapshot
+import local.example.raavu.engine.SleepTimeChoicesInfo
 import local.example.raavu.engine.SyncStatus
 import local.example.raavu.engine.TodayPageSnapshot
 import local.example.raavu.engine.TodayTestOverrides
@@ -31,9 +49,12 @@ import local.example.raavu.ui.AppTab
 import local.example.raavu.ui.FoldPersistence
 import local.example.raavu.ui.PendingFoldOverlay
 import local.example.raavu.ui.RaavuApp
+import local.example.raavu.ui.SettingsPersistence
+import local.example.raavu.ui.SleepTimesPersistence
 import local.example.raavu.ui.TodayPageCoordinator
 import local.example.raavu.ui.TodayStateLogic
 import local.example.raavu.ui.TrendsPageCoordinator
+import org.json.JSONObject
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.Locale
@@ -68,6 +89,8 @@ class MainActivity : ComponentActivity() {
         val useImperialUnits: Boolean,
         val alwaysOpen: Boolean,
         val localeId: String,
+        val isSampleData: Boolean,
+        val installedBuild: String,
         val syncingAtEnqueue: Boolean = false,
         val dataGenerationAtEnqueue: Int = -1
     )
@@ -80,7 +103,8 @@ class MainActivity : ComponentActivity() {
         val nowUnixSeconds: Long,
         val use24HourClock: Boolean,
         val useImperialUnits: Boolean,
-        val localeId: String
+        val localeId: String,
+        val isSampleData: Boolean
     )
 
     private val engineClient: NativeEngineClient get() = RaavuSyncHost.engineClient
@@ -127,6 +151,10 @@ class MainActivity : ComponentActivity() {
     var lastSyncInitError: EngineError? = null
         private set
 
+    @Volatile
+    var lastSettingsSnapshot: SettingsSnapshot? = null
+        private set
+
     private var selectedTab by mutableStateOf(AppTab.TODAY)
     private var todaySnapshotState by mutableStateOf<TodayPageSnapshot?>(null)
     private var todayLoadErrorState by mutableStateOf<EngineError?>(null)
@@ -145,6 +173,92 @@ class MainActivity : ComponentActivity() {
     private var syncInitErrorState by mutableStateOf<EngineError?>(null)
     private var lastGoodRingBattery by mutableStateOf<RingBatteryInfo?>(null)
     private var latestRingBattery by mutableStateOf<RingBatteryInfo?>(null)
+    private var latestLastSyncedText by mutableStateOf<String?>(null)
+    private var ringBatteryRequestSeq: Long = 0L
+
+    // Part 4a: Setup, Settings, Privacy mode, Feature news, and Sleep times state.
+    private var settingsSnapshotState by mutableStateOf<SettingsSnapshot?>(null)
+    private var settingsSaveErrorState by mutableStateOf<String?>(null)
+    private var settingsSaveErrorOffersReset by mutableStateOf(false)
+    private var settingsSaveErrorPrivacyFailed by mutableStateOf(false)
+    private var privacyRetryInFlight by mutableStateOf(false)
+    private var displayedSettingsFailureSeq: Long? = null
+    private var privacyModeActive by mutableStateOf(false)
+    private var privacyCoverReasonState by mutableStateOf(PrivacyCoverReason.NONE)
+    private var showSettingsScreen by mutableStateOf(false)
+    private var showFeatureListScreen by mutableStateOf(false)
+    private var showExampleMorningSheet by mutableStateOf(false)
+    private var showFeatureNewsSheet by mutableStateOf(false)
+    private var featureNewsItems by mutableStateOf<List<FeatureItem>>(emptyList())
+    private var restoredFeatureNewsIds: List<String> = emptyList()
+    private var isActivityResumed by mutableStateOf(false)
+    private var showSleepTimesSheet by mutableStateOf(false)
+    private var sleepTimesDayIso by mutableStateOf<String?>(null)
+    private var sleepTimesPickedStartIso by mutableStateOf<String?>(null)
+    private var sleepTimesPickedEndIso by mutableStateOf<String?>(null)
+    private var sleepTimeChoicesState by mutableStateOf<SleepTimeChoicesInfo?>(null)
+    private var sleepTimesLoading by mutableStateOf(false)
+    private var sleepTimesSaving by mutableStateOf(false)
+    private var sleepTimesError by mutableStateOf<String?>(null)
+    private var pendingSleepTimesSaveSeq: Long = -1L
+    private var settingsRequestSeq: Long = 0L
+    private var sleepTimesRequestSeq: Long = 0L
+    private var lastSettingsSyncRevision: Long = -1L
+    private var syncChangedDuringStartup: Boolean = false
+    private var featureNewsCheckedOnLaunch: Boolean = false
+
+    // Part 4b: Your backups, Restore, and Delete all my data state (running work lives in
+    // process-scoped BackupAndRestoreHost and DeleteAllHost so rotation never loses it).
+    private var deleteAllStatusState by mutableStateOf<DeleteAllStatusInfo?>(null)
+    private var showDeleteAllPage by mutableStateOf(false)
+    private var isDeviceSecureState by mutableStateOf(true)
+    private var backupRestoreState by mutableStateOf(BackupAndRestoreHost.currentState())
+    private var lastHandledBackupSettingsSeq: Long = 0L
+    private var lastHandledRestoreSuccessSeq: Long = 0L
+    private var wasHidingForDeleteAll: Boolean = false
+
+    private val anyPasswordDialogOpen: Boolean
+        get() = backupRestoreState.hasSensitivePasswordDialogOpen
+
+    internal class LocalOnlyOpenDocumentTreeContract : ActivityResultContracts.OpenDocumentTree() {
+        override fun createIntent(context: Context, input: Uri?): Intent =
+            super.createIntent(context, input).apply {
+                // Part A1: Ask the folder picker for folders on this phone only.
+                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            }
+    }
+
+    private val backupFolderPicker = registerForActivityResult(
+        LocalOnlyOpenDocumentTreeContract()
+    ) { uri ->
+        if (uri != null) {
+            handlePickedBackupFolder(uri)
+        }
+    }
+
+    private val restoreFilePicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            handlePickedRestoreFile(uri)
+        }
+    }
+
+    private val deleteAllListener: (DeleteAllStatusInfo) -> Unit = { status ->
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                applyDeleteAllStatus(status)
+            }
+        }
+    }
+
+    private val backupRestoreListener: (BackupRestoreUiState) -> Unit = { _ ->
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                applyBackupRestoreState(BackupAndRestoreHost.currentState())
+            }
+        }
+    }
 
     internal val currentNightNumbersDay: String? get() = nightNumbersDay
     internal val isMorningOpen: Boolean get() = morningOpen
@@ -183,6 +297,8 @@ class MainActivity : ComponentActivity() {
     private var requestedDayIso: String? by mutableStateOf(null)
     @Volatile
     private var activeDbPath: String = ""
+    @Volatile
+    private var isSampleDatabase: Boolean = false
     private var sampleClockUnixSeconds: Long? = null
     private var momentNowUnixSeconds: Long = 0L
     private var heldNeedDayIso: String? = null
@@ -199,6 +315,7 @@ class MainActivity : ComponentActivity() {
     private var lastObservedTimeZoneId: String = ""
     private var lastObservedDayIso: String = ""
     private var lastObservedMoment: String? = null
+    private var lastSyncedStatusFormatKey: String = ""
     private var pendingPermissionAction: PendingAction = PendingAction.NONE
     private var clockReceiverRegistered: Boolean = false
     private var wentToBackground: Boolean = false
@@ -207,6 +324,32 @@ class MainActivity : ComponentActivity() {
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
                 applySyncStatus(status)
+            }
+        }
+    }
+
+    private val settingsPersistenceListener: (SettingsPersistence.Outcome) -> Unit = { outcome ->
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                val applied = applySettingsPersistenceOutcome(outcome)
+                if (applied && outcome.reloadPages) {
+                    if (outcome.resetHeldMoment) {
+                        holdMoment(reload = true)
+                    } else {
+                        enqueueTodayReload()
+                    }
+                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                        enqueueTrendsReload()
+                    }
+                }
+            }
+        }
+    }
+
+    private val sleepTimesPersistenceListener: (SleepTimesPersistence.Outcome) -> Unit = { outcome ->
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                applySleepTimesPersistenceOutcome(outcome)
             }
         }
     }
@@ -230,15 +373,81 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        TodayTestOverrides.onBeforeRestoreStateCallback?.invoke()
+
+        // Promise D8: Check DeleteAllMark / DeleteAllFlow synchronously BEFORE opening any
+        // database, sync controller, or settings file. When `hidesApp` is true, render only
+        // DeleteAllBlockingScreen and start nothing else until deletion finishes cleanly.
+        isDeviceSecureState = DeviceLockPrompt.isDeviceSecure(this)
+        val launchDbPath = TodayTestOverrides.dbPathOverride ?: RaavuSyncHost.syncDatabasePath(applicationContext)
+        val initialDeleteStatus = DeleteAllHost.checkStatusSync(this, filesDir, launchDbPath)
+        DeleteAllHost.addListener(deleteAllListener)
+        val liveDeleteStatus = DeleteAllHost.latestStatus ?: initialDeleteStatus
+        deleteAllStatusState = liveDeleteStatus
+        wasHidingForDeleteAll = liveDeleteStatus.hidesApp
+
+        // Round 1 Point 9: Register listener BEFORE reading currentState() so no transition
+        // (such as restore finishing) can slip through between snapshot read and registration.
+        BackupAndRestoreHost.attachActivity(this)
+        BackupAndRestoreHost.addListener(backupRestoreListener)
+        val initialBackupState = BackupAndRestoreHost.currentState()
+        backupRestoreState = initialBackupState
+        // Round 1 Point 5: Restore sequence counters ONLY within the same OS process so a
+        // recreated process (counters starting at 0) never ignores fresh folder/restore events.
+        val (restoredBackupSettingsSeq, restoredRestoreSuccessSeq) = BackupAndRestoreHost.resolveRestoredSequences(
+            savedProcessId = savedInstanceState?.getString(STATE_BACKUP_HOST_PROCESS_ID),
+            savedSettingsSeq = savedInstanceState?.takeIf { it.containsKey(STATE_BACKUP_SETTINGS_SEQ) }
+                ?.getLong(STATE_BACKUP_SETTINGS_SEQ),
+            savedRestoreSeq = savedInstanceState?.takeIf { it.containsKey(STATE_RESTORE_SUCCESS_SEQ) }
+                ?.getLong(STATE_RESTORE_SUCCESS_SEQ),
+            current = initialBackupState
+        )
+        lastHandledBackupSettingsSeq = restoredBackupSettingsSeq
+        lastHandledRestoreSuccessSeq = restoredRestoreSuccessSeq
+
+        // Promise P2 (Frame 1) & Round 3 Point 1: SettingsPersistence is the single source of truth
+        // while the process lives. Restore from savedInstanceState ONLY when its processId differs
+        // from this process (real process death), then arm FLAG_SECURE and recents protection
+        // BEFORE setContent.
+        if (!initialDeleteStatus.hidesApp && savedInstanceState != null) {
+            val savedProcessId = savedInstanceState.getString(STATE_PERSISTENCE_PROCESS_ID)
+            if (savedProcessId != null && savedProcessId != SettingsPersistence.currentProcessId()) {
+                SettingsPersistence.restoreAfterProcessDeath(
+                    storageDir = filesDir,
+                    privacyUnsettled = savedInstanceState.getBoolean(STATE_PERSISTENCE_PRIVACY_UNSETTLED, false),
+                    failuresJson = savedInstanceState.getString(STATE_PERSISTENCE_FAILURES_JSON)
+                )
+            }
+        }
+        val initialPrivacy = if (initialDeleteStatus.hidesApp) {
+            false
+        } else {
+            refreshPrivacyProtectionFromDiskAndMemory()
+        }
+        syncFailureStateFromPersistence()
+        SettingsPersistence.addListener(settingsPersistenceListener)
+        SleepTimesPersistence.addListener(sleepTimesPersistenceListener)
 
         val tzIdOnCreate = TodayTestOverrides.currentTimeZoneId()
         val nowOnCreate = TodayTestOverrides.currentUnixSeconds()
         val wallTodayOnCreate = wallDayIso(tzIdOnCreate, nowOnCreate)
 
-        if (savedInstanceState != null) {
+        if (!initialDeleteStatus.hidesApp && savedInstanceState != null) {
             val savedTab = savedInstanceState.getString(STATE_TAB)
             selectedTab = AppTab.allTabs.firstOrNull { it.name == savedTab } ?: AppTab.TODAY
             trendsRangeDays = if (savedInstanceState.getInt(STATE_TRENDS_RANGE_DAYS, 7) == 30) 30 else 7
+            showSettingsScreen = savedInstanceState.getBoolean(STATE_SHOW_SETTINGS, false)
+            showFeatureListScreen = savedInstanceState.getBoolean(STATE_SHOW_FEATURE_LIST, false)
+            showDeleteAllPage = savedInstanceState.getBoolean(STATE_SHOW_DELETE_ALL, false)
+            showExampleMorningSheet = !initialPrivacy && savedInstanceState.getBoolean(STATE_SHOW_EXAMPLE_SHEET, false)
+            val savedFeatureNewsIds = savedInstanceState.getStringArrayList(STATE_FEATURE_NEWS_IDS)?.toList().orEmpty()
+            if (!initialPrivacy &&
+                savedInstanceState.getBoolean(STATE_SHOW_FEATURE_NEWS, false) &&
+                savedFeatureNewsIds.isNotEmpty()
+            ) {
+                restoredFeatureNewsIds = savedFeatureNewsIds
+                featureNewsCheckedOnLaunch = true
+            }
             pendingPermissionAction = parsePendingPermissionAction(
                 savedInstanceState.getString(STATE_PENDING_PERMISSION_ACTION)
             )
@@ -252,9 +461,14 @@ class MainActivity : ComponentActivity() {
                 momentNowUnixSeconds = nowOnCreate
                 heldNeedDayIso = null
                 heldNeedMinutes = null
+                showSleepTimesSheet = false
+                sleepTimesDayIso = null
+                sleepTimesPickedStartIso = null
+                sleepTimesPickedEndIso = null
+                pendingSleepTimesSaveSeq = -1L
             } else {
                 // Same day (e.g., rotation / configuration change): preserve day, open states,
-                // held moment clock, and held sleep need (Round 2 follow-up).
+                // held moment clock, held sleep need, and open sleep times sheet + picked times (Point 15).
                 requestedDayIso = savedInstanceState.getString(STATE_REQUESTED_DAY)?.takeIf { it.isNotBlank() }
                 nightNumbersDay = savedInstanceState.getString(STATE_NIGHT_NUMBERS_DAY)
                 morningOpen = savedInstanceState.getBoolean(STATE_MORNING_OPEN, false)
@@ -266,6 +480,52 @@ class MainActivity : ComponentActivity() {
                 } else {
                     null
                 }
+                val savedSleepDay = savedInstanceState.getString(STATE_SLEEP_TIMES_DAY)?.takeIf { it.isNotBlank() }
+                val savedSleepSeq = savedInstanceState.getLong(STATE_SLEEP_TIMES_SAVE_SEQ, -1L)
+                if (!initialPrivacy && savedInstanceState.getBoolean(STATE_SHOW_SLEEP_TIMES, false) && savedSleepDay != null) {
+                    val completedSave = if (savedSleepSeq > 0L) {
+                        SleepTimesPersistence.completedOutcomeFor(savedSleepSeq)
+                    } else {
+                        null
+                    }
+                    if (completedSave != null &&
+                        completedSave.result is EngineResult.Success &&
+                        completedSave.result.data.saved
+                    ) {
+                        // Pending save already finished while recreating; close sheet cleanly and
+                        // let startup load the freshly saved sleep times (Round 2 Addition C).
+                        showSleepTimesSheet = false
+                        sleepTimesDayIso = null
+                        sleepTimesPickedStartIso = null
+                        sleepTimesPickedEndIso = null
+                        pendingSleepTimesSaveSeq = -1L
+                    } else {
+                        showSleepTimesSheet = true
+                        sleepTimesDayIso = savedSleepDay
+                        sleepTimesPickedStartIso = savedInstanceState.getString(STATE_SLEEP_TIMES_PICKED_START)
+                        sleepTimesPickedEndIso = savedInstanceState.getString(STATE_SLEEP_TIMES_PICKED_END)
+                        sleepTimesLoading = true
+                        if (completedSave != null) {
+                            pendingSleepTimesSaveSeq = -1L
+                            sleepTimesSaving = false
+                            when (val r = completedSave.result) {
+                                is EngineResult.Success -> {
+                                    r.data.refreshedChoices?.let {
+                                        sleepTimeChoicesState = it
+                                        sleepTimesLoading = false
+                                    }
+                                    sleepTimesError = r.data.errorMessage ?: "That didn't save. Try again."
+                                }
+                                is EngineResult.Failure -> {
+                                    sleepTimesError = r.error.message.ifBlank { "That didn't save. Try again." }
+                                }
+                            }
+                        } else if (savedSleepSeq > 0L) {
+                            pendingSleepTimesSaveSeq = savedSleepSeq
+                            sleepTimesSaving = true
+                        }
+                    }
+                }
             }
         } else {
             requestedDayIso = TodayTestOverrides.initialDayOverride?.takeIf { it.isNotBlank() }
@@ -276,6 +536,7 @@ class MainActivity : ComponentActivity() {
 
         lastObservedTimeZoneId = tzIdOnCreate
         lastObservedDayIso = wallTodayOnCreate
+        lastSyncedStatusFormatKey = currentSyncStatusFormatKey(tzIdOnCreate, wallTodayOnCreate)
 
         setContent {
             val isLoadingDifferentDay = pendingDaySwitch && todaySnapshotState != null
@@ -285,6 +546,10 @@ class MainActivity : ComponentActivity() {
                     val returningToToday = (tab == AppTab.TODAY && selectedTab != AppTab.TODAY)
                     val enteringTrends = (tab == AppTab.TRENDS && selectedTab != AppTab.TRENDS)
                     val enteringRing = (tab == AppTab.RING && selectedTab != AppTab.RING)
+                    if (tab == AppTab.TODAY || tab == AppTab.TRENDS) {
+                        // Round 3 Point 2: Re-check disk protection BEFORE exposing cached Today/Trends.
+                        refreshPrivacyProtectionFromDiskAndMemory()
+                    }
                     selectedTab = tab
                     if (returningToToday) {
                         if (initialPageLoaded && !synchronized(reloadLock) { startupInFlight }) {
@@ -294,12 +559,10 @@ class MainActivity : ComponentActivity() {
                     } else if (enteringTrends && !synchronized(reloadLock) { startupInFlight }) {
                         enqueueTrendsReload()
                     } else if (enteringRing && !synchronized(reloadLock) { startupInFlight }) {
-                        // Blocking 5: Refresh ringBattery.lastSyncedText for current clock/zone/12-24h/locale.
-                        if (initialPageLoaded) {
-                            enqueueTodayReload()
-                        } else if (trendsSnapshotState != null) {
-                            enqueueTrendsReload()
-                        }
+                        // Leftovers #5 & #9: Directly refresh Ring battery & 12h/24h "Synced"
+                        // header even if Today's first read failed (`initialPageLoaded == false`).
+                        enqueueRingBatteryReload()
+                        refreshSyncStatusIfFormatChanged()
                     }
                 },
                 todaySnapshot = todaySnapshotState,
@@ -308,9 +571,21 @@ class MainActivity : ComponentActivity() {
                 isRefreshingToday = isRefreshingToday,
                 isLoadingDifferentDay = isLoadingDifferentDay,
                 nightNumbersDay = nightNumbersDay,
-                onSetNightNumbersDay = { nightNumbersDay = it },
+                onSetNightNumbersDay = { day ->
+                    if (day != null && refreshPrivacyProtectionFromDiskAndMemory()) {
+                        nightNumbersDay = null
+                    } else {
+                        nightNumbersDay = day
+                    }
+                },
                 morningOpen = morningOpen,
-                onSetMorningOpen = { morningOpen = it },
+                onSetMorningOpen = { open ->
+                    if (open && refreshPrivacyProtectionFromDiskAndMemory()) {
+                        morningOpen = false
+                    } else {
+                        morningOpen = open
+                    }
+                },
                 onRefreshToday = { onPullToRefreshToday() },
                 onSelectDay = { dayIso -> selectDay(dayIso) },
                 onMoveDay = { delta -> moveDay(delta) },
@@ -329,13 +604,15 @@ class MainActivity : ComponentActivity() {
                 isRefreshingTrends = isRefreshingTrends,
                 onRefreshTrends = { onPullToRefreshTrends() },
                 onMarkWeekSeen = { weekEnd -> markWeekSeen(weekEnd) },
+                onCanRevealReadings = { !refreshPrivacyProtectionFromDiskAndMemory() },
                 syncStatus = syncStatusState,
                 syncInitError = syncInitErrorState,
                 ringBattery = TodayStateLogic.resolveRingBattery(
                     lastGoodBattery = lastGoodRingBattery,
                     latestBattery = latestRingBattery,
                     todayBattery = todaySnapshotState?.ringBattery,
-                    trendsBattery = trendsSnapshotState?.ringBattery
+                    trendsBattery = trendsSnapshotState?.ringBattery,
+                    latestLastSyncedText = latestLastSyncedText
                 ),
                 isRefreshingRing = isRefreshingRing,
                 onRefreshRing = { onPullToRefreshRing() },
@@ -350,12 +627,276 @@ class MainActivity : ComponentActivity() {
                     RaavuSyncHost.setLoggingPreferences(hr, spo2, stress)
                 },
                 onTurnOnLogging = { onTurnOnLoggingClicked() },
+                settingsSnapshot = settingsSnapshotState,
+                settingsSaveError = settingsSaveErrorState,
+                settingsSaveErrorOffersReset = settingsSaveErrorOffersReset,
+                settingsSaveErrorPrivacyFailed = settingsSaveErrorPrivacyFailed,
+                privacyRetryInFlight = privacyRetryInFlight,
+                onDismissSettingsError = { dismissSettingsSaveError() },
+                onRetryPrivacyModeOn = { retryPrivacyModeOn() },
+                onLeavePrivacyModeOff = { leavePrivacyModeOff() },
+                onResetSettings = { keepSetupCompleted -> resetSettings(keepSetupCompleted) },
+                privacyModeActive = privacyModeActive,
+                privacyCoverReason = privacyCoverReasonState,
+                showSettingsScreen = showSettingsScreen,
+                showFeatureListScreen = showFeatureListScreen,
+                onSetShowFeatureListScreen = { showFeatureListScreen = it },
+                onOpenSettings = {
+                    showFeatureListScreen = false
+                    showSettingsScreen = true
+                    enqueueSettingsReload()
+                },
+                onCloseSettings = {
+                    // Round 3 Point 2: Re-check disk protection BEFORE closing Settings so a
+                    // broken file can never expose cached Today/Trends readings during a slow reload.
+                    refreshPrivacyProtectionFromDiskAndMemory()
+                    showFeatureListScreen = false
+                    showSettingsScreen = false
+                },
+                onSetWakeMinute = { minute ->
+                    updateSettings(
+                        patch = JSONObject().put("wakeMinute", minute),
+                        reloadPages = true,
+                        resetHeldMoment = true,
+                        changeKind = SettingsPersistence.ChangeKind.WAKE_TIME
+                    )
+                },
+                onSetOwnSleepNeed = { minutes ->
+                    updateSettings(
+                        patch = JSONObject().put("ownSleepNeedMinutes", minutes),
+                        reloadPages = true,
+                        resetHeldMoment = true,
+                        changeKind = SettingsPersistence.ChangeKind.SLEEP_NEED
+                    )
+                },
+                onSetUnits = { units ->
+                    updateSettings(
+                        patch = JSONObject().put("pickedUnits", units),
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.UNITS
+                    )
+                },
+                onSetLook = { look ->
+                    updateSettings(
+                        patch = JSONObject().put("look", look),
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.LOOK
+                    )
+                },
+                onSetCompactDashboard = { enabled ->
+                    updateSettings(
+                        patch = JSONObject().put("compactDashboard", enabled),
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.COMPACT_DASHBOARD
+                    )
+                },
+                onSetFoldCards = { enabled ->
+                    updateSettings(
+                        patch = JSONObject().put("foldCards", enabled),
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.FOLD_CARDS
+                    )
+                },
+                onSetSameOrderAllDay = { enabled ->
+                    updateSettings(
+                        patch = JSONObject().put("sameOrderAllDay", enabled),
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.SAME_ORDER
+                    )
+                },
+                onSetHideStress = { enabled ->
+                    updateSettings(
+                        patch = JSONObject().put("hideStress", enabled),
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.HIDE_STRESS
+                    )
+                },
+                onSetHideCalories = { enabled ->
+                    updateSettings(
+                        patch = JSONObject().put("hideCalories", enabled),
+                        reloadPages = true,
+                        changeKind = SettingsPersistence.ChangeKind.HIDE_CALORIES
+                    )
+                },
+                onSetPrivacyMode = { enabled ->
+                    if (settingsSnapshotState?.canSaveSettings != false) {
+                        if (enabled) {
+                            privacyCoverReasonState = PrivacyCoverReason.SAVING
+                            privacyModeActive = true
+                            applyPrivacyWindowProtection(true)
+                            dismissSensitiveSheetsForPrivacy()
+                        }
+                        updateSettings(
+                            patch = JSONObject().put("privacyMode", enabled),
+                            reloadPages = true,
+                            activatingPrivacy = enabled,
+                            changeKind = if (enabled) {
+                                SettingsPersistence.ChangeKind.PRIVACY_ON
+                            } else {
+                                SettingsPersistence.ChangeKind.PRIVACY_OFF
+                            }
+                        )
+                    }
+                },
+                onSetupStartWithRing = {
+                    updateSettings(
+                        patch = JSONObject().put("action", "start_with_ring"),
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
+                    )
+                },
+                onSetupShowExample = {
+                    updateSettings(
+                        patch = JSONObject().put("action", "show_example"),
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
+                    )
+                },
+                onSetupBackToQuestion = {
+                    updateSettings(
+                        patch = JSONObject().put("action", "back_to_question"),
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
+                    )
+                },
+                onSetupKeepSavedRing = {
+                    updateSettings(
+                        patch = JSONObject().put("action", "keep_saved_ring"),
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
+                    )
+                },
+                onSetupLeave = {
+                    updateSettings(
+                        patch = JSONObject().put("action", "leave_setup"),
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
+                    )
+                },
+                onSetupFinish = {
+                    updateSettings(
+                        patch = JSONObject().put("action", "finish_setup"),
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
+                    )
+                },
+                onSetupTurnTourPage = { page ->
+                    updateSettings(
+                        patch = JSONObject()
+                            .put("action", "turn_tour")
+                            .put("tourPage", page),
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
+                    )
+                },
+                onOpenAppSettings = { openAndroidAppSettings() },
+                showExampleMorningSheet = showExampleMorningSheet,
+                onOpenExampleMorningSheet = {
+                    if (!refreshPrivacyProtectionFromDiskAndMemory()) {
+                        showExampleMorningSheet = true
+                    }
+                },
+                onDismissExampleMorningSheet = { showExampleMorningSheet = false },
+                showFeatureNewsSheet = showFeatureNewsSheet,
+                featureNewsItems = featureNewsItems,
+                isActivityResumed = isActivityResumed,
+                onMarkFeatureNewsShown = {
+                    updateSettings(
+                        patch = JSONObject().put("action", "note_features_seen"),
+                        reloadPages = false,
+                        changeKind = SettingsPersistence.ChangeKind.SETUP
+                    )
+                },
+                onDismissFeatureNewsSheet = {
+                    showFeatureNewsSheet = false
+                    featureNewsItems = emptyList()
+                    restoredFeatureNewsIds = emptyList()
+                },
+                showSleepTimesSheet = showSleepTimesSheet,
+                sleepTimeChoices = sleepTimeChoicesState,
+                sleepTimesLoading = sleepTimesLoading,
+                sleepTimesSaving = sleepTimesSaving,
+                sleepTimesError = sleepTimesError,
+                sleepTimesPickedStartIso = sleepTimesPickedStartIso,
+                sleepTimesPickedEndIso = sleepTimesPickedEndIso,
+                onSleepTimesSelectionChanged = { startIso, endIso ->
+                    sleepTimesPickedStartIso = startIso
+                    sleepTimesPickedEndIso = endIso
+                },
+                onOpenSleepTimes = { dayIso -> openSleepTimes(dayIso) },
+                onSaveSleepTimes = { startIso, endIso -> saveSleepTimes(startIso, endIso) },
+                onUseRingsSleepTimes = { useRingsSleepTimes() },
+                onDismissSleepTimes = { closeSleepTimesSheet() },
+                deleteAllStatus = deleteAllStatusState,
+                isDeviceSecure = isDeviceSecureState,
+                showDeleteAllPage = showDeleteAllPage,
+                onSetShowDeleteAllPage = { show ->
+                    isDeviceSecureState = DeviceLockPrompt.isDeviceSecure(this)
+                    showDeleteAllPage = show
+                },
+                onStartDeleteAll = { startDeleteAllAction("start") },
+                onRetryDeleteAll = { startDeleteAllAction("retry") },
+                onCloseApp = { closeAppAfterDeleteAll() },
+                backupBusy = backupRestoreState.backupBusy,
+                backupSaving = backupRestoreState.backupSaving,
+                backupProblem = backupRestoreState.backupProblem,
+                backupNote = backupRestoreState.backupNote,
+                backupLastTextOverride = backupRestoreState.backupLastTextOverride,
+                restoreBusy = backupRestoreState.restoreBusy,
+                restoreResult = backupRestoreState.restoreResult,
+                onChooseBackupFolder = { launchBackupFolderPicker() },
+                onBackUpNow = { triggerBackUpNow() },
+                onStopBackups = { stopBackupsNow() },
+                onResetBackupConfig = { resetDamagedBackupConfig() },
+                onPickRestoreFile = { launchRestoreFilePicker() },
+                showBackupPasswordCreate = backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.CREATE,
+                backupPasswordCreateKeyCorrupt = backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.CREATE &&
+                    backupRestoreState.backupKeyFileCorrupt,
+                backupPasswordCreateError = if (backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.CREATE) {
+                    backupRestoreState.passwordDialogError
+                } else {
+                    null
+                },
+                onSubmitNewBackupPassword = { chars -> submitNewBackupPassword(chars) },
+                onDismissBackupPasswordCreate = { BackupAndRestoreHost.dismissBackupPasswordCreate() },
+                showBackupPasswordReenter = backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.REENTER,
+                backupPasswordReenterError = if (backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.REENTER) {
+                    backupRestoreState.passwordDialogError
+                } else {
+                    null
+                },
+                onSubmitReenterBackupPassword = { chars -> submitReenterBackupPassword(chars) },
+                onChooseNewBackupPasswordInstead = { BackupAndRestoreHost.switchReenterToCreatePassword() },
+                onDismissBackupPasswordReenter = { BackupAndRestoreHost.dismissBackupPasswordReenter() },
+                showRestorePassword = backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.RESTORE,
+                restorePasswordError = if (backupRestoreState.activePasswordPrompt == BackupPasswordPromptKind.RESTORE) {
+                    backupRestoreState.passwordDialogError
+                } else {
+                    null
+                },
+                onSubmitRestorePassword = { chars -> submitRestorePassword(chars) },
+                onDismissRestorePassword = { BackupAndRestoreHost.dismissRestorePasswordDialog() },
                 forceDarkOverride = TodayTestOverrides.forceDarkTheme
             )
         }
 
-        val preserveRestoredMoment = savedInstanceState != null && heldNeedDayIso != null
-        runInitialStartup(isRetry = false, preserveHeldMoment = preserveRestoredMoment)
+        if (initialDeleteStatus.hidesApp) {
+            loadLatch.countDown()
+        } else {
+            val preserveRestoredMoment = savedInstanceState != null && heldNeedDayIso != null
+            if (initialBackupState.restoreSuccessSeq > lastHandledRestoreSuccessSeq) {
+                lastHandledRestoreSuccessSeq = initialBackupState.restoreSuccessSeq
+                lastHandledBackupSettingsSeq = maxOf(lastHandledBackupSettingsSeq, initialBackupState.settingsReloadSeq)
+                RaavuSyncHost.refreshStatus(
+                    use24HourClock = resolveUse24HourClock(),
+                    localeId = TodayTestOverrides.currentLocaleId(),
+                    timeZoneId = TodayTestOverrides.currentTimeZoneId()
+                )
+            } else if (initialBackupState.settingsReloadSeq > lastHandledBackupSettingsSeq) {
+                lastHandledBackupSettingsSeq = initialBackupState.settingsReloadSeq
+            }
+            runInitialStartup(isRetry = false, preserveHeldMoment = preserveRestoredMoment)
+        }
     }
 
     /**
@@ -373,6 +914,7 @@ class MainActivity : ComponentActivity() {
         }
         clockChangedDuringStartup = false
         pendingClockRefreshAfterStartup = false
+        syncChangedDuringStartup = false
         val startMs = SystemClock.elapsedRealtime()
         val appCacheDir = cacheDir
         val initialRequestedDay = requestedDayIso ?: ""
@@ -380,6 +922,7 @@ class MainActivity : ComponentActivity() {
         val useImperial = resolveUseImperialUnits()
         val alwaysOpen = TodayTestOverrides.alwaysOpenCards
         val localeId = TodayTestOverrides.currentLocaleId()
+        val (appVersionName, appBuildNumber, installedBuild) = resolveAppVersionInfo()
         val priorHeldDayIso = if (preserveHeldMoment) heldNeedDayIso else null
         val priorHeldMinutes = if (preserveHeldMoment) heldNeedMinutes else null
         val priorMomentSec = momentNowUnixSeconds
@@ -389,9 +932,13 @@ class MainActivity : ComponentActivity() {
             var initSyncError: EngineError? = null
             var resolvedSampleClock: Long? = null
             var resolvedDbPath = ""
+            var resolvedIsSample = false
 
-            // Ensure any fold tapped right before recreation/close finishes saving before we read (Addition A).
+            // Ensure any fold, settings, or sleep-times change queued right before recreation/close
+            // finishes saving on disk before reading settings or Today (Addition A, Point 2, Addition C).
             FoldPersistence.awaitPending()
+            SettingsPersistence.awaitPending()
+            SleepTimesPersistence.awaitPending()
 
             val initialResult: EngineResult<InitialLoadPayload> = runAfterConfiguringTempDir(
                 configureTempDir = {
@@ -407,9 +954,29 @@ class MainActivity : ComponentActivity() {
                         is EngineResult.Failure -> initSyncError = initSync.error
                     }
 
+                    val backupSeqAtStart = BackupAndRestoreHost.currentState().settingsReloadSeq
+                    val settingsSeq = synchronized(reloadLock) {
+                        settingsRequestSeq += 1L
+                        settingsRequestSeq
+                    }
+                    val settingsBuiltAtSyncRev = initialSyncStatus?.revision
+                        ?: RaavuSyncHost.latestStatus?.revision
+                        ?: -1L
+                    val settingsRes = engineClient.settingsSnapshot(
+                        storageDir = filesDir.absolutePath,
+                        appVersion = appVersionName,
+                        buildNumber = appBuildNumber,
+                        use24HourClock = use24h,
+                        phoneUseImperial = useImperial,
+                        localeId = localeId,
+                        timeZoneId = TodayTestOverrides.currentTimeZoneId()
+                    )
+
                     val resolved = resolveDatabaseAndDay(initialSyncStatus, initSyncError)
                     resolvedDbPath = resolved.dbPath
+                    resolvedIsSample = resolved.isSample
                     activeDbPath = resolved.dbPath
+                    isSampleDatabase = resolved.isSample
                     resolvedSampleClock = resolved.sampleClockUnixSeconds
                     val tzId = TodayTestOverrides.currentTimeZoneId()
                     val nowSec = effectiveNowUnixSeconds(resolvedSampleClock)
@@ -448,7 +1015,9 @@ class MainActivity : ComponentActivity() {
                             use24HourClock = use24h,
                             useImperialUnits = useImperial,
                             alwaysOpen = alwaysOpen,
-                            localeId = localeId
+                            localeId = localeId,
+                            isSampleData = resolved.isSample,
+                            installedBuild = installedBuild
                         )
                     }
                     InitialLoadPayload(
@@ -457,7 +1026,11 @@ class MainActivity : ComponentActivity() {
                         momentUnixSeconds = initialMomentSec,
                         timeZoneId = tzId,
                         switchedToSampleClock = switchedToSampleClock,
-                        result = res
+                        result = res,
+                        settingsSeq = settingsSeq,
+                        settingsBuiltAtSyncRevision = settingsBuiltAtSyncRev,
+                        settingsResult = settingsRes,
+                        backupSeqAtStart = backupSeqAtStart
                     )
                 }
             )
@@ -476,6 +1049,7 @@ class MainActivity : ComponentActivity() {
                                 val payload = initialResult.data
                                 if (resolvedDbPath.isNotEmpty()) {
                                     activeDbPath = resolvedDbPath
+                                    isSampleDatabase = resolvedIsSample
                                 }
                                 sampleClockUnixSeconds = resolvedSampleClock
                                 if (!clockChangedDuringStartup) {
@@ -506,6 +1080,13 @@ class MainActivity : ComponentActivity() {
                                     lastSyncInitError = initSyncError
                                     syncInitErrorState = initSyncError
                                 }
+                                applySettingsResult(
+                                    seq = payload.settingsSeq,
+                                    result = payload.settingsResult,
+                                    fromInitialLaunch = true,
+                                    builtAtSyncRevision = payload.settingsBuiltAtSyncRevision,
+                                    loadedAtBackupSeq = payload.backupSeqAtStart
+                                )
                                 applyTodayResult(
                                     requestId = payload.requestId,
                                     readStartFoldSeq = payload.readStartFoldSeq,
@@ -542,6 +1123,15 @@ class MainActivity : ComponentActivity() {
                     }
                     if (!isRetry) loadLatch.countDown()
                 }
+                // Point 12: If a search or sync status update arrived while startup was in flight,
+                // reload the setup snapshot so returned candidates are never hidden behind "Looking".
+                val latestHostRev = RaavuSyncHost.latestStatus?.revision ?: -1L
+                val setupNeedsReload = settingsSnapshotState?.setup?.isShown == true &&
+                    (syncChangedDuringStartup || latestHostRev > lastSettingsSyncRevision || lastRenderedRevision > lastSettingsSyncRevision)
+                syncChangedDuringStartup = false
+                if (setupNeedsReload && !isFinishing && !isDestroyed) {
+                    enqueueSettingsReload()
+                }
                 if (runDeferredClockReload) {
                     enqueueTodayReload()
                 } else if (initialPageLoaded && syncInitialized && !isFinishing && !isDestroyed) {
@@ -549,6 +1139,19 @@ class MainActivity : ComponentActivity() {
                 }
                 if (selectedTab == AppTab.TRENDS && initialPageLoaded && !isFinishing && !isDestroyed) {
                     enqueueTrendsReload()
+                } else if (selectedTab == AppTab.RING && !isFinishing && !isDestroyed) {
+                    enqueueRingBatteryReload()
+                }
+                // Point 15: Reload restored SleepTimesSheet choices once activeDbPath is resolved.
+                val restoredSleepDay = sleepTimesDayIso
+                if (showSleepTimesSheet &&
+                    restoredSleepDay != null &&
+                    sleepTimeChoicesState == null &&
+                    !privacyModeActive &&
+                    !isFinishing &&
+                    !isDestroyed
+                ) {
+                    openSleepTimes(restoredSleepDay, preservePicked = true)
                 }
             }
         }
@@ -558,18 +1161,25 @@ class MainActivity : ComponentActivity() {
         val latest = RaavuSyncHost.latestStatus ?: return
         if (latest.revision > lastRenderedRevision) {
             applySyncStatus(latest, reloadTodayOnGenerationChange = true)
-        } else if (syncUiFingerprint(latest) != lastTodaySyncFingerprint) {
-            val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
-            if (latest.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null) {
-                activeDbPath = syncDbPath
-                sampleClockUnixSeconds = null
-                requestedDayIso = null
-                lastGoodRingBattery = null
-                latestRingBattery = null
+        } else {
+            if (settingsSnapshotState?.setup?.isShown == true && latest.revision > lastSettingsSyncRevision) {
+                enqueueSettingsReload()
             }
-            lastLoadedDataGeneration = latest.dataGeneration
-            lastTodaySyncFingerprint = syncUiFingerprint(latest)
-            enqueueTodayReload()
+            if (syncUiFingerprint(latest) != lastTodaySyncFingerprint) {
+                val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
+                if (latest.hasData && activeDbPath != syncDbPath && TodayTestOverrides.dbPathOverride == null) {
+                    activeDbPath = syncDbPath
+                    isSampleDatabase = false
+                    sampleClockUnixSeconds = null
+                    requestedDayIso = null
+                    lastGoodRingBattery = null
+                    latestRingBattery = null
+                    latestLastSyncedText = null
+                }
+                lastLoadedDataGeneration = latest.dataGeneration
+                lastTodaySyncFingerprint = syncUiFingerprint(latest)
+                enqueueTodayReload()
+            }
         }
     }
 
@@ -579,7 +1189,11 @@ class MainActivity : ComponentActivity() {
         val momentUnixSeconds: Long,
         val timeZoneId: String,
         val switchedToSampleClock: Boolean,
-        val result: EngineResult<TodayPageSnapshot>
+        val result: EngineResult<TodayPageSnapshot>,
+        val settingsSeq: Long,
+        val settingsBuiltAtSyncRevision: Long,
+        val settingsResult: EngineResult<SettingsSnapshot>,
+        val backupSeqAtStart: Long
     )
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -598,19 +1212,87 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(STATE_HELD_NEED_HAS_VALUE, heldNeedMinutes != null)
         heldNeedMinutes?.let { outState.putInt(STATE_HELD_NEED_MINUTES, it) }
         outState.putInt(STATE_TRENDS_RANGE_DAYS, trendsRangeDays)
+        outState.putBoolean(STATE_SHOW_SETTINGS, showSettingsScreen)
+        outState.putBoolean(STATE_SHOW_FEATURE_LIST, showFeatureListScreen)
+        outState.putBoolean(STATE_SHOW_DELETE_ALL, showDeleteAllPage)
+        outState.putBoolean(STATE_SHOW_EXAMPLE_SHEET, showExampleMorningSheet)
+        // Round 3 Point 1: Save SettingsPersistence's live state (waiting OR failed Privacy-ON,
+        // open failures list, and per-process ID) instead of what the page happens to show.
+        val persisted = SettingsPersistence.currentState()
+        outState.putString(STATE_PERSISTENCE_PROCESS_ID, persisted.processId)
+        outState.putBoolean(STATE_PERSISTENCE_PRIVACY_UNSETTLED, persisted.privacyUnsettled)
+        outState.putString(STATE_PERSISTENCE_FAILURES_JSON, SettingsPersistence.encodeFailuresJson(persisted.openFailures))
+        val activeNewsIds = if (featureNewsItems.isNotEmpty()) {
+            featureNewsItems.map { it.id }
+        } else {
+            restoredFeatureNewsIds
+        }
+        val keepNewsOpen = (showFeatureNewsSheet || restoredFeatureNewsIds.isNotEmpty()) && activeNewsIds.isNotEmpty()
+        outState.putBoolean(STATE_SHOW_FEATURE_NEWS, keepNewsOpen)
+        outState.putStringArrayList(STATE_FEATURE_NEWS_IDS, ArrayList(activeNewsIds))
+        outState.putBoolean(STATE_SHOW_SLEEP_TIMES, showSleepTimesSheet)
+        outState.putString(STATE_SLEEP_TIMES_DAY, sleepTimesDayIso)
+        outState.putString(STATE_SLEEP_TIMES_PICKED_START, sleepTimesPickedStartIso)
+        outState.putString(STATE_SLEEP_TIMES_PICKED_END, sleepTimesPickedEndIso)
+        outState.putLong(STATE_SLEEP_TIMES_SAVE_SEQ, pendingSleepTimesSaveSeq)
+        outState.putString(STATE_BACKUP_HOST_PROCESS_ID, BackupAndRestoreHost.currentProcessId())
+        outState.putLong(STATE_BACKUP_SETTINGS_SEQ, lastHandledBackupSettingsSeq)
+        outState.putLong(STATE_RESTORE_SUCCESS_SEQ, lastHandledRestoreSuccessSeq)
         outState.putString(STATE_PENDING_PERMISSION_ACTION, pendingPermissionAction.name)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityResumed = true
+        isDeviceSecureState = DeviceLockPrompt.isDeviceSecure(this)
+        BackupAndRestoreHost.attachActivity(this)
+        updateWindowSecurityFlag()
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        super.onPause()
     }
 
     override fun onStart() {
         super.onStart()
-        RaavuSyncHost.addListener(syncStatusListener)
+        if (deleteAllStatusState?.hidesApp == true) {
+            return
+        }
+        val startFormatKey = "${resolveUse24HourClock()}|${TodayTestOverrides.currentLocaleId()}|${TodayTestOverrides.currentTimeZoneId()}"
+        RaavuSyncHost.addListener(syncStatusListener, expectedFormatKey = startFormatKey)
         registerClockReceiver()
         if (wentToBackground) {
             wentToBackground = false
+            // Round 3 Point 2: Re-check disk protection immediately on return from background
+            // before cached Today/Trends pages draw.
+            refreshPrivacyProtectionFromDiskAndMemory()
+            syncFailureStateFromPersistence()
             // Leaving the app resets "Show today's numbers" and folded morning scores (mirrors TodayView.swift).
             nightNumbersDay = null
             morningOpen = false
             onClockOrZoneChanged(forceRefreshMoment = true)
+            // Point 7: Returning from Android Settings after granting Nearby devices must recheck
+            // permissions in Swift (not wait for a Bluetooth adapter event) before refreshing Setup.
+            val shouldRecheckSync = settingsSnapshotState?.setup?.isShown == true ||
+                syncStatusState?.syncProblemCode == "bluetoothNotAllowed" ||
+                syncStatusState?.syncProblemCode == "bluetoothOff" ||
+                syncStatusState?.choiceMessage != null
+            if (shouldRecheckSync) {
+                RaavuSyncHost.refreshStatus(
+                    use24HourClock = resolveUse24HourClock(),
+                    localeId = TodayTestOverrides.currentLocaleId(),
+                    timeZoneId = TodayTestOverrides.currentTimeZoneId()
+                ) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            enqueueSettingsReload()
+                        }
+                    }
+                }
+            } else {
+                enqueueSettingsReload()
+            }
         }
     }
 
@@ -624,7 +1306,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         unregisterClockReceiver()
-        // Graceful shutdown for read workers; fold writes run on process-scoped FoldPersistence (Addition A).
+        DeleteAllHost.removeListener(deleteAllListener)
+        BackupAndRestoreHost.removeListener(backupRestoreListener)
+        BackupAndRestoreHost.detachActivity(this)
+        SettingsPersistence.removeListener(settingsPersistenceListener)
+        SleepTimesPersistence.removeListener(sleepTimesPersistenceListener)
+        // Graceful shutdown for read workers; fold, settings, sleep-times, backup, restore, and
+        // delete-all work run on process-scoped executors and own any staged restore files.
         worker.shutdown()
         super.onDestroy()
     }
@@ -673,7 +1361,13 @@ class MainActivity : ComponentActivity() {
                 dayChanged = dayChanged
             )
         ) {
-            TodayStateLogic.ClockChangeAction.IGNORE -> return
+            TodayStateLogic.ClockChangeAction.IGNORE -> {
+                // Leftover #5: Even if Today's first read failed (`initialPageLoaded == false`),
+                // keep already-loaded Trends and Ring battery/Synced header fresh on clock ticks
+                // without ever triggering a Today reload.
+                refreshTrendsAndRingIfTodayUnloaded(inFlight)
+                return
+            }
             TodayStateLogic.ClockChangeAction.DEFER_UNTIL_STARTUP_COMPLETES -> {
                 if (dayChanged) {
                     requestedDayIso = null
@@ -705,6 +1399,11 @@ class MainActivity : ComponentActivity() {
                 heldNeedMinutes = null
                 lastObservedTimeZoneId = tzId
                 lastObservedDayIso = wallToday
+                // Leftover #5: Refresh Trends / Ring header after a failed Today start.
+                refreshTrendsAndRingIfTodayUnloaded(inFlight)
+                if (showSettingsScreen && (dayChanged || tzChanged)) {
+                    enqueueSettingsReload()
+                }
             }
             TodayStateLogic.ClockChangeAction.HOLD_MOMENT_AND_RELOAD -> {
                 if (dayChanged) {
@@ -722,15 +1421,67 @@ class MainActivity : ComponentActivity() {
                 if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
                     enqueueTrendsReload()
                 }
+                if (selectedTab == AppTab.RING || syncStatusState?.lastSync != null) {
+                    enqueueRingBatteryReload()
+                    refreshSyncStatusIfFormatChanged(tzId, wallToday)
+                }
+                if (showSettingsScreen && (dayChanged || tzChanged)) {
+                    enqueueSettingsReload()
+                }
             }
             TodayStateLogic.ClockChangeAction.RELOAD_KEEPING_MOMENT -> {
                 // Ordinary minute tick: keep `momentNowUnixSeconds` and held sleep need untouched
                 // while refreshing timestamps and any new readings (Point 4 / C3).
                 enqueueTodayReload()
-                if (selectedTab == AppTab.TRENDS) {
+                if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
                     enqueueTrendsReload()
                 }
+                if (selectedTab == AppTab.RING) {
+                    enqueueRingBatteryReload()
+                    refreshSyncStatusIfFormatChanged(tzId, wallToday)
+                }
             }
+        }
+    }
+
+    private fun currentSyncStatusFormatKey(tzId: String, wallToday: String): String =
+        "${resolveUse24HourClock()}|${TodayTestOverrides.currentLocaleId()}|$tzId|$wallToday"
+
+    private fun refreshSyncStatusIfFormatChanged(
+        tzId: String = TodayTestOverrides.currentTimeZoneId(),
+        wallToday: String = wallDayIso(tzId, effectiveNowUnixSeconds())
+    ) {
+        val key = currentSyncStatusFormatKey(tzId, wallToday)
+        if (key != lastSyncedStatusFormatKey) {
+            lastSyncedStatusFormatKey = key
+            RaavuSyncHost.refreshStatus(
+                use24HourClock = resolveUse24HourClock(),
+                localeId = TodayTestOverrides.currentLocaleId(),
+                timeZoneId = tzId
+            )
+        }
+    }
+
+    private fun refreshTrendsAndRingIfTodayUnloaded(startupInFlight: Boolean) {
+        if (TodayStateLogic.shouldRefreshTrendsOnClockWhenTodayUnloaded(
+                startupInFlight = startupInFlight,
+                initialPageLoaded = initialPageLoaded,
+                onTrendsOrHasSnapshot = selectedTab == AppTab.TRENDS || trendsSnapshotState != null
+            )
+        ) {
+            enqueueTrendsReload()
+        }
+        if (TodayStateLogic.shouldRefreshRingOnClockWhenTodayUnloaded(
+                startupInFlight = startupInFlight,
+                initialPageLoaded = initialPageLoaded,
+                onRingOrHasSyncOrBattery = selectedTab == AppTab.RING ||
+                    lastGoodRingBattery != null ||
+                    latestRingBattery != null ||
+                    syncStatusState?.lastSync != null
+            )
+        ) {
+            enqueueRingBatteryReload()
+            refreshSyncStatusIfFormatChanged()
         }
     }
 
@@ -756,6 +1507,23 @@ class MainActivity : ComponentActivity() {
         private const val STATE_HELD_NEED_HAS_VALUE = "raavu.heldNeedHasValue"
         private const val STATE_HELD_NEED_MINUTES = "raavu.heldNeedMinutes"
         private const val STATE_TRENDS_RANGE_DAYS = "raavu.trendsRangeDays"
+        private const val STATE_SHOW_SETTINGS = "raavu.showSettings"
+        private const val STATE_SHOW_FEATURE_LIST = "raavu.showFeatureList"
+        private const val STATE_SHOW_DELETE_ALL = "raavu.showDeleteAll"
+        private const val STATE_SHOW_EXAMPLE_SHEET = "raavu.showExampleSheet"
+        private const val STATE_PERSISTENCE_PROCESS_ID = "raavu.persistenceProcessId"
+        private const val STATE_PERSISTENCE_PRIVACY_UNSETTLED = "raavu.persistencePrivacyUnsettled"
+        private const val STATE_PERSISTENCE_FAILURES_JSON = "raavu.persistenceFailuresJson"
+        private const val STATE_SHOW_FEATURE_NEWS = "raavu.showFeatureNews"
+        private const val STATE_FEATURE_NEWS_IDS = "raavu.featureNewsIds"
+        private const val STATE_SHOW_SLEEP_TIMES = "raavu.showSleepTimes"
+        private const val STATE_SLEEP_TIMES_DAY = "raavu.sleepTimesDay"
+        private const val STATE_SLEEP_TIMES_PICKED_START = "raavu.sleepTimesPickedStart"
+        private const val STATE_SLEEP_TIMES_PICKED_END = "raavu.sleepTimesPickedEnd"
+        private const val STATE_SLEEP_TIMES_SAVE_SEQ = "raavu.sleepTimesSaveSeq"
+        private const val STATE_BACKUP_HOST_PROCESS_ID = "raavu.backupHostProcessId"
+        private const val STATE_BACKUP_SETTINGS_SEQ = "raavu.backupSettingsSeq"
+        private const val STATE_RESTORE_SUCCESS_SEQ = "raavu.restoreSuccessSeq"
         private const val STATE_PENDING_PERMISSION_ACTION = "raavu.pendingPermissionAction"
 
         internal fun parsePendingPermissionAction(savedName: String?): PendingAction =
@@ -838,27 +1606,28 @@ class MainActivity : ComponentActivity() {
 
     private data class ResolvedLaunchDb(
         val dbPath: String,
-        val sampleClockUnixSeconds: Long?
+        val sampleClockUnixSeconds: Long?,
+        val isSample: Boolean
     )
 
     private fun resolveDatabaseAndDay(status: SyncStatus?, initError: EngineError?): ResolvedLaunchDb {
         TodayTestOverrides.dbPathOverride?.let { overridePath ->
-            return ResolvedLaunchDb(dbPath = overridePath, sampleClockUnixSeconds = null)
+            return ResolvedLaunchDb(dbPath = overridePath, sampleClockUnixSeconds = null, isSample = false)
         }
         val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
         if (initError != null) {
-            return ResolvedLaunchDb(syncDbPath, null)
+            return ResolvedLaunchDb(syncDbPath, null, false)
         }
         if (status != null && (status.hasData || status.hasRing || status.syncProblemCode != null)) {
-            return ResolvedLaunchDb(syncDbPath, null)
+            return ResolvedLaunchDb(syncDbPath, null, false)
         }
         if (TodayTestOverrides.autoSampleEnabled) {
             val launch = SampleDataSupport.prepareLaunchDatabase(applicationContext, engineClient)
             if (launch is EngineResult.Success && launch.data.isSample) {
-                return ResolvedLaunchDb(launch.data.path, launch.data.sampleClockUnixSeconds)
+                return ResolvedLaunchDb(launch.data.path, launch.data.sampleClockUnixSeconds, true)
             }
         }
-        return ResolvedLaunchDb(syncDbPath, null)
+        return ResolvedLaunchDb(syncDbPath, null, false)
     }
 
     private fun effectiveNowUnixSeconds(sampleClockOverride: Long? = sampleClockUnixSeconds): Long =
@@ -886,6 +1655,13 @@ class MainActivity : ComponentActivity() {
         lastSyncStatus = status
         syncStatusState = status
 
+        if (status.wakeCopyMatchesSettings &&
+            RaavuSyncHost.latestStatus?.wakeCopyMatchesSettings != false &&
+            SettingsPersistence.clearWakeSyncSaveFailure()
+        ) {
+            syncFailureStateFromPersistence()
+        }
+
         if (!status.isSyncing && isRefreshingToday) {
             isRefreshingToday = false
         }
@@ -897,7 +1673,14 @@ class MainActivity : ComponentActivity() {
         }
 
         if (!reloadTodayOnGenerationChange || synchronized(reloadLock) { startupInFlight }) {
+            if (synchronized(reloadLock) { startupInFlight }) {
+                syncChangedDuringStartup = true
+            }
             return
+        }
+
+        if (settingsSnapshotState?.setup?.isShown == true) {
+            enqueueSettingsReload()
         }
 
         val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
@@ -910,10 +1693,12 @@ class MainActivity : ComponentActivity() {
             if (generationChanged || switchedToRealDb || fingerprintChanged) {
                 if (switchedToRealDb) {
                     activeDbPath = syncDbPath
+                    isSampleDatabase = false
                     sampleClockUnixSeconds = null
                     requestedDayIso = null
                     lastGoodRingBattery = null
                     latestRingBattery = null
+                    latestLastSyncedText = null
                 }
                 lastLoadedDataGeneration = status.dataGeneration
                 lastTodaySyncFingerprint = fingerprint
@@ -923,11 +1708,14 @@ class MainActivity : ComponentActivity() {
                     lastTrendsSyncFingerprint = fingerprint
                     enqueueTrendsReload()
                 }
+                if (selectedTab == AppTab.RING) {
+                    enqueueRingBatteryReload()
+                }
             }
         } else {
-            // Round 2 Small #4: Even when Today's first read failed (`initialPageLoaded == false`),
-            // a sync that updates or finishes must still reload Trends without touching Today's
-            // failed-start state or Today's reconciliation markers.
+            // Round 2 Small #4 & Leftover #5: Even when Today's first read failed
+            // (`initialPageLoaded == false`), a sync that updates or finishes must still reload
+            // Trends and Ring battery without touching Today's failed-start state.
             val trendsSyncChanged =
                 status.dataGeneration != lastTrendsLoadedDataGeneration ||
                     switchedToRealDb ||
@@ -941,13 +1729,26 @@ class MainActivity : ComponentActivity() {
             ) {
                 if (switchedToRealDb) {
                     activeDbPath = syncDbPath
+                    isSampleDatabase = false
                     sampleClockUnixSeconds = null
                     lastGoodRingBattery = null
                     latestRingBattery = null
+                    latestLastSyncedText = null
                 }
                 lastTrendsLoadedDataGeneration = status.dataGeneration
                 lastTrendsSyncFingerprint = fingerprint
                 enqueueTrendsReload()
+            }
+            if (selectedTab == AppTab.RING && trendsSyncChanged) {
+                if (switchedToRealDb) {
+                    activeDbPath = syncDbPath
+                    isSampleDatabase = false
+                    sampleClockUnixSeconds = null
+                    lastGoodRingBattery = null
+                    latestRingBattery = null
+                    latestLastSyncedText = null
+                }
+                enqueueRingBatteryReload()
             }
         }
     }
@@ -983,9 +1784,17 @@ class MainActivity : ComponentActivity() {
             useImperialUnits = resolveUseImperialUnits(),
             alwaysOpen = TodayTestOverrides.alwaysOpenCards,
             localeId = TodayTestOverrides.currentLocaleId(),
+            isSampleData = isSampleDatabase,
+            installedBuild = resolveAppVersionInfo().third,
             syncingAtEnqueue = syncStatusState?.isSyncing == true,
             dataGenerationAtEnqueue = syncStatusState?.dataGeneration ?: lastLoadedDataGeneration
         )
+        // Clear an old read error only when a new Today request begins (Codex comment 8192414414),
+        // never from an unrelated settings reload finishing after a failed page read.
+        if (!privacyModeActive && todaySnapshotState?.emptyState == "privacy_mode") {
+            todayLoadErrorState = null
+            staleReadWarningState = null
+        }
 
         val shouldStartWorker: Boolean
         synchronized(reloadLock) {
@@ -1021,6 +1830,7 @@ class MainActivity : ComponentActivity() {
                 } catch (_: InterruptedException) {
                 }
             }
+            SleepTimesPersistence.awaitPending()
             val result = engineClient.todayPage(
                 storageDir = filesDir.absolutePath,
                 dbPath = next.dbPath,
@@ -1033,7 +1843,9 @@ class MainActivity : ComponentActivity() {
                 use24HourClock = next.use24HourClock,
                 useImperialUnits = next.useImperialUnits,
                 alwaysOpen = next.alwaysOpen,
-                localeId = next.localeId
+                localeId = next.localeId,
+                isSampleData = next.isSampleData,
+                installedBuild = next.installedBuild
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
@@ -1066,6 +1878,18 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val rawSnap = result.data
                 if (!coordinator.shouldApply(requestId, rawSnap)) return false
+                // Round 4 Point 1 & Round 5 Point 2: Re-check disk + persistence protection before
+                // applying Today; if disk already says Privacy is off, drop a stale privacy_mode
+                // read so it cannot re-cover the screen, while still taking its fresher "Synced"
+                // text and clearing pendingDaySwitch so Today does not stay dimmed.
+                val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
+                // Leftover #7: Always capture the freshest "Synced" timestamp even when Today is
+                // dropped (stale privacy_mode) or retained on a read error so Ring's header updates.
+                rawSnap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
+                if (!coveredNow && rawSnap.emptyState == "privacy_mode") {
+                    pendingDaySwitch = false
+                    return false
+                }
                 if (TodayStateLogic.shouldRetainReadablePageOnReadError(todaySnapshotState, rawSnap)) {
                     pendingDaySwitch = false
                     staleReadWarningState = rawSnap.syncProblemText
@@ -1137,7 +1961,7 @@ class MainActivity : ComponentActivity() {
                 if (!coordinator.shouldApplyError(requestId)) return false
                 pendingDaySwitch = false
                 lastError = result.error
-                if (todaySnapshotState == null) {
+                if (todaySnapshotState == null || todaySnapshotState?.emptyState == "privacy_mode") {
                     todayLoadErrorState = result.error
                 }
                 return false
@@ -1181,6 +2005,9 @@ class MainActivity : ComponentActivity() {
         val target = current.slots.firstOrNull { it.key == cardKey }
         if (target == null || !target.foldable) return
         val desiredOpen = !target.isOpen
+        if (desiredOpen && refreshPrivacyProtectionFromDiskAndMemory()) {
+            return
+        }
         val toggleId = foldOverlay.recordToggle(cardKey, desiredOpen)
         val updated = current.copy(
             slots = current.slots.map { s ->
@@ -1276,6 +2103,7 @@ class MainActivity : ComponentActivity() {
             onSyncClicked()
         }
         enqueueTodayReload()
+        enqueueRingBatteryReload()
         if (trendsSnapshotState != null) {
             enqueueTrendsReload()
         }
@@ -1293,8 +2121,15 @@ class MainActivity : ComponentActivity() {
             nowUnixSeconds = nowSec,
             use24HourClock = resolveUse24HourClock(),
             useImperialUnits = resolveUseImperialUnits(),
-            localeId = TodayTestOverrides.currentLocaleId()
+            localeId = TodayTestOverrides.currentLocaleId(),
+            isSampleData = isSampleDatabase
         )
+        // Clear an old read error only when a new Trends request begins (Codex comment 8192414414),
+        // never from an unrelated settings reload finishing after a failed page read.
+        if (!privacyModeActive && trendsSnapshotState?.emptyState == "privacy_mode") {
+            trendsLoadErrorState = null
+            trendsStaleWarningState = null
+        }
         val shouldStartWorker: Boolean
         synchronized(reloadLock) {
             pendingTrendsReload = params
@@ -1321,6 +2156,7 @@ class MainActivity : ComponentActivity() {
                 }
                 p
             }
+            SleepTimesPersistence.awaitPending()
             val result = engineClient.trendsPage(
                 storageDir = filesDir.absolutePath,
                 dbPath = next.dbPath,
@@ -1329,7 +2165,8 @@ class MainActivity : ComponentActivity() {
                 nowUnixSeconds = next.nowUnixSeconds,
                 use24HourClock = next.use24HourClock,
                 useImperialUnits = next.useImperialUnits,
-                localeId = next.localeId
+                localeId = next.localeId,
+                isSampleData = next.isSampleData
             )
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
@@ -1347,6 +2184,16 @@ class MainActivity : ComponentActivity() {
             is EngineResult.Success -> {
                 val snap = result.data
                 if (!trendsCoordinator.shouldApply(requestId, snap)) return
+                // Round 4 Point 1 & Round 5 Point 2: Re-check disk + persistence protection before
+                // applying Trends; if disk already says Privacy is off, drop a stale privacy_mode
+                // read so it cannot re-cover the screen, while still capturing its "Synced" text.
+                val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
+                // Leftover #7: Always capture the freshest "Synced" timestamp even when Trends is
+                // dropped or retained on busy/cannot_open_data so Ring's header updates past midnight.
+                snap.ringBattery?.lastSyncedText?.let { latestLastSyncedText = it }
+                if (!coveredNow && snap.emptyState == "privacy_mode") {
+                    return
+                }
                 if (TodayStateLogic.shouldRetainReadableTrendsOnBusy(trendsSnapshotState, snap)) {
                     // Round 2 Small #3: StoreError.busy must not replace a readable Trends page.
                     return
@@ -1370,10 +2217,53 @@ class MainActivity : ComponentActivity() {
             }
             is EngineResult.Failure -> {
                 if (!trendsCoordinator.shouldApplyError(requestId)) return
-                if (trendsSnapshotState == null) {
+                if (trendsSnapshotState == null || trendsSnapshotState?.emptyState == "privacy_mode") {
                     trendsLoadErrorState = result.error
+                    trendsStaleWarningState = null
                 } else {
                     trendsStaleWarningState = "Couldn't read your ring data just now. Pull down to try again."
+                }
+            }
+        }
+    }
+
+    private fun enqueueRingBatteryReload() {
+        val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
+        val tzId = TodayTestOverrides.currentTimeZoneId()
+        val nowSec = effectiveNowUnixSeconds()
+        val use24h = resolveUse24HourClock()
+        val localeId = TodayTestOverrides.currentLocaleId()
+        val storageDir = filesDir.absolutePath
+        val seq = synchronized(reloadLock) {
+            ringBatteryRequestSeq += 1L
+            ringBatteryRequestSeq
+        }
+        val client = engineClient
+        worker.execute {
+            val result = client.ringBattery(
+                storageDir = storageDir,
+                dbPath = dbPath,
+                timeZoneId = tzId,
+                nowUnixSeconds = nowSec,
+                use24HourClock = use24h,
+                localeId = localeId
+            )
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    val isLatest = synchronized(reloadLock) { seq == ringBatteryRequestSeq }
+                    if (isLatest && result is EngineResult.Success) {
+                        val batt = result.data
+                        latestLastSyncedText = batt.lastSyncedText
+                        lastGoodRingBattery = TodayStateLogic.updateLastGoodRingBattery(
+                            currentLastGood = lastGoodRingBattery,
+                            incomingEmptyState = if (batt.fromDatabase) null else "cannot_open_data",
+                            incomingBattery = batt
+                        )
+                        latestRingBattery = batt
+                    }
+                    if (syncStatusState?.isSyncing != true) {
+                        isRefreshingRing = false
+                    }
                 }
             }
         }
@@ -1385,6 +2275,561 @@ class MainActivity : ComponentActivity() {
         worker.execute {
             client.markWeekSeen(storageDir, weekEnd)
         }
+    }
+
+    private fun resolveAppVersionInfo(): Triple<String, String, String> {
+        return try {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            val versionName = info.versionName?.takeIf { it.isNotBlank() } ?: "0.7.5"
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            val installed = TodayTestOverrides.installedBuildOverride
+                ?: "$versionName-$versionCode-${info.lastUpdateTime}"
+            Triple(versionName, versionCode.toString(), installed)
+        } catch (_: Exception) {
+            val installed = TodayTestOverrides.installedBuildOverride ?: "0.7.5-1"
+            Triple("0.7.5", "1", installed)
+        }
+    }
+
+    private fun applyPrivacyWindowProtection(enabled: Boolean) {
+        val secure = enabled || anyPasswordDialogOpen
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(!secure)
+        }
+    }
+
+    private fun updateWindowSecurityFlag() {
+        applyPrivacyWindowProtection(privacyModeActive)
+    }
+
+    private fun dismissSensitiveSheetsForPrivacy() {
+        showSleepTimesSheet = false
+        sleepTimesDayIso = null
+        sleepTimesPickedStartIso = null
+        sleepTimesPickedEndIso = null
+        sleepTimeChoicesState = null
+        sleepTimesLoading = false
+        sleepTimesSaving = false
+        sleepTimesError = null
+        showExampleMorningSheet = false
+        showFeatureNewsSheet = false
+        featureNewsItems = emptyList()
+        restoredFeatureNewsIds = emptyList()
+    }
+
+    private fun enqueueSettingsReload() {
+        val storageDir = filesDir.absolutePath
+        val (versionName, buildNumber, _) = resolveAppVersionInfo()
+        val use24h = resolveUse24HourClock()
+        val useImperial = resolveUseImperialUnits()
+        val localeId = TodayTestOverrides.currentLocaleId()
+        val backupSeqAtStart = BackupAndRestoreHost.currentState().settingsReloadSeq
+        val seq = synchronized(reloadLock) {
+            settingsRequestSeq += 1L
+            settingsRequestSeq
+        }
+        val client = engineClient
+        worker.execute {
+            SettingsPersistence.awaitPending()
+            val builtAtRev = RaavuSyncHost.latestStatus?.revision ?: -1L
+            val res = client.settingsSnapshot(
+                storageDir = storageDir,
+                appVersion = versionName,
+                buildNumber = buildNumber,
+                use24HourClock = use24h,
+                phoneUseImperial = useImperial,
+                localeId = localeId,
+                timeZoneId = TodayTestOverrides.currentTimeZoneId()
+            )
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    applySettingsResult(
+                        seq = seq,
+                        result = res,
+                        fromInitialLaunch = false,
+                        builtAtSyncRevision = builtAtRev,
+                        loadedAtBackupSeq = backupSeqAtStart
+                    )
+                }
+            }
+        }
+    }
+
+    private fun resetSettings(keepSetupCompleted: Boolean) {
+        updateSettings(
+            patch = JSONObject()
+                .put("action", "reset_settings")
+                .put("keepSetupCompleted", keepSetupCompleted),
+            reloadPages = true,
+            resetHeldMoment = true,
+            isResetAction = true,
+            changeKind = SettingsPersistence.ChangeKind.RESET
+        )
+    }
+
+    /**
+     * Checks the settings file on disk plus live `SettingsPersistence` state (NEVER the cached
+     * `settingsSnapshotState?.privacyMode`) and immediately arms/updates `FLAG_SECURE`, recents
+     * protection, and sheet dismissal before any cached page can draw (Round 3 Point 2).
+     */
+    private fun refreshPrivacyProtectionFromDiskAndMemory(): Boolean {
+        val reason = SettingsPersistence.effectiveInitialPrivacyReason(filesDir)
+        privacyCoverReasonState = reason
+        val effectivePrivacy = reason.isCovered
+        privacyModeActive = effectivePrivacy
+        applyPrivacyWindowProtection(effectivePrivacy)
+        if (effectivePrivacy) {
+            dismissSensitiveSheetsForPrivacy()
+        }
+        return effectivePrivacy
+    }
+
+    private fun resolveEffectivePrivacyReason(persistedPrivacy: Boolean): PrivacyCoverReason = when {
+        SettingsPersistence.isPrivacyActivationPending() -> PrivacyCoverReason.SAVING
+        SettingsPersistence.isPrivacyActivationFailed() -> PrivacyCoverReason.SAVE_FAILED
+        else -> {
+            val diskReason = EarlyPrivacyModeReader.readPrivacyCoverReasonSync(filesDir)
+            if (diskReason.isCovered) {
+                diskReason
+            } else if (persistedPrivacy) {
+                PrivacyCoverReason.ENABLED
+            } else {
+                PrivacyCoverReason.NONE
+            }
+        }
+    }
+
+    private fun syncFailureStateFromPersistence(
+        state: SettingsPersistence.PersistenceSnapshot = SettingsPersistence.currentState()
+    ) {
+        settingsSaveErrorState = state.displayMessage
+        settingsSaveErrorOffersReset = state.offersReset
+        settingsSaveErrorPrivacyFailed = state.privacyActivationFailed
+        privacyRetryInFlight = SettingsPersistence.isPrivacyActivationPending()
+        displayedSettingsFailureSeq = if (state.latestFailureSeq > 0L) state.latestFailureSeq else null
+    }
+
+    private fun dismissSettingsSaveError() {
+        SettingsPersistence.clearDismissibleFailures(upToSeq = displayedSettingsFailureSeq)
+        syncFailureStateFromPersistence()
+    }
+
+    private fun retryPrivacyModeOn() {
+        if (privacyRetryInFlight || SettingsPersistence.isPrivacyActivationPending()) return
+        privacyRetryInFlight = true
+        privacyCoverReasonState = PrivacyCoverReason.SAVING
+        privacyModeActive = true
+        applyPrivacyWindowProtection(true)
+        dismissSensitiveSheetsForPrivacy()
+        updateSettings(
+            patch = JSONObject().put("privacyMode", true),
+            reloadPages = true,
+            activatingPrivacy = true,
+            changeKind = SettingsPersistence.ChangeKind.PRIVACY_ON
+        )
+    }
+
+    private fun leavePrivacyModeOff() {
+        if (privacyRetryInFlight || SettingsPersistence.isPrivacyActivationPending()) return
+        SettingsPersistence.clearPrivacyActivationFailure()
+        EarlyPrivacyModeReader.clearPrivacyMarkerIfSettingsAllowUncovered(filesDir)
+        syncFailureStateFromPersistence()
+        // Round 3 Point 2: Always check the settings file on disk, NEVER cached settingsSnapshotState!
+        refreshPrivacyProtectionFromDiskAndMemory()
+        enqueueSettingsReload()
+        enqueueTodayReload()
+        if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+            enqueueTrendsReload()
+        }
+    }
+
+    private fun updateSettings(
+        patch: JSONObject,
+        reloadPages: Boolean,
+        resetHeldMoment: Boolean = false,
+        activatingPrivacy: Boolean = false,
+        isResetAction: Boolean = false,
+        changeKind: SettingsPersistence.ChangeKind = when {
+            isResetAction -> SettingsPersistence.ChangeKind.RESET
+            activatingPrivacy -> SettingsPersistence.ChangeKind.PRIVACY_ON
+            else -> SettingsPersistence.ChangeKind.OTHER
+        }
+    ) {
+        val storageDir = filesDir.absolutePath
+        val (versionName, buildNumber, _) = resolveAppVersionInfo()
+        val use24h = resolveUse24HourClock()
+        val useImperial = resolveUseImperialUnits()
+        val localeId = TodayTestOverrides.currentLocaleId()
+        patch.put("appVersion", versionName)
+        patch.put("buildNumber", buildNumber)
+        patch.put("use24HourClock", use24h)
+        patch.put("phoneUseImperial", useImperial)
+        patch.put("localeId", localeId)
+        patch.put("timeZoneId", TodayTestOverrides.currentTimeZoneId())
+        val patchJson = patch.toString()
+        synchronized(reloadLock) {
+            settingsRequestSeq += 1L
+        }
+        val client = engineClient
+        // Points 2, 14 & Round 3 Points 1 & 5: Persist off the Activity's read worker on
+        // process-scoped SettingsPersistence (the single source of truth while the process lives).
+        SettingsPersistence.submitUpdate(
+            activatingPrivacy = activatingPrivacy,
+            reloadPages = reloadPages,
+            resetHeldMoment = resetHeldMoment,
+            isResetAction = isResetAction,
+            changeKind = changeKind
+        ) {
+            client.updateSettings(storageDir = storageDir, patchJson = patchJson)
+        }
+    }
+
+    private fun applySettingsPersistenceOutcome(outcome: SettingsPersistence.Outcome): Boolean {
+        var appliedSuccess = false
+        when (val res = outcome.result) {
+            is EngineResult.Success -> {
+                appliedSuccess = applySettingsResult(
+                    seq = -1L,
+                    result = res,
+                    fromInitialLaunch = false,
+                    fromPersistence = true,
+                    persistenceState = outcome.persistenceState
+                )
+            }
+            is EngineResult.Failure -> {
+                outcome.latestSuccessSnapshot?.let { prevSnap ->
+                    appliedSuccess = applySettingsResult(
+                        seq = -1L,
+                        result = EngineResult.Success(prevSnap),
+                        fromInitialLaunch = false,
+                        fromPersistence = true,
+                        persistenceState = outcome.persistenceState
+                    )
+                }
+                applySettingsResult(
+                    seq = -1L,
+                    result = res,
+                    fromInitialLaunch = false,
+                    fromPersistence = true,
+                    persistenceState = outcome.persistenceState,
+                    wakeSyncReloadNeeded = outcome.wakeSyncReloadNeeded
+                )
+            }
+        }
+        // Round 3 Point 5: Even when a later edit in the same burst succeeded or failed with another
+        // code, never drop a wake_sync_save_failed reload!
+        if (outcome.wakeSyncReloadNeeded && outcome.result is EngineResult.Success) {
+            enqueueSettingsReload()
+            holdMoment(reload = true)
+            if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                enqueueTrendsReload()
+            }
+        }
+        return appliedSuccess
+    }
+
+    private fun applySettingsResult(
+        seq: Long,
+        result: EngineResult<SettingsSnapshot>,
+        fromInitialLaunch: Boolean,
+        fromPersistence: Boolean = false,
+        builtAtSyncRevision: Long? = null,
+        persistenceState: SettingsPersistence.PersistenceSnapshot? = null,
+        wakeSyncReloadNeeded: Boolean = false,
+        loadedAtBackupSeq: Long? = null
+    ): Boolean {
+        if (fromPersistence) {
+            synchronized(reloadLock) {
+                settingsRequestSeq += 1L
+            }
+        } else {
+            val isLatest = synchronized(reloadLock) { seq == settingsRequestSeq }
+            if (!isLatest) return false
+        }
+        val livePersistence = persistenceState ?: SettingsPersistence.currentState()
+        when (result) {
+            is EngineResult.Success -> {
+                val snap = result.data
+                if (loadedAtBackupSeq != null) {
+                    val currentDayIso = wallDayIso(TodayTestOverrides.currentTimeZoneId(), effectiveNowUnixSeconds())
+                    BackupAndRestoreHost.clearLastTextOverrideIfSuperseded(loadedAtBackupSeq, currentDayIso)
+                }
+                val wasShowingSetup = settingsSnapshotState?.setup?.isShown == true
+                syncFailureStateFromPersistence(livePersistence)
+                settingsSnapshotState = snap
+                lastSettingsSnapshot = snap
+                if (builtAtSyncRevision != null) {
+                    lastSettingsSyncRevision = builtAtSyncRevision
+                } else if (fromPersistence) {
+                    lastSettingsSyncRevision = RaavuSyncHost.latestStatus?.revision ?: lastSettingsSyncRevision
+                }
+                val effectiveReason = resolveEffectivePrivacyReason(snap.privacyMode)
+                privacyCoverReasonState = effectiveReason
+                val effectivePrivacy = effectiveReason.isCovered
+                privacyModeActive = effectivePrivacy
+                applyPrivacyWindowProtection(effectivePrivacy)
+                if (effectivePrivacy) {
+                    dismissSensitiveSheetsForPrivacy()
+                }
+                if (restoredFeatureNewsIds.isNotEmpty()) {
+                    val idsToRestore = restoredFeatureNewsIds
+                    restoredFeatureNewsIds = emptyList()
+                    featureNewsCheckedOnLaunch = true
+                    if (!snap.setup.isShown && !effectivePrivacy && snap.settingsProblemCode == null) {
+                        val byId = snap.tour.pages.flatMap { it.features }.associateBy { it.id }
+                        val resolved = idsToRestore.mapNotNull { byId[it] }
+                        if (resolved.isNotEmpty()) {
+                            featureNewsItems = resolved
+                            showFeatureNewsSheet = true
+                        }
+                    }
+                } else if (fromInitialLaunch && !featureNewsCheckedOnLaunch) {
+                    featureNewsCheckedOnLaunch = true
+                    if (!snap.setup.isShown &&
+                        !effectivePrivacy &&
+                        snap.settingsProblemCode == null &&
+                        snap.tour.unseenFeatures.isNotEmpty()
+                    ) {
+                        featureNewsItems = snap.tour.unseenFeatures
+                        showFeatureNewsSheet = true
+                    }
+                }
+                if (wasShowingSetup && !snap.setup.isShown) {
+                    // Leaving Setup for the main tabs: switch to ring.db if sync produced data and reload Today.
+                    val syncDbPath = RaavuSyncHost.syncDatabasePath(applicationContext)
+                    if (syncStatusState?.hasData == true &&
+                        activeDbPath != syncDbPath &&
+                        TodayTestOverrides.dbPathOverride == null
+                    ) {
+                        activeDbPath = syncDbPath
+                        isSampleDatabase = false
+                        sampleClockUnixSeconds = null
+                        requestedDayIso = null
+                    }
+                    holdMoment(reload = true)
+                    if (selectedTab == AppTab.TRENDS || trendsSnapshotState != null) {
+                        enqueueTrendsReload()
+                    }
+                }
+                return true
+            }
+            is EngineResult.Failure -> {
+                // Round 3 Points 1, 2 & 5: Always project live SettingsPersistence failures and
+                // recheck protection directly from the settings file on disk (never cached
+                // settingsSnapshotState) BEFORE any cached page can draw!
+                if (livePersistence.hasFailures) {
+                    syncFailureStateFromPersistence(livePersistence)
+                } else {
+                    settingsSaveErrorState = result.error.message.ifBlank {
+                        "That change couldn't be saved. Try again."
+                    }
+                    settingsSaveErrorOffersReset = SettingsPersistence.isResetEligibleCode(result.error.code)
+                }
+                val effectivePrivacy = refreshPrivacyProtectionFromDiskAndMemory()
+                if (wakeSyncReloadNeeded || result.error.code == "wake_sync_save_failed") {
+                    enqueueSettingsReload()
+                    holdMoment(reload = true)
+                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                        enqueueTrendsReload()
+                    }
+                } else if (effectivePrivacy || SettingsPersistence.isResetEligibleCode(result.error.code)) {
+                    // Refresh cached Today/Trends pages in the background while disk-backed cover is already up.
+                    enqueueTodayReload()
+                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                        enqueueTrendsReload()
+                    }
+                }
+                return false
+            }
+        }
+    }
+
+    private fun openAndroidAppSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+            // Best-effort handoff to Android's app details screen.
+        }
+    }
+
+    private fun openSleepTimes(dayIso: String, preservePicked: Boolean = false) {
+        if (refreshPrivacyProtectionFromDiskAndMemory()) return
+        val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
+        val storageDir = filesDir.absolutePath
+        val use24h = resolveUse24HourClock()
+        sleepTimesDayIso = dayIso
+        if (!preservePicked) {
+            sleepTimesPickedStartIso = null
+            sleepTimesPickedEndIso = null
+        }
+        sleepTimeChoicesState = null
+        sleepTimesError = null
+        sleepTimesSaving = false
+        sleepTimesLoading = true
+        showSleepTimesSheet = true
+        val seq = synchronized(reloadLock) {
+            sleepTimesRequestSeq += 1L
+            sleepTimesRequestSeq
+        }
+        val client = engineClient
+        worker.execute {
+            SleepTimesPersistence.awaitPending()
+            val res = client.sleepTimeChoices(
+                storageDir = storageDir,
+                dbPath = dbPath,
+                dayIso = dayIso,
+                use24HourClock = use24h
+            )
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    val isLatest = synchronized(reloadLock) { seq == sleepTimesRequestSeq }
+                    if (isLatest && showSleepTimesSheet) {
+                        // Round 4 Point 1: Re-check disk + persistence before accepting a late
+                        // sleep times result; if covered, drop it, close sheet, and secure window.
+                        if (refreshPrivacyProtectionFromDiskAndMemory()) {
+                            return@runOnUiThread
+                        }
+                        sleepTimesLoading = false
+                        when (res) {
+                            is EngineResult.Success -> {
+                                sleepTimeChoicesState = res.data
+                                sleepTimesError = null
+                            }
+                            is EngineResult.Failure -> {
+                                sleepTimeChoicesState = null
+                                sleepTimesError = res.error.message
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun saveSleepTimes(startIso: String, endIso: String) {
+        if (sleepTimesSaving || refreshPrivacyProtectionFromDiskAndMemory()) return
+        val dayIso = sleepTimesDayIso ?: return
+        val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
+        val storageDir = filesDir.absolutePath
+        val use24h = resolveUse24HourClock()
+        sleepTimesSaving = true
+        sleepTimesError = null
+        synchronized(reloadLock) {
+            sleepTimesRequestSeq += 1L
+        }
+        val client = engineClient
+        // Round 2 Addition C: Persist sleep times off the Activity's read worker so rotating or
+        // closing the screen never drops the save, and a recreated page waits for it before reading.
+        pendingSleepTimesSaveSeq = SleepTimesPersistence.submitCorrection(
+            dayIso = dayIso,
+            resetToRing = false
+        ) {
+            client.correctSleepTimes(
+                storageDir = storageDir,
+                dbPath = dbPath,
+                dayIso = dayIso,
+                startIso = startIso,
+                endIso = endIso,
+                resetToRing = false,
+                use24HourClock = use24h
+            )
+        }
+    }
+
+    private fun useRingsSleepTimes() {
+        if (sleepTimesSaving || refreshPrivacyProtectionFromDiskAndMemory()) return
+        val dayIso = sleepTimesDayIso ?: return
+        val dbPath = activeDbPath.ifBlank { RaavuSyncHost.syncDatabasePath(applicationContext) }
+        val storageDir = filesDir.absolutePath
+        val use24h = resolveUse24HourClock()
+        sleepTimesSaving = true
+        sleepTimesError = null
+        synchronized(reloadLock) {
+            sleepTimesRequestSeq += 1L
+        }
+        val client = engineClient
+        pendingSleepTimesSaveSeq = SleepTimesPersistence.submitCorrection(
+            dayIso = dayIso,
+            resetToRing = true
+        ) {
+            client.correctSleepTimes(
+                storageDir = storageDir,
+                dbPath = dbPath,
+                dayIso = dayIso,
+                startIso = null,
+                endIso = null,
+                resetToRing = true,
+                use24HourClock = use24h
+            )
+        }
+    }
+
+    private fun applySleepTimesPersistenceOutcome(outcome: SleepTimesPersistence.Outcome) {
+        val coveredNow = refreshPrivacyProtectionFromDiskAndMemory()
+        val matchesPending = pendingSleepTimesSaveSeq == outcome.seq
+        if (matchesPending) {
+            pendingSleepTimesSaveSeq = -1L
+            sleepTimesSaving = false
+        }
+        if (coveredNow) {
+            closeSleepTimesSheet()
+            if (outcome.result is EngineResult.Success && outcome.result.data.saved) {
+                enqueueTodayReload()
+                if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                    enqueueTrendsReload()
+                }
+            }
+            return
+        }
+        when (val res = outcome.result) {
+            is EngineResult.Success -> {
+                val payload = res.data
+                if (payload.saved) {
+                    if (matchesPending || (showSleepTimesSheet && sleepTimesDayIso == outcome.dayIso)) {
+                        closeSleepTimesSheet()
+                    }
+                    enqueueTodayReload()
+                    if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                        enqueueTrendsReload()
+                    }
+                } else if (matchesPending) {
+                    payload.refreshedChoices?.let { sleepTimeChoicesState = it }
+                    sleepTimesError = payload.errorMessage
+                        ?: "That didn't save. Try again."
+                }
+            }
+            is EngineResult.Failure -> {
+                if (matchesPending) {
+                    sleepTimesError = res.error.message.ifBlank { "That didn't save. Try again." }
+                }
+            }
+        }
+    }
+
+    private fun closeSleepTimesSheet() {
+        showSleepTimesSheet = false
+        sleepTimesDayIso = null
+        sleepTimesPickedStartIso = null
+        sleepTimesPickedEndIso = null
+        sleepTimeChoicesState = null
+        sleepTimesLoading = false
+        sleepTimesSaving = false
+        sleepTimesError = null
+        pendingSleepTimesSaveSeq = -1L
     }
 
     private fun onSearchClicked() {
@@ -1436,6 +2881,222 @@ class MainActivity : ComponentActivity() {
         } else {
             RaavuSyncHost.cancelSync()
         }
+    }
+
+    // MARK: - Part 4b Your backups, Restore & Delete all my data handlers
+
+    private fun currentBackupDbPath(): String =
+        TodayTestOverrides.dbPathOverride ?: RaavuSyncHost.syncDatabasePath(applicationContext)
+
+    private fun applyDeleteAllStatus(status: DeleteAllStatusInfo) {
+        val wasHiding = wasHidingForDeleteAll
+        deleteAllStatusState = status
+        wasHidingForDeleteAll = status.hidesApp
+        if (status.hidesApp) {
+            // Clear UI state while deletion hides the app so nothing stale remains in memory.
+            showSettingsScreen = false
+            showFeatureListScreen = false
+            showDeleteAllPage = false
+            dismissSensitiveSheetsForPrivacy()
+            todaySnapshotState = null
+            trendsSnapshotState = null
+            BackupAndRestoreHost.clearUiForDeleteAll()
+            updateWindowSecurityFlag()
+        } else if (wasHiding && status.state == "none") {
+            // A restarted process just finished deleting everything and cleared the erase mark.
+            // Reset UI state and run a clean fresh startup into Setup ("Do you have a ring?").
+            selectedTab = AppTab.TODAY
+            requestedDayIso = null
+            nightNumbersDay = null
+            morningOpen = false
+            todaySnapshotState = null
+            todayLoadErrorState = null
+            trendsSnapshotState = null
+            trendsLoadErrorState = null
+            settingsSnapshotState = null
+            syncStatusState = null
+            syncInitErrorState = null
+            lastGoodRingBattery = null
+            latestRingBattery = null
+            latestLastSyncedText = null
+            syncInitialized = false
+            initialPageLoaded = false
+            coordinator.reset()
+            refreshPrivacyProtectionFromDiskAndMemory()
+            syncFailureStateFromPersistence()
+            val startFormatKey = "${resolveUse24HourClock()}|${TodayTestOverrides.currentLocaleId()}|${TodayTestOverrides.currentTimeZoneId()}"
+            RaavuSyncHost.addListener(syncStatusListener, expectedFormatKey = startFormatKey)
+            registerClockReceiver()
+            runInitialStartup(isRetry = false, preserveHeldMoment = false)
+        }
+    }
+
+    private fun startDeleteAllAction(action: String) {
+        val section = settingsSnapshotState?.deleteAll
+        val unlockTitle = section?.title ?: "Delete all my data"
+        val unlockSubtitle = section?.unlockReason ?: "Confirm that you want to delete all your data in Raavu."
+        DeleteAllHost.performAction(
+            context = applicationContext,
+            activityProvider = { this },
+            storageDir = filesDir,
+            dbPath = currentBackupDbPath(),
+            action = action,
+            unlockTitle = unlockTitle,
+            unlockSubtitle = unlockSubtitle
+        )
+    }
+
+    private fun closeAppAfterDeleteAll() {
+        TodayTestOverrides.closeAppOverride?.let { override ->
+            override.invoke()
+            return
+        }
+        finishAndRemoveTask()
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
+    private fun applyBackupRestoreState(state: BackupRestoreUiState) {
+        backupRestoreState = state
+        updateWindowSecurityFlag()
+        if (deleteAllStatusState?.hidesApp == true) return
+        if (state.restoreSuccessSeq > lastHandledRestoreSuccessSeq) {
+            lastHandledRestoreSuccessSeq = state.restoreSuccessSeq
+            lastHandledBackupSettingsSeq = maxOf(lastHandledBackupSettingsSeq, state.settingsReloadSeq)
+            if (isSampleDatabase) {
+                activeDbPath = currentBackupDbPath()
+                isSampleDatabase = false
+                sampleClockUnixSeconds = null
+            }
+            enqueueSettingsReload()
+            RaavuSyncHost.refreshStatus(
+                use24HourClock = resolveUse24HourClock(),
+                localeId = TodayTestOverrides.currentLocaleId(),
+                timeZoneId = TodayTestOverrides.currentTimeZoneId()
+            )
+            enqueueTodayReload()
+            if (trendsSnapshotState != null || selectedTab == AppTab.TRENDS) {
+                enqueueTrendsReload()
+            }
+        } else if (state.settingsReloadSeq > lastHandledBackupSettingsSeq) {
+            lastHandledBackupSettingsSeq = state.settingsReloadSeq
+            enqueueSettingsReload()
+        }
+    }
+
+    private fun launchBackupFolderPicker() {
+        val testUri = TodayTestOverrides.pickedBackupFolderUriOverride?.invoke()
+        if (testUri != null) {
+            handlePickedBackupFolder(testUri)
+            return
+        }
+        backupFolderPicker.launch(null)
+    }
+
+    private fun handlePickedBackupFolder(uri: Uri) {
+        if (deleteAllStatusState?.blocksWork == true) return
+        BackupAndRestoreHost.handlePickedBackupFolder(
+            context = applicationContext,
+            storageDir = filesDir,
+            dbPath = currentBackupDbPath(),
+            uri = uri,
+            previousFolderUri = settingsSnapshotState?.backups?.folderUri,
+            tzId = TodayTestOverrides.currentTimeZoneId(),
+            use24h = resolveUse24HourClock(),
+            localeId = TodayTestOverrides.currentLocaleId(),
+            allowLocal = TodayTestOverrides.allowLocalBackupFileUris
+        )
+    }
+
+    private fun triggerBackUpNow() {
+        val folderUri = settingsSnapshotState?.backups?.folderUri
+        if (folderUri.isNullOrBlank()) return
+        BackupAndRestoreHost.startBackupFlow(
+            context = applicationContext,
+            storageDir = filesDir,
+            dbPath = currentBackupDbPath(),
+            folderUriString = folderUri,
+            tzId = TodayTestOverrides.currentTimeZoneId(),
+            use24h = resolveUse24HourClock(),
+            localeId = TodayTestOverrides.currentLocaleId(),
+            allowLocal = TodayTestOverrides.allowLocalBackupFileUris
+        )
+    }
+
+    private fun submitNewBackupPassword(passwordChars: CharArray) {
+        val saveFailedText = settingsSnapshotState?.backups?.passwordSaveFailed
+            ?: "Raavu couldn't lock the backup key in Android's keystore just now. Nothing was saved. Try again."
+        BackupAndRestoreHost.submitNewBackupPassword(
+            context = applicationContext,
+            storageDir = filesDir,
+            dbPath = currentBackupDbPath(),
+            fallbackFolderUri = settingsSnapshotState?.backups?.folderUri,
+            tzId = TodayTestOverrides.currentTimeZoneId(),
+            use24h = resolveUse24HourClock(),
+            localeId = TodayTestOverrides.currentLocaleId(),
+            allowLocal = TodayTestOverrides.allowLocalBackupFileUris,
+            saveFailedText = saveFailedText,
+            passwordChars = passwordChars
+        )
+    }
+
+    private fun submitReenterBackupPassword(passwordChars: CharArray) {
+        val wrongText = settingsSnapshotState?.backups?.passwordReenterWrong
+            ?: "That password doesn't match the backup password saved earlier. Try again, or choose a new password for future backups."
+        val saveFailedText = settingsSnapshotState?.backups?.passwordSaveFailed
+            ?: "Raavu couldn't lock the backup key in Android's keystore just now. Nothing was saved. Try again."
+        BackupAndRestoreHost.submitReenterBackupPassword(
+            context = applicationContext,
+            storageDir = filesDir,
+            dbPath = currentBackupDbPath(),
+            fallbackFolderUri = settingsSnapshotState?.backups?.folderUri,
+            tzId = TodayTestOverrides.currentTimeZoneId(),
+            use24h = resolveUse24HourClock(),
+            localeId = TodayTestOverrides.currentLocaleId(),
+            allowLocal = TodayTestOverrides.allowLocalBackupFileUris,
+            wrongText = wrongText,
+            saveFailedText = saveFailedText,
+            passwordChars = passwordChars
+        )
+    }
+
+    private fun stopBackupsNow() {
+        if (deleteAllStatusState?.blocksWork == true) return
+        BackupAndRestoreHost.stopBackupsNow(applicationContext, filesDir)
+    }
+
+    private fun resetDamagedBackupConfig() {
+        if (deleteAllStatusState?.blocksWork == true) return
+        BackupAndRestoreHost.resetDamagedBackupConfig(applicationContext, filesDir)
+    }
+
+    private fun launchRestoreFilePicker() {
+        val testUri = TodayTestOverrides.pickedRestoreFileUriOverride?.invoke()
+        if (testUri != null) {
+            handlePickedRestoreFile(testUri)
+            return
+        }
+        restoreFilePicker.launch(arrayOf("*/*"))
+    }
+
+    private fun handlePickedRestoreFile(uri: Uri) {
+        if (deleteAllStatusState?.blocksWork == true) return
+        BackupAndRestoreHost.handlePickedRestoreFile(
+            context = applicationContext,
+            storageDir = filesDir,
+            dbPath = currentBackupDbPath(),
+            uri = uri,
+            tzId = TodayTestOverrides.currentTimeZoneId(),
+            backupsWording = settingsSnapshotState?.backups
+        )
+    }
+
+    private fun submitRestorePassword(passwordChars: CharArray) {
+        BackupAndRestoreHost.submitRestorePassword(
+            storageDir = filesDir,
+            dbPath = currentBackupDbPath(),
+            tzId = TodayTestOverrides.currentTimeZoneId(),
+            passwordChars = passwordChars
+        )
     }
 
     private fun registerClockReceiver() {

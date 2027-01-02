@@ -37,6 +37,11 @@ interface PhoneKeyBackend {
      * Computes HMAC-SHA256 over [message] with [key].
      */
     fun hmacSha256(key: SecretKey, message: ByteArray): ByteArray
+
+    /**
+     * Deletes [alias] from the keystore if present (used by Delete all my data, Promise D8).
+     */
+    fun deleteKey(alias: String) {}
 }
 
 /**
@@ -66,6 +71,13 @@ class AndroidKeyStoreBackend : PhoneKeyBackend {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(key)
         return mac.doFinal(message)
+    }
+
+    override fun deleteKey(alias: String) {
+        val ks = loadKeyStore()
+        if (ks.containsAlias(alias)) {
+            ks.deleteEntry(alias)
+        }
     }
 
     companion object {
@@ -176,6 +188,22 @@ class AndroidKeyStoreIdentity(
         }
         derivedIdCache[canonical] = uuid
         return uuid
+    }
+
+    /**
+     * Deletes this app's phone-binding HMAC key from AndroidKeyStore and clears in-memory caches
+     * (Delete all my data, Promise D8). Returns `true` only when confirmed absent.
+     */
+    fun deleteForErase(): Boolean = synchronized(lock) {
+        cachedKey = null
+        cachedBindingTag = null
+        derivedIdCache.clear()
+        try {
+            backend.deleteKey(keyAlias)
+            !backend.containsKey(keyAlias)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     companion object {

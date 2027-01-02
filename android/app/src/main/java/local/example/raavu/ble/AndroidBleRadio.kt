@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothProfile
 import java.util.ArrayDeque
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -44,6 +45,15 @@ class AndroidBleRadio(
      * JVM tests run cleanly without Android framework mocks.
      */
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /**
+     * Wall clock + UTC offset (seconds) captured synchronously inside `onCharacteristicChanged`
+     * ahead of `radioExecutor` so packets arriving at 23:59:59 keep their real arrival date even
+     * if the executor queue lags across midnight (#269 point 2).
+     */
+    private val wallClockProvider: () -> Pair<Long, Int> = {
+        val nowMs = System.currentTimeMillis()
+        nowMs to (TimeZone.getDefault().getOffset(nowMs) / 1000)
+    },
     private val radioExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "raavu-ble-radio").apply { isDaemon = true }
     }
@@ -296,13 +306,20 @@ class AndroidBleRadio(
             }
 
             override fun onCharacteristicChanged(characteristicUuid: UUID, value: ByteArray) {
+                val (receivedAtUnixMs, utcOffsetSeconds) = wallClockProvider()
                 val accept = synchronized(gattLock) {
                     activeConnGen == connGen && !writesBlocked
                 }
                 if (!accept) return
                 val copy = value.copyOf()
                 radioExecutor.execute {
-                    handleCharacteristicChangedOnExecutor(connGen, characteristicUuid, copy)
+                    handleCharacteristicChangedOnExecutor(
+                        connGen,
+                        characteristicUuid,
+                        copy,
+                        receivedAtUnixMs,
+                        utcOffsetSeconds
+                    )
                 }
             }
         }
@@ -880,7 +897,13 @@ class AndroidBleRadio(
         callback?.onWriteCompleted(connGen, completedOpId, err)
     }
 
-    private fun handleCharacteristicChangedOnExecutor(connGen: Long, characteristicUuid: UUID, value: ByteArray) {
+    private fun handleCharacteristicChangedOnExecutor(
+        connGen: Long,
+        characteristicUuid: UUID,
+        value: ByteArray,
+        receivedAtUnixMs: Long,
+        utcOffsetSeconds: Int
+    ) {
         val active = synchronized(gattLock) {
             activeConnGen == connGen && isConnected
         }
@@ -890,7 +913,7 @@ class AndroidBleRadio(
             V2_NOTIFY_UUID -> CHANNEL_V2
             else -> return
         }
-        callback?.onPacket(connGen, channel, value)
+        callback?.onPacket(connGen, channel, value, receivedAtUnixMs, utcOffsetSeconds)
     }
 
     private fun handleConnectWatchdogOnExecutor(connGen: Long) {

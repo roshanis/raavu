@@ -109,6 +109,9 @@ public protocol RingLink: AnyObject, Sendable {
     /// Disconnect and return notifications still waiting when the queue closes.
     func disconnectAndDrain() async -> [RingLinkEvent]
 
+    /// Disconnect, drain waiting notifications, and report whether the disconnect finished cleanly.
+    func disconnectAndDrainResult() async -> LinkDrain
+
     /// Ends the connection, also when it is half set up. Safe to call more than once.
     func disconnect() async
 
@@ -131,10 +134,27 @@ public struct RingArrival: Sendable {
     }
 }
 
+/// Result of disconnecting and draining queued events. `completed` is false when the disconnect wait
+/// timed out or the connection was cut short without finishing the drain, so late packets (such as a
+/// delayed `0x81` clock rejection) could still have been on the way.
+public struct LinkDrain: Sendable, Equatable {
+    public var events: [RingLinkEvent]
+    public var completed: Bool
+
+    public init(events: [RingLinkEvent], completed: Bool = true) {
+        self.events = events
+        self.completed = completed
+    }
+}
+
 extension RingLink {
     public func disconnectAndDrain() async -> [RingLinkEvent] {
         await disconnect()
         return []
+    }
+
+    public func disconnectAndDrainResult() async -> LinkDrain {
+        LinkDrain(events: await disconnectAndDrain(), completed: true)
     }
 
     /// For a link that keeps no arrival times.

@@ -95,6 +95,7 @@ fun RingTabScreen(
     onCancelChoosing: () -> Unit,
     onSetLoggingPreferences: (Int?, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
     onTurnOnLogging: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalRaavuColors.current
@@ -129,8 +130,8 @@ fun RingTabScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(colors.page.copy(alpha = 0.94f))
-                        .padding(horizontal = RaavuSpace.l, vertical = RaavuSpace.m),
-                    horizontalArrangement = Arrangement.Center,
+                        .padding(horizontal = RaavuSpace.l, vertical = RaavuSpace.s),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -138,6 +139,20 @@ fun RingTabScreen(
                         style = RaavuType.moduleTitle,
                         color = colors.inkPrimary
                     )
+                    Row(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(RaavuRadius.inner))
+                            .clickable(role = Role.Button, onClick = onOpenSettings)
+                            .padding(horizontal = RaavuSpace.s, vertical = RaavuSpace.xs)
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("ring_sticky_settings_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RaavuSymbol(name = "gearshape", tint = colors.inkPrimary, size = 18.dp)
+                        Text(text = "Settings", style = RaavuType.body, color = colors.inkPrimary)
+                    }
                 }
                 RaavuHairline()
             }
@@ -160,15 +175,41 @@ fun RingTabScreen(
                             .testTag("ring_list"),
                         verticalArrangement = Arrangement.spacedBy(RaavuSpace.l)
                     ) {
-                        Text(
-                            text = stringResource(R.string.ring_section_title),
-                            style = RaavuType.pageTitle,
-                            color = colors.inkPrimary,
+                        Row(
                             modifier = Modifier
-                                .padding(horizontal = 4.dp)
-                                .semantics { heading() }
-                                .testTag("ring_header_title")
-                        )
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ring_section_title),
+                                style = RaavuType.pageTitle,
+                                color = colors.inkPrimary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { heading() }
+                                    .testTag("ring_header_title")
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(RaavuRadius.inner))
+                                    .clickable(role = Role.Button, onClick = onOpenSettings)
+                                    .padding(horizontal = RaavuSpace.s, vertical = RaavuSpace.xs)
+                                    .semantics(mergeDescendants = true) {}
+                                    .testTag("ring_settings_button"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                RaavuSymbol(name = "gearshape", tint = colors.inkPrimary, size = 20.dp)
+                                Text(
+                                    text = "Settings",
+                                    style = RaavuType.body.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.inkPrimary
+                                )
+                            }
+                        }
 
                         if (SyncModeSupport.IS_TEST_MODE_AVAILABLE) {
                             DashCard {

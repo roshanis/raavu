@@ -430,13 +430,21 @@ public actor SyncEngine {
     private func closeLink(_ state: RunState) async {
         if state.requestsOverAt == nil { state.requestsOverAt = clock.elapsed }
         report(.disconnecting, state)
-        let tail = await link.disconnectAndDrain()
+        let drain = await link.disconnectAndDrainResult()
         state.disconnected = true
         guard state.clockWrite != nil else { return }
-        for event in tail {
+        for event in drain.events {
             if case .uart(let bytes) = event, let packet = try? RingPacket(validating: bytes) {
                 _ = lateClockRejection(packet, state: state)
             }
+        }
+        if !drain.completed,
+           state.clockWrite?.outcome == .silent || state.clockWrite?.outcome == .acknowledgedOpen {
+            // The disconnect drain timed out or was cut short, so a late 0x81 clock rejection may
+            // still have been on the way: keep the clock uncertain rather than trusting it.
+            settleClockWrite(.unconfirmed, state: state)
+            invalidate(state)
+            return
         }
         if state.clockWrite?.outcome == .silent, state.closingBatteryReceived {
             settleClockWrite(.sent, state: state)

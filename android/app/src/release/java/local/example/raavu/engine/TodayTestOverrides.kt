@@ -9,6 +9,7 @@ import java.util.TimeZone
  */
 object TodayTestOverrides {
     const val autoSampleEnabled: Boolean = false
+    val installedBuildOverride: String? = null
     val use24HourClockOverride: Boolean? = null
     val useImperialUnitsOverride: Boolean? = null
     const val alwaysOpenCards: Boolean = false
@@ -16,7 +17,19 @@ object TodayTestOverrides {
     val dbPathOverride: String? = null
     val initialDayOverride: String? = null
     const val loadDelayMs: Long = 0L
+    const val settingsWriteDelayMs: Long = 0L
+    const val sleepTimesWriteDelayMs: Long = 0L
+    const val backupDelayMs: Long = 0L
+    const val restoreDelayMs: Long = 0L
     val onStartupBeforeUiCallback: (() -> Unit)? = null
+    val onBeforeRestoreStateCallback: (() -> Unit)? = null
+    val deviceSecureOverride: Boolean? = null
+    val deviceLockPromptOverride: ((title: String, subtitle: String) -> Boolean)? = null
+    val deviceLockOutcomeOverride: ((title: String, subtitle: String) -> Int)? = null
+    const val allowLocalBackupFileUris: Boolean = false
+    val pickedBackupFolderUriOverride: (() -> android.net.Uri?)? = null
+    val pickedRestoreFileUriOverride: (() -> android.net.Uri?)? = null
+    val closeAppOverride: (() -> Unit)? = null
 
     fun consumeFailTempDirOnce(): Boolean = false
 

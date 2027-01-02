@@ -53,7 +53,7 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
 
     private struct InFlightWrite {
         let opID: Int64
-        let waitsForCallback: Bool
+        var waitsForCallback: Bool
         let expectedV2Type: UInt8?
         var v2HeaderScratch: [UInt8] = []
         var receivedMatchingV2Reply: Bool = false
@@ -117,6 +117,7 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
     private var sawContradiction = false
     private var search: PinnedSearch?
     private var reachedPinnedRing = false
+    private var abortedWithoutDrain = false
     private var events: [RingArrival] = []
     private var _systemHoldDelay: Duration
     private var _bondedScanWindow: Duration
@@ -571,10 +572,11 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
                 shot.resume(.success(()))
             }
         } cleanup: {
+            // Do not clear `activeWrite` or resume `.ready` while Android's GATT write may still
+            // be in flight on the radio; only detach the cancelled waiter so a second caller
+            // cannot ask `onlyIf` before the radio callback, timeout, or disconnect completes.
             if let opID = startedOpID.get(), self.activeWrite?.opID == opID {
-                self.activeWrite?.timer?.cancel()
-                self.activeWrite = nil
-                self.resume(.ready, .success(()))
+                self.activeWrite?.waitsForCallback = false
             }
         }
         return sent.isSent
@@ -603,53 +605,67 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
     }
 
     public func disconnect() async {
-        _ = await disconnectAndDrain()
+        _ = await disconnectAndDrainResult()
     }
 
     public func disconnectAndDrain() async -> [RingLinkEvent] {
-        _ = try? await waits.perform(
-            timeout: _disconnectTimeout,
-            onTimeout: .success(()),
-            cancellable: false
-        ) { (shot: OneShot<Void>) in
-            self.stopActiveScanLocked()
-            self.scanningForPin = nil
-            self.scanOnlyMode = false
-            self.isDiscovered = false
-            self.activeWrite?.timer?.cancel()
-            self.activeWrite = nil
-            self.failWaitersForDisconnectLocked(reason: nil)
+        await disconnectAndDrainResult().events
+    }
 
-            guard let gen = self.activeConnGen else {
+    public func disconnectAndDrainResult() async -> LinkDrain {
+        let waitCompleted: Bool
+        do {
+            try await waits.perform(
+                timeout: _disconnectTimeout,
+                onTimeout: .failure(RingLinkError.notConnected),
+                cancellable: false
+            ) { (shot: OneShot<Void>) in
+                self.stopActiveScanLocked()
+                self.scanningForPin = nil
+                self.scanOnlyMode = false
+                self.isDiscovered = false
+                self.activeWrite?.timer?.cancel()
+                self.activeWrite = nil
+                self.failWaitersForDisconnectLocked(reason: nil)
+
+                guard let gen = self.activeConnGen else {
+                    self.isConnected = false
+                    shot.resume(.success(()))
+                    return
+                }
+                self.waits.park(shot, in: .disconnect)
+                self.radio.disconnect(connGen: gen)
+            } cleanup: {
+                // Timeout waiting for disconnect callback: drop generation so any late callback is ignored.
+                self.activeConnGen = nil
                 self.isConnected = false
-                shot.resume(.success(()))
-                return
+                self.isDiscovered = false
+                self.activeWrite?.timer?.cancel()
+                self.activeWrite = nil
             }
-            self.waits.park(shot, in: .disconnect)
-            self.radio.disconnect(connGen: gen)
-        } cleanup: {
-            // Timeout waiting for disconnect callback: drop generation so any late callback is ignored.
-            self.activeConnGen = nil
-            self.isConnected = false
-            self.isDiscovered = false
-            self.activeWrite?.timer?.cancel()
-            self.activeWrite = nil
+            waitCompleted = true
+        } catch {
+            waitCompleted = false
         }
 
         return waits.sync {
+            let drainedCleanly = waitCompleted && !self.abortedWithoutDrain
+            self.abortedWithoutDrain = false
             self.activeConnGen = nil
             self.isConnected = false
             self.isDiscovered = false
             self.activeWrite?.timer?.cancel()
             self.activeWrite = nil
             defer { self.events.removeAll() }
-            return self.events.map(\.event)
+            return LinkDrain(events: self.events.map(\.event), completed: drainedCleanly)
         }
     }
 
     /// Synchronous disconnect helper (e.g., when cancelling or forgetting a ring).
-    /// When `disconnectAndDrain()` is already waiting for the connection to finish disconnecting
+    /// When `disconnectAndDrainResult()` is already waiting for the connection to finish disconnecting
     /// and draining late packets (such as `0x81`), leave the in-progress disconnect untouched.
+    /// If tearing down an active connection before `disconnectAndDrainResult()` ran, mark
+    /// `abortedWithoutDrain = true` so `SyncEngine.closeLink` keeps any pending clock write uncertain (#269 pt 3).
     public func cancelConnectionNow() {
         waits.sync {
             stopActiveScanLocked()
@@ -659,6 +675,7 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
                 return
             }
             if let gen = activeConnGen {
+                abortedWithoutDrain = true
                 activeConnGen = nil
                 radio.disconnect(connGen: gen)
             }
@@ -702,9 +719,26 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
     }
 
     /// Captures the arrival timestamp synchronously on receipt (before any queue delay) so
-    /// packets crossing midnight keep their real arrival time (Point 4).
-    public func handlePacket(connGen: Int64, channel: RadioPacketChannel, bytes: [UInt8]) {
-        let arrivedAt = readArrivalClock()
+    /// packets crossing midnight keep their real arrival time (#269 point 2). When Kotlin supplies
+    /// `receivedAtUnixMs >= 0` captured inside `onCharacteristicChanged` ahead of `radioExecutor`,
+    /// use that exact receipt instant and UTC offset; otherwise fall back to `readArrivalClock()`.
+    public func handlePacket(
+        connGen: Int64,
+        channel: RadioPacketChannel,
+        bytes: [UInt8],
+        receivedAtUnixMs: Int64 = -1,
+        utcOffsetSeconds: Int = 0
+    ) {
+        let arrivedAt: PhoneTime?
+        if receivedAtUnixMs >= 0,
+           let wall = WallSecond(
+               instant: Date(timeIntervalSince1970: Double(receivedAtUnixMs) / 1000.0),
+               secondsFromGMT: utcOffsetSeconds
+           ) {
+            arrivedAt = PhoneTime(wall: wall, offsetSeconds: utcOffsetSeconds)
+        } else {
+            arrivedAt = readArrivalClock()
+        }
         queue.async {
             guard connGen == self.activeConnGen, self.isConnected else { return }
             if channel == .v2 {
@@ -1000,6 +1034,7 @@ public final class AndroidRingLink: RingLink, @unchecked Sendable {
         stopActiveScanLocked()
         scanningForPin = nil
         scanOnlyMode = false
+        abortedWithoutDrain = false
         events.removeAll()
         isDiscovered = false
         activeWrite?.timer?.cancel()

@@ -140,6 +140,7 @@ class PrivacyManifestContractTest {
                 android:name="android.permission.BLUETOOTH_SCAN"
                 android:usesPermissionFlags="neverForLocation" />
             <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+            <uses-permission android:name="android.permission.USE_BIOMETRIC" />
             <application
                 android:allowBackup="false"
                 android:dataExtractionRules="@xml/data_extraction_rules"
@@ -471,6 +472,23 @@ class PrivacyManifestContractTest {
             )
         }
         ReleaseArtifactVerifier.verifyManifestAndBackupRules(explicitFalse, resXmlDir())
+
+        // USE_BIOMETRIC is allowed for platform BiometricPrompt, while deprecated USE_FINGERPRINT is rejected.
+        assertTrue(
+            "Expected merged release manifest to declare USE_BIOMETRIC",
+            baseXml.contains("android.permission.USE_BIOMETRIC")
+        )
+        val withFingerprint = tempFolder.newFile("fingerprint-manifest.xml").apply {
+            writeText(
+                baseXml.replace(
+                    "<application",
+                    "<uses-permission android:name=\"android.permission.USE_FINGERPRINT\" />\n    <application"
+                )
+            )
+        }
+        assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyManifestAndBackupRules(withFingerprint, resXmlDir())
+        }
     }
 
     @Test
@@ -705,7 +723,7 @@ class PrivacyManifestContractTest {
 
         // Omitting each required Release export individually must fail the JNI export check.
         val allAllowed = ReleaseArtifactVerifier.ALLOWED_RELEASE_JNI_EXPORTS.sorted()
-        assertEquals("Expected exact 18 Release JNI exports", 18, allAllowed.size)
+        assertEquals("Expected exact 30 Release JNI exports", 30, allAllowed.size)
         for (omitted in allAllowed) {
             val remaining = allAllowed.filter { it != omitted }
             val missingNm = makeFakeLlvmNm(
@@ -719,6 +737,19 @@ class PrivacyManifestContractTest {
                 missingErr.message!!.contains("JNI exports mismatch")
             )
         }
+
+        // Debug-only Delete All step hook must also be rejected if leaked into Release.
+        val stepHookNm = makeFakeLlvmNm(
+            allAllowed.mapIndexed { idx, sym -> "000000000001%04x T %s".format(idx, sym) } +
+                "0000000000020400 T Java_local_example_raavu_engine_DebugNativeEngine_nativeSetDeleteAllStepHook"
+        )
+        val stepHookErr = assertThrows(IllegalStateException::class.java) {
+            ReleaseArtifactVerifier.verifyNativeLibrary(dummySo, stepHookNm)
+        }
+        assertTrue(
+            "Expected debug step hook export rejection: ${stepHookErr.message}",
+            stepHookErr.message!!.contains("DebugNativeEngine") || stepHookErr.message!!.contains("nativeSetDeleteAllStepHook")
+        )
     }
 
     @Test

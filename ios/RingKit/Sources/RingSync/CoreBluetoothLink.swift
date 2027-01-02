@@ -520,30 +520,40 @@ public final class CoreBluetoothLink: NSObject, RingSignalReading, @unchecked Se
     /// that was just cancelled (the background time ran out), and the link must still ask the system to
     /// drop the connection, then wait up to 5 s, on its own timer, for the system to confirm. When
     /// Bluetooth is not on, there is no connection to wait for: the request is sent as soon as it is on.
-    public func disconnect() async { _ = await disconnectAndDrain() }
+    public func disconnect() async { _ = await disconnectAndDrainResult() }
 
     public func disconnectAndDrain() async -> [RingLinkEvent] {
-        _ = try? await waits.perform(timeout: .seconds(5), onTimeout: .success(()), cancellable: false) {
-            (shot: OneShot<Void>) in
-            self.stopEverything()
-            guard let peripheral = self.peripheral, peripheral.state != .disconnected else {
-                shot.resume(.success(()))
-                return
+        await disconnectAndDrainResult().events
+    }
+
+    public func disconnectAndDrainResult() async -> LinkDrain {
+        let completed: Bool
+        do {
+            try await waits.perform(timeout: .seconds(5), onTimeout: .failure(RingLinkError.notConnected), cancellable: false) {
+                (shot: OneShot<Void>) in
+                self.stopEverything()
+                guard let peripheral = self.peripheral, peripheral.state != .disconnected else {
+                    shot.resume(.success(()))
+                    return
+                }
+                guard self.central.state == .poweredOn else {
+                    self.cancelOrDefer(peripheral)
+                    shot.resume(.failure(RingLinkError.notConnected))
+                    return
+                }
+                self.waits.park(shot, in: .disconnect)
+                self.central.cancelPeripheralConnection(peripheral)
             }
-            guard self.central.state == .poweredOn else {
-                self.cancelOrDefer(peripheral)
-                shot.resume(.success(()))
-                return
-            }
-            self.waits.park(shot, in: .disconnect)
-            self.central.cancelPeripheralConnection(peripheral)
+            completed = true
+        } catch {
+            completed = false
         }
         return waits.sync {
             characteristics.removeAll()
             pendingServiceUUIDs.removeAll()
             pendingNotifyUUIDs.removeAll()
             defer { events.removeAll() }
-            return events.map(\.event)
+            return LinkDrain(events: events.map(\.event), completed: completed)
         }
     }
 

@@ -133,17 +133,32 @@ class TrendsAndRingEmulatorTest {
         tempArtifacts.clear()
     }
 
-    private fun cleanupDefaultSyncFiles(context: Context) {
+    private fun cleanupDefaultSyncFiles(context: Context, markSetupComplete: Boolean = true) {
         val syncDb = SampleDataSupport.syncDatabaseFile(context)
         listOf(
             syncDb,
             File("${syncDb.absolutePath}-wal"),
             File("${syncDb.absolutePath}-shm"),
-            File(context.filesDir, "raavu-sync-state.json")
+            File(context.filesDir, "raavu-sync-state.json"),
+            File(context.filesDir, "raavu-settings.json"),
+            File(context.filesDir, "raavu-settings.json.damaged"),
+            File(context.filesDir, "raavu-privacy-on"),
+            File(context.filesDir, "sleep-times.json"),
+            File(context.filesDir, "score-revision.json")
         ).forEach { it.delete() }
         RaavuSyncHost.resetAndReconfigure(context)
         RaavuSyncHost.engineClient.setPretendRingMode(enabled = false, fastPace = false)
         RaavuSyncHost.engineClient.resetPretendRing()
+        if (markSetupComplete) {
+            RaavuSyncHost.engineClient.updateSettings(
+                context.filesDir.absolutePath,
+                """{"action":"finish_setup"}"""
+            )
+            RaavuSyncHost.engineClient.updateSettings(
+                context.filesDir.absolutePath,
+                """{"action":"note_features_seen"}"""
+            )
+        }
     }
 
     private fun runShellCommand(command: String): String {
@@ -1171,11 +1186,21 @@ class TrendsAndRingEmulatorTest {
         val worksId = RaavuSyncHost.latestStatus!!.candidates.first { it.displayName.contains("(works)") }.peripheralId
         RaavuSyncHost.chooseRing(worksId, confirmed = false)
         val firstSyncDeadline = System.currentTimeMillis() + 20_000L
-        while (System.currentTimeMillis() < firstSyncDeadline &&
-            (RaavuSyncHost.latestStatus?.hasRing != true || RaavuSyncHost.latestStatus?.isSyncing == true || RaavuSyncHost.latestStatus?.isFinding == true)
-        ) {
+        while (System.currentTimeMillis() < firstSyncDeadline) {
+            val st = RaavuSyncHost.latestStatus
+            // Wait for the chained first sync to actually finish (not the intermediate readySnap
+            // emitted right before firstSync starts, where hasRing==true && !isSyncing && lastSync==null).
+            if (st != null && st.hasRing && !st.isSyncing && !st.isFinding && st.lastSync != null && st.hasData) {
+                break
+            }
             Thread.sleep(30L)
         }
+        val afterFirstSync = RaavuSyncHost.latestStatus
+        assertTrue(
+            "Expected initial pretend first sync to finish with readings before seeding 42% battery, got $afterFirstSync",
+            afterFirstSync != null && afterFirstSync.hasRing && !afterFirstSync.isSyncing &&
+                afterFirstSync.lastSync != null && afterFirstSync.hasData
+        )
 
         // Replace battery_log with a single older 42% reading (1 hour ago in device timezone) and
         // reopen the store so Trends initially loads 42% while the next sync writes the pretend

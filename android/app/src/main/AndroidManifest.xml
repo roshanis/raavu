@@ -2,17 +2,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Privacy: no INTERNET permission and no analytics, crash reporting, or location permissions. -->
+    <!-- Privacy: no INTERNET permission and no analytics, crash reporting, location, or storage permissions. -->
     <!-- Android 12+ (minSdk 31) Bluetooth permissions only; neverForLocation keeps location off. -->
     <uses-permission
         android:name="android.permission.BLUETOOTH_SCAN"
         android:usesPermissionFlags="neverForLocation" />
     <uses-permission
         android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Normal permission (no runtime prompt) required by Android's platform BiometricPrompt.authenticate
+         when confirming Restore from a backup or Delete all my data on a phone with a screen lock. -->
+    <uses-permission
+        android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- AndroidX Core adds a signature-level permission for ContextCompat.registerReceiver on API < 33.
          Raavu calls platform Context.registerReceiver directly and never uses ContextCompat's fallback,
-         so remove it to keep the merged manifest strictly on the two Bluetooth permissions. -->
+         so remove it to keep the merged manifest strictly on Bluetooth and screen-lock confirmation permissions. -->
     <permission
         android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
         tools:node="remove" />

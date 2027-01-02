@@ -1902,4 +1902,50 @@ final class SyncEngineTests: XCTestCase {
         let fractions = stages.map(\.fractionComplete)
         XCTAssertEqual(fractions, fractions.sorted())
     }
+
+    /// Leftover #13: disconnecting during settings read-back must still publish the read-backs
+    /// that already arrived and report only the unverified writes in `settingsDrift`.
+    func testDisconnectDuringSettingsReadBackKeepsConfirmedChangesAndMarksRemainingAsDrift() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.settings = [
+            .heartRate(enabled: true, intervalMinutes: 30),
+            .spo2(enabled: true),
+            .stress(enabled: true),
+            .hrv(enabled: true),
+            .temperature(enabled: true),
+        ]
+        let profile = try SettingsProfile([
+            .heartRate(enabled: true, intervalMinutes: 5),
+            .spo2(enabled: false),
+            .stress(enabled: false),
+            .hrv(enabled: true),
+            .temperature(enabled: true),
+        ])
+        // First read of stress succeeds (initial read); second read of stress (verification read-back) drops link.
+        h.fake.script(.settingsRead(.stress), [.uart(SyntheticRing.settingsRead(.stress(enabled: true)))])
+        h.fake.script(.settingsRead(.stress), [.disconnect("dropped_mid_verify")])
+
+        let result = await h.run(SyncOptions(settingsProfile: profile))
+        XCTAssertEqual(result.outcome, .failed)
+        XCTAssertTrue(result.settings.contains(.heartRate(enabled: true, intervalMinutes: 5)),
+                      "Confirmed HR read-back must be published even when a later read-back disconnects")
+        XCTAssertTrue(result.settings.contains(.spo2(enabled: false)),
+                      "Confirmed SpO2 read-back must be published even when a later read-back disconnects")
+        XCTAssertEqual(result.settingsDrift, [.stress(enabled: false)],
+                       "Only the unverified stress change should remain in settingsDrift")
+    }
+
+    /// Issue #269 point 1: when disconnectAndDrain times out (a late 0x81 could still be queued),
+    /// the silent clock write must stay uncertain rather than being promoted to `.sent`.
+    func testTimedOutDisconnectDrainKeepsSilentClockWriteUncertain() async throws {
+        let h = try SyncHarness(build: .owner, marker: .owner)
+        h.fake.disconnectDrainTimesOut = true
+        let result = await h.run(SyncOptions(scope: .full, setClock: true))
+        XCTAssertEqual(result.outcome, .complete)
+        let write = try XCTUnwrap(result.clockWrite)
+        XCTAssertEqual(write.outcome, .unconfirmed,
+                       "A timed-out disconnect drain must never promote a silent clock write to .sent")
+        XCTAssertFalse(write.kept.sure)
+        XCTAssertFalse(write.kept.took)
+    }
 }

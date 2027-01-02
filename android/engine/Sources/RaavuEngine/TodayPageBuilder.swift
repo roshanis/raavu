@@ -23,6 +23,7 @@ public enum TodayPageBuilder {
     /// Strictly a leaf lock: never acquire `AndroidSyncController.lock` while holding `formatLock`.
     internal static let formatLock = NSLock()
     private static let generationLock = NSLock()
+    private static let revisionLock = NSLock()
     private static var generationCounter: Int64 = 0
 
     /// Allowed 0.7.5 Today card slots (omits left-out check-in, experiments, daily timeline, and tags).
@@ -115,10 +116,16 @@ public enum TodayPageBuilder {
         alwaysOpen: Bool,
         sameOrderAllDay: Bool = false,
         localeID: String = "",
-        liveController: AndroidSyncController? = nil
+        isSampleData: Bool = false,
+        installedBuild: String = "",
+        liveController: AndroidSyncController? = nil,
+        afterHistoryRead: ((Int) -> Void)? = nil
     ) -> EngineEnvelope<TodayPageSnapshot> {
         guard !storageDir.utf8.contains(0), !dbPath.utf8.contains(0) else {
             return .failure(code: "invalid_path", message: "Path contains an embedded NUL byte.")
+        }
+        guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+            return .failure(code: "deleting", message: AndroidWording.deleteAllWorking)
         }
         let trimmedStorage = storageDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDB = dbPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -144,7 +151,13 @@ public enum TodayPageBuilder {
         let momentNow = momentNowUnixSeconds > 0
             ? Date(timeIntervalSince1970: TimeInterval(momentNowUnixSeconds))
             : now
-        let units: UnitSystem = useImperialUnits ? .imperial : .metric
+        let settingsFileState = AndroidSettingsStore.read(storageDir: trimmedStorage)
+        let appSettings = settingsFileState.effectiveSettings
+        let units: UnitSystem = appSettings.effectiveUnits(phoneUseImperial: useImperialUnits)
+        let look: AmbientLook.Look = appSettings.resolvedLook
+        let effectiveAlwaysOpen = alwaysOpen || !appSettings.foldCards
+        let effectiveSameOrder = sameOrderAllDay || appSettings.sameOrderAllDay
+        let effectiveOwnSleepNeed = appSettings.ownSleepNeedMinutes
         let locale = AndroidWording.resolveLocale(localeID)
 
         // Sample sync context and history together, retrying if the live controller's dataGeneration
@@ -161,6 +174,40 @@ public enum TodayPageBuilder {
         }
 
         syncContext = readContext()
+
+        // Privacy mode (Promise P2): omit all scores, readings, moments, tints, and explainers.
+        if DisplayPreferences.privacyCover(enabled: appSettings.privacyMode) != nil {
+            let cover = settingsFileState.privacyCoverPayload()
+            let privacyBattery = RingBatteryBuilder.fetch(
+                storageDir: trimmedStorage,
+                dbPath: trimmedDB,
+                timeZoneID: timeZoneID,
+                nowUnixSeconds: nowUnixSeconds,
+                use24HourClock: use24HourClock,
+                localeID: localeID,
+                liveController: liveController
+            ).data
+            return .success(buildEmptySnapshot(
+                emptyState: "privacy_mode",
+                emptyTitle: "Today",
+                emptyMessage: cover.detail,
+                emptyDetail: nil,
+                emptySpinning: false,
+                emptyActionLabel: nil,
+                emptySecondaryActionLabel: nil,
+                privacyCover: cover,
+                compactDashboard: appSettings.compactDashboard,
+                now: now,
+                timeZone: timeZone,
+                use24HourClock: use24HourClock,
+                locale: locale,
+                lastSync: syncContext.lastSync,
+                syncProblemText: nil,
+                ringBattery: privacyBattery,
+                includeExplainers: false,
+                includeFooter: false
+            ))
+        }
 
         // If the state store itself was written by a newer version, surface that immediately.
         if syncContext.stateErrorCode == "newer_format" {
@@ -182,35 +229,37 @@ public enum TodayPageBuilder {
             ))
         }
 
-        // Read database history (through live WAL actor when synced DB matches, else standalone).
+        // Read database history paired with the `SyncContext` (and `PageData`) captured BEFORE the
+        // read started. If `dataGeneration` advances mid-read, retry from a fresh pre-read context
+        // (up to 3 attempts), and never overwrite `syncContext` after a read without re-reading the
+        // rows: a newer sync's `stepsReadAt` must never judge an older page read (`PageData.stepsAsOf`).
         do {
             for attempt in 0..<3 {
-                if attempt > 0 {
-                    syncContext = readContext()
-                }
+                let attemptContext = (attempt == 0) ? syncContext : readContext()
                 if useLive, let liveController {
                     let read = try liveController.readTodayHistorySync(
                         requestedDay: requestedDay,
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince,
-                        ownSleepNeed: nil
+                        batterySince: attemptContext.batterySince,
+                        ownSleepNeed: effectiveOwnSleepNeed
                     )
+                    afterHistoryRead?(attempt)
                     let genAfter = liveController.currentDataGeneration()
+                    syncContext = attemptContext
                     historyData = read
-                    if genAfter == syncContext.dataGeneration {
+                    if genAfter == attemptContext.dataGeneration {
                         break
                     }
-                    // Generation changed during read; refresh syncContext so read time matches rows.
-                    syncContext = liveController.todaySyncContext()
                 } else {
+                    syncContext = attemptContext
                     historyData = try readStandaloneHistory(
                         dbPath: trimmedDB,
                         requestedDay: requestedDay,
                         now: now,
                         timeZone: timeZone,
-                        batterySince: syncContext.batterySince,
-                        ownSleepNeed: nil
+                        batterySince: attemptContext.batterySince,
+                        ownSleepNeed: effectiveOwnSleepNeed
                     )
                     break
                 }
@@ -299,15 +348,19 @@ public enum TodayPageBuilder {
             let emptyMessage = FirstSetup.firstDay(hasRing: syncContext.hasRing, sync: firstSync)
             let stateKey: String
             let actionLabel: String?
+            let secondaryActionLabel: String?
             if !syncContext.hasRing {
                 stateKey = "no_ring"
                 actionLabel = FirstSetup.haveRing
+                secondaryActionLabel = ExampleMorning.open
             } else if syncContext.isSyncing {
                 stateKey = "first_sync_running"
                 actionLabel = nil
+                secondaryActionLabel = nil
             } else {
                 stateKey = "no_data_yet"
                 actionLabel = nil
+                secondaryActionLabel = nil
             }
             let emptyRingBattery = formatLock.withLock {
                 let previousStyle = ClockText.style
@@ -328,6 +381,8 @@ public enum TodayPageBuilder {
                 emptyDetail: syncContext.isSyncing ? syncContext.syncStageLabel : nil,
                 emptySpinning: syncContext.isSyncing,
                 emptyActionLabel: actionLabel,
+                emptySecondaryActionLabel: secondaryActionLabel,
+                compactDashboard: appSettings.compactDashboard,
                 now: now,
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
@@ -338,13 +393,32 @@ public enum TodayPageBuilder {
             ))
         }
 
+        // Record & look up score revisions beside ring.db (strictly outside formatLock, skipping
+        // sample data and in-flight syncs, mirroring DashboardModel.swift:153-187).
+        let activeRevision: ScoreRevision? = resolveScoreRevision(
+            dbPath: trimmedDB,
+            data: historyData,
+            now: now,
+            timeZone: timeZone,
+            isSampleData: isSampleData,
+            isSyncing: syncContext.isSyncing,
+            installedBuild: installedBuild
+        )
+
+        let pageData = PageData(
+            version: syncContext.dataGeneration,
+            stepsReadAt: historyData.inFlightStepsReadAt ?? syncContext.syncLog.stepsReadAt
+        )
+
         return .success(formatLock.withLock {
             let previousStyle = ClockText.style
             ClockText.style = use24HourClock ? .hours24 : .hours12
             defer { ClockText.style = previousStyle }
             return assemblePage(
                 data: historyData,
+                pageData: pageData,
                 sync: syncContext,
+                settings: appSettings,
                 now: now,
                 momentNow: momentNow,
                 heldNeedMinutes: heldNeedMinutes,
@@ -352,9 +426,11 @@ public enum TodayPageBuilder {
                 timeZone: timeZone,
                 use24HourClock: use24HourClock,
                 units: units,
+                look: look,
                 locale: locale,
-                alwaysOpen: alwaysOpen,
-                sameOrderAllDay: sameOrderAllDay
+                alwaysOpen: effectiveAlwaysOpen,
+                sameOrderAllDay: effectiveSameOrder,
+                scoreRevision: activeRevision
             )
         })
     }
@@ -438,18 +514,71 @@ public enum TodayPageBuilder {
         EngineBridge.dbLock.lock()
         defer { EngineBridge.dbLock.unlock() }
 
-        let history = try RingHistory(path: dbPath)
-        // Mirror PhoneRingStore.open(): load corrected sleep times (lines 70-79, 156) and try WAL.
-        history.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: dbPath)
-        _ = try? history.database.enableWAL()
-        return try AndroidRingStore.extractTodayData(
-            from: history,
-            requestedDay: requestedDay,
-            now: now,
-            timeZone: timeZone,
-            batterySince: batterySince,
-            ownSleepNeed: ownSleepNeed
-        )
+        return try AndroidDataGateBarrier.withAccess {
+            let history = try RingHistory(path: dbPath)
+            // Mirror PhoneRingStore.open(): load corrected sleep times (lines 70-79, 156) and try WAL.
+            history.sleepTimes = AndroidRingStore.loadSleepTimes(besideDatabase: dbPath)
+            _ = try? history.database.enableWAL()
+            return try AndroidRingStore.extractTodayData(
+                from: history,
+                requestedDay: requestedDay,
+                now: now,
+                timeZone: timeZone,
+                batterySince: batterySince,
+                ownSleepNeed: ownSleepNeed
+            )
+        }
+    }
+
+    // MARK: - Score revisions (`score-revisions.json` beside `ring.db`)
+
+    private static func resolveScoreRevision(
+        dbPath: String,
+        data: TodayHistoryData,
+        now: Date,
+        timeZone: TimeZone,
+        isSampleData: Bool,
+        isSyncing: Bool,
+        installedBuild: String
+    ) -> ScoreRevision? {
+        guard !isSampleData else { return nil }
+        let url = URL(fileURLWithPath: dbPath)
+            .deletingLastPathComponent()
+            .appendingPathComponent(ScoreRevisionFile.name, isDirectory: false)
+        let selectedISO = data.selectedDay.iso
+        return revisionLock.withLock {
+            guard (try? DataGate.shared.check()) != nil, !AndroidDeleteAllRuntime.blocksWork else {
+                return nil
+            }
+            let was = ScoreRevisionFile.read(url)
+            guard var log = was.shownLog else { return nil }
+            guard !isSyncing, data.selectedEntry.hasData else {
+                return log.revision(for: selectedISO)
+            }
+            let entry = data.selectedEntry
+            let stageMap = Dictionary(entry.stageTotals.map { ($0.stage, $0.minutes) }, uniquingKeysWith: { _, last in last })
+            let asleepTotal = (stageMap["light"] ?? 0) + (stageMap["deep"] ?? 0) + (stageMap["rem"] ?? 0)
+            let trimmedBuild = installedBuild.trimmingCharacters(in: .whitespacesAndNewlines)
+            let snap = ScoreRevisionSnapshot(
+                day: selectedISO,
+                sleepScore: entry.scores.sleep.score,
+                readinessScore: entry.scores.readiness.score,
+                asleepMinutes: asleepTotal > 0 ? asleepTotal : nil,
+                remMinutes: stageMap["rem"],
+                deepMinutes: stageMap["deep"],
+                inBedMinutes: entry.night?.lengthMinutes,
+                recordedAt: String(WallClock.isoMinute(now, timeZone: timeZone).suffix(5)),
+                build: trimmedBuild.isEmpty ? nil : trimmedBuild,
+                correction: data.correctionStamp
+            )
+            let res = log.record(snap)
+            if res.changed {
+                _ = try? AndroidDataGateBarrier.withAccess {
+                    try ScoreRevisionFile.save(log, to: url, was: was)
+                }
+            }
+            return log.revision(for: selectedISO)
+        }
     }
 
     // MARK: - Empty Snapshot
@@ -461,13 +590,18 @@ public enum TodayPageBuilder {
         emptyDetail: String?,
         emptySpinning: Bool,
         emptyActionLabel: String?,
+        emptySecondaryActionLabel: String? = nil,
+        privacyCover: PrivacyCoverPayload? = nil,
+        compactDashboard: Bool = false,
         now: Date,
         timeZone: TimeZone,
         use24HourClock: Bool,
         locale: Locale = .current,
         lastSync: StoredLastSync? = nil,
         syncProblemText: String?,
-        ringBattery: RingBatteryPayload? = nil
+        ringBattery: RingBatteryPayload? = nil,
+        includeExplainers: Bool = true,
+        includeFooter: Bool = true
     ) -> TodayPageSnapshot {
         let todayISO = WallClock.today(timeZone: timeZone, now: now)
         return formatLock.withLock {
@@ -488,6 +622,9 @@ public enum TodayPageBuilder {
                 emptyDetail: emptyDetail,
                 emptySpinning: emptySpinning,
                 emptyActionLabel: emptyActionLabel,
+                emptySecondaryActionLabel: emptySecondaryActionLabel,
+                privacyCover: privacyCover,
+                compactDashboard: compactDashboard,
                 sqliteVersion: RingSchema.sqliteVersion,
                 calibrating: false,
                 readinessNights: 0,
@@ -522,14 +659,15 @@ public enum TodayPageBuilder {
                 nightPage: nil,
                 nudges: [],
                 drift: nil,
+                scoreRevision: nil,
                 scoreCards: [:],
                 lastNight: nil,
                 vitals: nil,
                 activity: nil,
                 throughTheDay: nil,
                 ringBattery: effectiveBattery,
-                explainers: AndroidExplainers.allPayloads(),
-                footerLines: Self.footerLines
+                explainers: includeExplainers ? AndroidExplainers.allPayloads() : [:],
+                footerLines: includeFooter ? Self.footerLines : []
             )
         }
     }
@@ -543,7 +681,9 @@ public enum TodayPageBuilder {
 
     private static func assemblePage(
         data: TodayHistoryData,
+        pageData: PageData,
         sync: SyncContext,
+        settings: AndroidAppSettings,
         now: Date,
         momentNow: Date,
         heldNeedMinutes: Int?,
@@ -551,15 +691,18 @@ public enum TodayPageBuilder {
         timeZone: TimeZone,
         use24HourClock: Bool,
         units: UnitSystem,
+        look: AmbientLook.Look,
         locale: Locale,
         alwaysOpen: Bool,
-        sameOrderAllDay: Bool
+        sameOrderAllDay: Bool,
+        scoreRevision: ScoreRevision?
     ) -> TodayPageSnapshot {
         let todayISO = data.today.iso
         let selectedISO = data.selectedDay.iso
         let isToday = (selectedISO == todayISO)
         let entry = data.selectedEntry
         let scores = entry.scores
+        let effectiveWakeMinute = settings.wakeMinute
 
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = timeZone
@@ -583,7 +726,7 @@ public enum TodayPageBuilder {
         let moment: TodayMoment.Moment? = isToday
             ? TodayMoment.moment(
                 minuteOfDay: momentMinute,
-                wakeMinute: sync.wakeMinute,
+                wakeMinute: effectiveWakeMinute,
                 needMinutes: effectiveMomentNeed,
                 sameOrderAllDay: sameOrderAllDay
             )
@@ -625,9 +768,9 @@ public enum TodayPageBuilder {
         }
         let canJumpToToday = !isToday && dayISOs.contains(todayISO)
 
-        // Steps read-at timestamp (mirrors TodayView.todaysStepsReadAt + RingSyncModel.stepsAsOf).
-        let stepsReadDate: Date? = sync.syncLog.stepsReadAt
-        let stepsReadWallISO: String? = stepsReadDate.map { WallClock.isoMinute($0, timeZone: timeZone) }
+        // Steps read-at timestamp from THIS page's `PageData` (mirrors TodayView.swift using `dash.pageData.stepsAsOf`).
+        let stepsReadDate: Date? = pageData.stepsReadAt
+        let stepsReadWallISO: String? = pageData.stepsAsOf(in: timeZone)
         let stepsAsOfDate: Date? = {
             guard let readDate = stepsReadDate, let iso = stepsReadWallISO else { return nil }
             let readDay = String(iso.prefix(10))
@@ -676,10 +819,11 @@ public enum TodayPageBuilder {
             insight: DashboardWording.activityInsight(entry.insights.activity)
         )
 
-        // Vitals (mirrors DashboardData.swift VitalBlock).
-        let vitalsList = buildVitals(entry: entry, isToday: isToday, units: units)
+        // Vitals (mirrors DashboardData.swift VitalBlock + DashboardCards.swift hideStress).
+        let allVitalsList = buildVitals(entry: entry, isToday: isToday, units: units, hideStress: false)
+        let vitalsList = settings.hideStress ? allVitalsList.filter { $0.kind != VitalKind.stress.rawValue } : allVitalsList
         let stripVitals = VitalKind.strip.compactMap { kind in
-            vitalsList.first { $0.kind == kind.rawValue }
+            allVitalsList.first { $0.kind == kind.rawValue }
         }
 
         // Dynamic daily target (mirrors ActivityCard.dailyTarget & YourDayCard).
@@ -693,7 +837,7 @@ public enum TodayPageBuilder {
         let tonightBedtimeLine = computeTonightBedtime(
             entry: entry,
             balance: data.sleepBalance,
-            wakeMinute: isToday ? sync.wakeMinute : nil
+            wakeMinute: isToday ? effectiveWakeMinute : nil
         )
 
         // Ring battery line for evening & night (mirrors TodayView.tonightBattery).
@@ -707,7 +851,7 @@ public enum TodayPageBuilder {
             percent: batteryPercent,
             hoursLeft: data.battery.projection.hoursLeft,
             minutesSinceReading: batteryMinutesSince,
-            minutesToWake: TodayMoment.minutesUntil(sync.wakeMinute, from: nowMinute)
+            minutesToWake: TodayMoment.minutesUntil(effectiveWakeMinute, from: nowMinute)
         )
 
         // Hero payload.
@@ -728,7 +872,8 @@ public enum TodayPageBuilder {
             stripVitals: stripVitals,
             noteText: data.noteText,
             calibratingNights: scores.readiness.calibrating ? scores.readiness.nights : nil,
-            minuteOfDay: isToday ? nowMinute : nil
+            minuteOfDay: isToday ? nowMinute : nil,
+            look: look
         )
 
         // Score detail cards (no "Why this score?" button on detail cards — matches iPhone ScoreDetailCard).
@@ -788,7 +933,7 @@ public enum TodayPageBuilder {
             : nil
 
         let tonightPayload: TodayTonightPayload? = tonightBedtimeLine.map { line in
-            let window = TodayMoment.bedWindow(bedMinute: line.minute, wakeMinute: sync.wakeMinute)
+            let window = TodayMoment.bedWindow(bedMinute: line.minute, wakeMinute: effectiveWakeMinute)
             let caption = AndroidWording.tonightBedtimeCaption(from: line.caption)
             return TodayTonightPayload(
                 title: TodayMoment.tonightTitle,
@@ -807,7 +952,7 @@ public enum TodayPageBuilder {
                 title: TodayMoment.nightTitle,
                 line: TodayMoment.nightLine,
                 wakeTitle: TodayMoment.wakeTitle,
-                wakeLine: TodayMoment.wakeLine(wakeMinute: sync.wakeMinute),
+                wakeLine: TodayMoment.wakeLine(wakeMinute: effectiveWakeMinute),
                 batteryTitle: TodayMoment.batteryTitle,
                 batteryLine: batteryLine,
                 showNumbersLabel: TodayMoment.showNumbers
@@ -826,7 +971,7 @@ public enum TodayPageBuilder {
             )
             return SmartNudgePolicy.evaluate(
                 nowMinute: nowMinute,
-                wakeMinute: sync.wakeMinute,
+                wakeMinute: effectiveWakeMinute,
                 batteryPercent: batteryPercent,
                 isCharging: isCharging,
                 hoursLeft: data.battery.projection.hoursLeft,
@@ -858,6 +1003,7 @@ public enum TodayPageBuilder {
             intraday: data.intraday,
             balance: data.sleepBalance,
             tonightBedtime: tonightBedtimeLine,
+            hasRecordedNight: data.hasRecordedNight,
             isCorrected: data.isCorrected,
             recordedStartISO: data.recordedNightStartISO,
             recordedEndISO: data.recordedNightEndISO
@@ -865,13 +1011,15 @@ public enum TodayPageBuilder {
 
         // Vitals card (calibrating banner judged strictly by missing 14-day means, matching DashboardCards.swift:1261).
         let allMissing = vitalsList.allSatisfy { $0.valueText == nil }
-        let baselineMeans: [Double?] = [
+        var baselineMeans: [Double?] = [
             entry.baseline.restingHR?.mean,
             entry.baseline.hrvNight?.mean,
             entry.baseline.tempNight?.mean,
             entry.baseline.spo2Night?.mean,
-            entry.baseline.stressDay?.mean,
         ]
+        if !settings.hideStress {
+            baselineMeans.append(entry.baseline.stressDay?.mean)
+        }
         let allCalibrating = !allMissing && baselineMeans.allSatisfy { $0 == nil }
         let vitalsPayload = TodayVitalsPayload(
             title: "Readings",
@@ -896,6 +1044,7 @@ public enum TodayPageBuilder {
             nowHour: nowHourDouble,
             timeZone: timeZone,
             units: units,
+            hideCalories: settings.hideCalories,
             target: dailyTarget
         )
 
@@ -903,7 +1052,8 @@ public enum TodayPageBuilder {
         let throughTheDayPayload = buildThroughTheDay(
             day: data.selectedDay,
             intraday: data.intraday,
-            units: units
+            units: units,
+            hideStress: settings.hideStress
         )
 
         // Ordered slots & fold states (mirrors TodayMoment.order + CardFolding).
@@ -956,7 +1106,7 @@ public enum TodayPageBuilder {
                 )
             }
 
-        let momentGlow: String? = (moment == nil || moment == .night) ? nil : moment?.rawValue
+        let momentGlow: String? = (look == .plain || moment == nil || moment == .night) ? nil : moment?.rawValue
         let ringBattery = RingBatteryBuilder.build(
             battery: data.battery,
             lastSync: sync.lastSync,
@@ -964,6 +1114,26 @@ public enum TodayPageBuilder {
             timeZone: timeZone,
             locale: locale
         )
+
+        let revisionPayload: TodayScoreRevisionPayload? = scoreRevision.map { rev in
+            TodayScoreRevisionPayload(
+                day: rev.day,
+                headline: rev.headline,
+                reasonLine: rev.reasonLine,
+                sheetTitle: "Why this score changed",
+                measurementHeader: "Measurement",
+                previousHeader: "Previous",
+                updatedHeader: "Updated",
+                rows: rev.rows.map {
+                    TodayScoreRevisionRowPayload(label: $0.label, previousValue: $0.previousValue, updatedValue: $0.updatedValue)
+                },
+                caption: AndroidWording.scoreRevisionCaption(
+                    previousRecordedAt: rev.previous.recordedAt,
+                    updatedAt: rev.updatedAt
+                ),
+                accessibilityHint: "Shows what changed between syncs."
+            )
+        }
 
         return TodayPageSnapshot(
             snapshotGeneration: nextGeneration(),
@@ -973,6 +1143,9 @@ public enum TodayPageBuilder {
             emptyDetail: nil,
             emptySpinning: false,
             emptyActionLabel: nil,
+            emptySecondaryActionLabel: nil,
+            privacyCover: nil,
+            compactDashboard: settings.compactDashboard,
             sqliteVersion: RingSchema.sqliteVersion,
             calibrating: scores.readiness.calibrating,
             readinessNights: scores.readiness.nights,
@@ -1007,6 +1180,7 @@ public enum TodayPageBuilder {
             nightPage: nightPagePayload,
             nudges: nudges,
             drift: driftPayload,
+            scoreRevision: revisionPayload,
             scoreCards: scoreCards,
             lastNight: lastNightPayload,
             vitals: vitalsPayload,
@@ -1139,7 +1313,8 @@ public enum TodayPageBuilder {
         stripVitals: [TodayVitalPayload],
         noteText: String?,
         calibratingNights: Int?,
-        minuteOfDay: Int?
+        minuteOfDay: Int?,
+        look: AmbientLook.Look
     ) -> TodayHeroPayload {
         func heroBand(_ score: Int?) -> String {
             score == nil ? "No score" : Wording.band(score).rawValue
@@ -1192,7 +1367,7 @@ public enum TodayPageBuilder {
 
         let isBest = usualWindowLoaded
             && AmbientLook.isPersonalBest(day: dayISO, score: readiness.score, basis: readiness.basis, points: readinessPts)
-        let mood = AmbientLook.mood(look: .ambient, standing: rUsual?.standing, minuteOfDay: minuteOfDay)
+        let mood = AmbientLook.mood(look: look, standing: rUsual?.standing, minuteOfDay: minuteOfDay)
 
         let overnightLine: String? = {
             guard usualWindowLoaded, let day = trends.first(where: { $0.iso == dayISO }) else { return nil }
@@ -1206,7 +1381,7 @@ public enum TodayPageBuilder {
             )
         }()
         let dayLine: String? = {
-            if mood == .evening,
+            if let minuteOfDay, minuteOfDay >= AmbientLook.eveningMinute,
                let recap = AmbientLook.eveningRecap(steps: steps, readiness: readiness.score, usual: rUsual) {
                 return recap
             }
@@ -1564,6 +1739,7 @@ public enum TodayPageBuilder {
         intraday: DayIntraday,
         balance: RingScores.SleepBalance?,
         tonightBedtime: TonightBedtime.Line?,
+        hasRecordedNight: Bool,
         isCorrected: Bool,
         recordedStartISO: String?,
         recordedEndISO: String?
@@ -1615,17 +1791,19 @@ public enum TodayPageBuilder {
         var hypnogram: TodayHypnogramPayload? = nil
         var stageTotalsList: [TodayStageTotalPayload] = []
 
+        if let n = nightRecord,
+           let win = DashboardWording.sleepWindow(start: n.start.iso, end: n.end.iso) {
+            let inBedMins = n.end.minutes(since: n.start)
+            inBedLine = inBedMins > 0
+                ? "\(win) · \(DashboardWording.shortDuration(inBedMins)) in bed"
+                : win
+        }
+
         if let n = nightRecord, !n.stages.isEmpty {
             for s in n.stages where s.minutes > 0 {
                 totals[s.stage, default: 0] += s.minutes
             }
             asleep = (totals["light"] ?? 0) + (totals["deep"] ?? 0) + (totals["rem"] ?? 0)
-            if let win = DashboardWording.sleepWindow(start: n.start.iso, end: n.end.iso) {
-                let inBedMins = n.end.minutes(since: n.start)
-                inBedLine = inBedMins > 0
-                    ? "\(win) · \(DashboardWording.shortDuration(inBedMins)) in bed"
-                    : win
-            }
             let stagesState = SleepStagesState.of(totals: totals)
             if case .unreadable = stagesState {
                 stagesUnreadableLine = stagesState.line
@@ -1838,17 +2016,24 @@ public enum TodayPageBuilder {
             explainerId: AndroidExplainers.Kind.restingHeartRate.rawValue
         )
 
+        let hasUsableStages = (nightRecord != nil && !(nightRecord?.stages.isEmpty ?? true))
+        let emptyNightMessage = hasRecordedNight
+            ? "The ring recorded this night, but its sleep stages are missing."
+            : "No sleep recorded for this night. Wear the ring to bed and sync in the morning."
         return TodayLastNightPayload(
             title: "Last night",
             inBedLine: inBedLine,
-            hasNight: nightRecord != nil && !(nightRecord?.stages.isEmpty ?? true),
+            hasNight: hasUsableStages,
             stagesUnreadableLine: stagesUnreadableLine,
             partialUnreadableLine: partialUnreadableLine,
             asleepText: asleep > 0 ? Wording.duration(minutes: asleep) : nil,
             hypnogram: hypnogram,
             stages: stageTotalsList,
             correctedLine: correctedLine,
-            emptyNightMessage: "No sleep recorded for this night. Wear the ring to bed and sync in the morning.",
+            canCorrectSleepTimes: hasRecordedNight && (hasUsableStages || isCorrected),
+            correctSleepTimesLabel: SleepTimesWording.title,
+            isCorrected: isCorrected,
+            emptyNightMessage: emptyNightMessage,
             sleepBalance: sleepBalancePayload,
             tonightBedtime: bedtimeModule,
             overnightHR: overnightHR
@@ -1879,16 +2064,18 @@ public enum TodayPageBuilder {
 
     // MARK: - Vitals Builder (mirrors DashboardData.swift VitalBlock + DashboardCards.swift VitalRow)
 
-    private static func buildVitals(entry: DashboardDay, isToday: Bool, units: UnitSystem) -> [TodayVitalPayload] {
+    private static func buildVitals(entry: DashboardDay, isToday: Bool, units: UnitSystem, hideStress: Bool) -> [TodayVitalPayload] {
         let m = entry.scores.metrics
         let b = entry.baseline
-        let items: [(VitalKind, Double?, BaselineStat?)] = [
+        var items: [(VitalKind, Double?, BaselineStat?)] = [
             (.restingHR, m.restingHR, b.restingHR),
             (.hrv, m.hrvNight, b.hrvNight),
             (.temperature, m.tempNight, b.tempNight),
             (.spo2, m.spo2Night, b.spo2Night),
-            (.stress, m.stressDay, b.stressDay),
         ]
+        if !hideStress {
+            items.append((.stress, m.stressDay, b.stressDay))
+        }
         return items.map { kind, value, base in
             let comp = VitalComparison.compare(kind, value: value, mean: base?.mean, sd: base?.sd)
             let displayValue: Double? = value.map { v in
@@ -1951,6 +2138,7 @@ public enum TodayPageBuilder {
         nowHour: Double,
         timeZone: TimeZone,
         units: UnitSystem,
+        hideCalories: Bool,
         target: DynamicDailyTarget?
     ) -> TodayActivityPayload {
         let m = entry.scores.metrics
@@ -1981,7 +2169,8 @@ public enum TodayPageBuilder {
             distanceM: m.distanceM,
             kcal: intraday.kcal,
             activeHours: m.activeHours,
-            system: units
+            system: units,
+            hideCalories: hideCalories
         )
 
         // Step pace (today only, mirrors ActivityCard.stepPace).
@@ -2001,7 +2190,7 @@ public enum TodayPageBuilder {
         let readings = intraday.hr.filter { $0.time.ringDay == entry.date }
             .map { RaisedHeartRate.Reading(minuteOfDay: $0.time.minuteOfDay, bpm: $0.value) }
         let raised = RaisedHeartRate.compute(readings, restingHR: entry.baseline.restingHR?.mean ?? m.restingHR ?? 60)
-        let targetLine = DailyTargetWording.line(raised: raised, target: target)
+        let targetLine = DailyTargetWording.line(raised: raised, target: target, soFar: isToday)
 
         // Hourly steps chart.
         let hourlyChart: TodayHourlyStepsPayload? = intraday.stepsHourly.map { hourly in
@@ -2061,7 +2250,8 @@ public enum TodayPageBuilder {
     private static func buildThroughTheDay(
         day: RingDay,
         intraday: DayIntraday,
-        units: UnitSystem
+        units: UnitSystem,
+        hideStress: Bool
     ) -> TodayThroughTheDayPayload {
         let dayStart = day.midnight
         let dayEnd = day.adding(days: 1)?.midnight ?? dayStart
@@ -2125,7 +2315,7 @@ public enum TodayPageBuilder {
         }
 
         var series: [TodayIntradaySeriesPayload] = []
-        if let stress = makeSeries(
+        if !hideStress, let stress = makeSeries(
             title: "Stress",
             colorKey: "stress",
             rawSamples: intraday.stress,
@@ -2199,5 +2389,17 @@ public enum TodayPageBuilder {
 
     static func threeTicks(_ d: ClosedRange<Double>) -> [Double] {
         [d.lowerBound, (d.lowerBound + d.upperBound) / 2.0, d.upperBound]
+    }
+}
+
+extension PageData {
+    /// `stepsAsOf` in an explicit `TimeZone`: delegates directly to `PageData.stepsAsOf` when
+    /// `timeZone == .current`, and formats in `timeZone` otherwise because Android's Swift
+    /// runtime leaves `TimeZone.current` unset and passes the phone's IANA zone explicitly.
+    func stepsAsOf(in timeZone: TimeZone) -> String? {
+        if timeZone == .current {
+            return stepsAsOf
+        }
+        return stepsReadAt.map { WallClock.isoMinute($0, timeZone: timeZone) }
     }
 }

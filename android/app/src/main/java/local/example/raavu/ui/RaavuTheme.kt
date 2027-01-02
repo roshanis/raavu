@@ -318,6 +318,11 @@ fun RaavuTheme(
             onSurface = colors.inkPrimary,
             surfaceVariant = colors.track,
             onSurfaceVariant = colors.inkSecondary,
+            surfaceContainerLowest = colors.page,
+            surfaceContainerLow = colors.page,
+            surfaceContainer = colors.card,
+            surfaceContainerHigh = colors.card,
+            surfaceContainerHighest = colors.track,
             outline = colors.hairline,
             error = colors.statusLow
         )
@@ -332,6 +337,11 @@ fun RaavuTheme(
             onSurface = colors.inkPrimary,
             surfaceVariant = colors.track,
             onSurfaceVariant = colors.inkSecondary,
+            surfaceContainerLowest = colors.page,
+            surfaceContainerLow = colors.page,
+            surfaceContainer = colors.card,
+            surfaceContainerHigh = colors.card,
+            surfaceContainerHighest = colors.track,
             outline = colors.hairline,
             error = colors.statusLow
         )

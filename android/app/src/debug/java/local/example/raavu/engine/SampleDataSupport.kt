@@ -13,6 +13,13 @@ data class LaunchDatabase(
 )
 
 /**
+ * Debug-only step hook for multi-process Delete All restart tests. Excluded from Release builds.
+ */
+interface DebugDeleteStepHook {
+    fun onStep(stepName: String)
+}
+
+/**
  * Debug-only JNI declarations for sample database seeding, the Android runtime probe, and
  * pretend ring testing. Excluded from release builds via both the `debug` source set and
  * `#if DEBUG` in Swift.
@@ -22,6 +29,8 @@ object DebugNativeEngine {
     external fun nativeSeedSampleDatabase(dbPath: String, dayIso: String): String?
     external fun nativeSetPretendRingMode(enabled: Boolean, fastPace: Boolean): String?
     external fun nativeResetPretendRing(): String?
+    external fun nativeSetDeleteAllStepHook(hook: DebugDeleteStepHook?)
+    external fun nativeResetDeleteAllForTests()
 }
 
 fun NativeEngineClient.probeRuntime(storageDir: String): EngineResult<RuntimeProbe> = callNative(

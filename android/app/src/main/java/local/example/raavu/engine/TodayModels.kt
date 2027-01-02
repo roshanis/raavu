@@ -16,6 +16,9 @@ data class TodayPageSnapshot(
     val emptyDetail: String?,
     val emptySpinning: Boolean,
     val emptyActionLabel: String?,
+    val emptySecondaryActionLabel: String? = null,
+    val privacyCover: PrivacyCoverInfo? = null,
+    val compactDashboard: Boolean = false,
     val sqliteVersion: String,
     val calibrating: Boolean,
     val readinessNights: Int = 0,
@@ -50,6 +53,7 @@ data class TodayPageSnapshot(
     val nightPage: TodayNightPage?,
     val nudges: List<TodayNudge>,
     val drift: TodayDrift?,
+    val scoreRevision: TodayScoreRevision? = null,
     val scoreCards: Map<String, TodayScoreDetail>,
     val lastNight: TodayLastNight?,
     val vitals: TodayVitals?,
@@ -260,6 +264,25 @@ data class TodayDrift(
     val spoken: String
 )
 
+data class TodayScoreRevisionRow(
+    val label: String,
+    val previousValue: String,
+    val updatedValue: String
+)
+
+data class TodayScoreRevision(
+    val day: String,
+    val headline: String,
+    val reasonLine: String,
+    val sheetTitle: String,
+    val measurementHeader: String,
+    val previousHeader: String,
+    val updatedHeader: String,
+    val rows: List<TodayScoreRevisionRow>,
+    val caption: String,
+    val accessibilityHint: String
+)
+
 data class TodayLastNight(
     val title: String,
     val inBedLine: String?,
@@ -270,6 +293,9 @@ data class TodayLastNight(
     val hypnogram: TodayHypnogram?,
     val stages: List<TodayStageTotal>,
     val correctedLine: String?,
+    val canCorrectSleepTimes: Boolean = false,
+    val correctSleepTimesLabel: String = "Correct the sleep times",
+    val isCorrected: Boolean = false,
     val emptyNightMessage: String,
     val sleepBalance: TodaySleepBalance?,
     val tonightBedtime: TodayBedtimeModule?,
@@ -511,6 +537,9 @@ object TodayJsonParser {
             emptyDetail = optStr(d, "emptyDetail"),
             emptySpinning = d.optBoolean("emptySpinning", false),
             emptyActionLabel = optStr(d, "emptyActionLabel"),
+            emptySecondaryActionLabel = optStr(d, "emptySecondaryActionLabel"),
+            privacyCover = optObj(d, "privacyCover")?.let(SettingsJsonParser::parsePrivacyCover),
+            compactDashboard = d.optBoolean("compactDashboard", false),
             sqliteVersion = d.optString("sqliteVersion", ""),
             calibrating = d.optBoolean("calibrating", false),
             readinessNights = d.optInt("readinessNights", 0),
@@ -598,6 +627,26 @@ object TodayJsonParser {
                     ),
                     doctorLine = optStr(it, "doctorLine"),
                     spoken = it.getString("spoken")
+                )
+            },
+            scoreRevision = optObj(d, "scoreRevision")?.let { r ->
+                TodayScoreRevision(
+                    day = r.getString("day"),
+                    headline = r.getString("headline"),
+                    reasonLine = r.getString("reasonLine"),
+                    sheetTitle = r.getString("sheetTitle"),
+                    measurementHeader = r.getString("measurementHeader"),
+                    previousHeader = r.getString("previousHeader"),
+                    updatedHeader = r.getString("updatedHeader"),
+                    rows = mapObjects(r.optJSONArray("rows")) { row ->
+                        TodayScoreRevisionRow(
+                            label = row.getString("label"),
+                            previousValue = row.getString("previousValue"),
+                            updatedValue = row.getString("updatedValue")
+                        )
+                    },
+                    caption = r.getString("caption"),
+                    accessibilityHint = r.getString("accessibilityHint")
                 )
             },
             scoreCards = scoreCardsMap,
@@ -777,6 +826,9 @@ object TodayJsonParser {
             )
         },
         correctedLine = optStr(o, "correctedLine"),
+        canCorrectSleepTimes = o.optBoolean("canCorrectSleepTimes", false),
+        correctSleepTimesLabel = o.optString("correctSleepTimesLabel", "Correct the sleep times"),
+        isCorrected = o.optBoolean("isCorrected", false),
         emptyNightMessage = o.getString("emptyNightMessage"),
         sleepBalance = optObj(o, "sleepBalance")?.let { b ->
             TodaySleepBalance(

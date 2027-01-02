@@ -208,6 +208,9 @@ public struct RingBatteryPayload: Codable, Equatable, Sendable {
     public var warn: Bool
     public var chargeSoonLabel: String
     public var lastSyncedText: String
+    /// `true` when backed by a live database read (with drain/projection), `false` when built
+    /// from an empty/transient fallback (`first_sync_running`, `cannot_open_data`, etc.).
+    public var fromDatabase: Bool
 
     public init(
         hasReadings: Bool,
@@ -225,7 +228,8 @@ public struct RingBatteryPayload: Codable, Equatable, Sendable {
         projectionLine: String?,
         warn: Bool,
         chargeSoonLabel: String,
-        lastSyncedText: String = "Not synced from this phone yet"
+        lastSyncedText: String = "Not synced from this phone yet",
+        fromDatabase: Bool = true
     ) {
         self.hasReadings = hasReadings
         self.emptyMessage = emptyMessage
@@ -243,6 +247,7 @@ public struct RingBatteryPayload: Codable, Equatable, Sendable {
         self.warn = warn
         self.chargeSoonLabel = chargeSoonLabel
         self.lastSyncedText = lastSyncedText
+        self.fromDatabase = fromDatabase
     }
 }
 
@@ -296,6 +301,7 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
     public var loggingIntervalChoices: [LoggingIntervalOption]
     public var loggingSettingsNote: String
     public var footerText: String
+    public var wakeCopyMatchesSettings: Bool
 
     public init(
         revision: Int64 = 0,
@@ -347,7 +353,8 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
             )
         },
         loggingSettingsNote: String = AndroidWording.loggingSettingsNote,
-        footerText: String = AndroidWording.ringFooter
+        footerText: String = AndroidWording.ringFooter,
+        wakeCopyMatchesSettings: Bool = true
     ) {
         self.revision = revision
         self.hasRing = hasRing
@@ -393,5 +400,6 @@ public struct SyncStatusSnapshot: Codable, Equatable, Sendable {
         self.loggingIntervalChoices = loggingIntervalChoices
         self.loggingSettingsNote = loggingSettingsNote
         self.footerText = footerText
+        self.wakeCopyMatchesSettings = wakeCopyMatchesSettings
     }
 }
