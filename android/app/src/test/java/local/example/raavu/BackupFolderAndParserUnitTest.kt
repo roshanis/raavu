@@ -3263,4 +3263,294 @@ class BackupFolderAndParserUnitTest {
             renames.none { it.first == todayName && it.second.contains(".aborted-") }
         )
     }
+
+    @Test
+    fun renamePathPoint1ConflictRenameRestoresOldAndReportsRealName() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val conflictName = "ring-phone-2026-11-16.set-aside-1.db (1).gz"
+        val oldBytes = ByteArray(4096) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+        val newBytes = ByteArray(6144) { i -> ((i * 17 + 13) and 0xFF).toByte() }
+        val otherIncomingBytes = "incoming-other-backup-bytes".toByteArray(StandardCharsets.UTF_8)
+        val blockerAtTodayBytes = "unrelated-blocker-at-today".toByteArray(StandardCharsets.UTF_8)
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val prefix = "primary:Documents/Raavu/"
+
+        fun buildUniqueConflictName(files: Map<String, ByteArray>, requested: String): String {
+            if (!files.containsKey(requested)) return requested
+            val dot = requested.lastIndexOf('.')
+            val base = if (dot > 0) requested.substring(0, dot) else requested
+            val ext = if (dot > 0) requested.substring(dot) else ""
+            var n = 1
+            while (true) {
+                val cand = "$base ($n)$ext"
+                if (!files.containsKey(cand)) return cand
+                n += 1
+            }
+        }
+
+        fun runCase(
+            label: String,
+            incomingBytes: ByteArray,
+            refuseMoveBack: Boolean = false,
+            occupyTodayBeforeMoveBack: Boolean = false
+        ) {
+            val files = linkedMapOf(todayName to oldBytes.copyOf())
+            var inSetAsideRename = false
+            var incomingLanded = false
+            var blockerLanded = false
+            val deletedNames = mutableListOf<String>()
+            val ops = object : SafDocumentOps {
+                private fun nameOf(handle: Any): String = (handle as String).removePrefix(prefix)
+                override fun queryChildren(): List<SafChildEntry> =
+                    files.entries.map { (name, bytes) ->
+                        val id = prefix + name
+                        SafChildEntry(id, id, name, "application/octet-stream", bytes.size.toLong())
+                    }
+                override fun queryDisplayName(handle: Any): String? {
+                    val n = nameOf(handle)
+                    return if (files.containsKey(n)) n else null
+                }
+                override fun createDocument(mimeType: String, displayName: String): Any? {
+                    val actual = buildUniqueConflictName(files, displayName)
+                    files[actual] = ByteArray(0)
+                    return prefix + actual
+                }
+                override fun renameDocument(handle: Any, displayName: String): Any? {
+                    val oldName = nameOf(handle)
+                    val bytes = files[oldName] ?: return null
+                    if (refuseMoveBack && oldName == conflictName && displayName == todayName) {
+                        return null
+                    }
+                    val actual = buildUniqueConflictName(files, displayName)
+                    files.remove(oldName)
+                    files[actual] = bytes
+                    if (occupyTodayBeforeMoveBack && oldName == todayName && actual == conflictName && !blockerLanded) {
+                        blockerLanded = true
+                        files[todayName] = blockerAtTodayBytes.copyOf()
+                    }
+                    return prefix + actual
+                }
+                override fun deleteDocument(handle: Any): Boolean {
+                    val n = nameOf(handle)
+                    deletedNames.add(n)
+                    return files.remove(n) != null
+                }
+                override fun openInputStream(handle: Any): java.io.InputStream? {
+                    val n = nameOf(handle)
+                    val bytes = files[n]?.copyOf() ?: return null
+                    // Simulate another file landing in slot 1 while rename(today -> setAside1) reads today's file.
+                    if (inSetAsideRename && n == todayName && !incomingLanded) {
+                        incomingLanded = true
+                        files[setAside1] = incomingBytes.copyOf()
+                    }
+                    return java.io.ByteArrayInputStream(bytes)
+                }
+                override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? {
+                    val n = nameOf(handle)
+                    if (!files.containsKey(n)) return null
+                    return object : java.io.ByteArrayOutputStream() {
+                        override fun close() {
+                            super.close()
+                            files[n] = toByteArray()
+                        }
+                    }
+                }
+                override fun queryAssetLength(handle: Any): Long? = files[nameOf(handle)]?.size?.toLong()
+            }
+
+            val bridge = SafBackupFolderBridge(ops)
+            assertEquals(oldBytes.size.toLong(), bridge.sizeOf(todayName))
+            assertEquals(sha256(oldBytes), bridge.digestOf(todayName))
+            assertNull(bridge.create(tmpName, newBytes))
+
+            inSetAsideRename = true
+            val err = bridge.rename(todayName, setAside1)
+            inSetAsideRename = false
+
+            assertTrue("$label: incoming file must have landed in slot 1 while reading today", incomingLanded)
+            assertTrue("$label: nothing may be deleted, deleted=$deletedNames", deletedNames.isEmpty())
+            assertArrayEquals(
+                "$label: incoming file at $setAside1 must keep its exact name and bytes",
+                incomingBytes,
+                files[setAside1]
+            )
+            if (!refuseMoveBack && !occupyTodayBeforeMoveBack) {
+                assertEquals("$label: rename must fail after restoring conflict-renamed old copy", "rename_name_mismatch", err)
+                assertArrayEquals(
+                    "$label: today's backup must be moved back under $todayName",
+                    oldBytes,
+                    files[todayName]
+                )
+                assertFalse("$label: conflict name $conflictName must not remain after move-back", files.containsKey(conflictName))
+            } else {
+                assertEquals(
+                    "$label: when moving back fails, rename must return kept_as:<real conflict name>",
+                    "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$conflictName",
+                    err
+                )
+                assertArrayEquals(
+                    "$label: old backup must remain intact at real conflict name $conflictName",
+                    oldBytes,
+                    files[conflictName]
+                )
+                assertEquals(
+                    "$label: bridge.digestOf must verify real conflict file $conflictName",
+                    sha256(oldBytes),
+                    bridge.digestOf(conflictName)
+                )
+                if (occupyTodayBeforeMoveBack) {
+                    assertArrayEquals(
+                        "$label: blocker file at $todayName must stay untouched",
+                        blockerAtTodayBytes,
+                        files[todayName]
+                    )
+                }
+            }
+            assertNull(bridge.deleteOwnTemp(tmpName, sha256(newBytes)))
+            assertFalse(files.containsKey(tmpName))
+            assertArrayEquals(incomingBytes, files[setAside1])
+        }
+
+        runCase("same-bytes-incoming-restores-old", incomingBytes = oldBytes.copyOf())
+        runCase("other-bytes-incoming-restores-old", incomingBytes = otherIncomingBytes)
+        runCase("same-bytes-incoming-move-back-refused", incomingBytes = oldBytes.copyOf(), refuseMoveBack = true)
+        runCase("other-bytes-incoming-move-back-refused", incomingBytes = otherIncomingBytes, refuseMoveBack = true)
+        runCase("same-bytes-incoming-today-occupied", incomingBytes = oldBytes.copyOf(), occupyTodayBeforeMoveBack = true)
+        runCase("other-bytes-incoming-today-occupied", incomingBytes = otherIncomingBytes, occupyTodayBeforeMoveBack = true)
+    }
+
+    @Test
+    fun renamePathPoint2TempReplacedBeforeRenameIsLeftUntouchedForSetAsideAndFirstCopy() {
+        val todayName = "ring-phone-2026-11-16.db.gz"
+        val tmpName = ".$todayName.tmp"
+        val setAside1 = "ring-phone-2026-11-16.set-aside-1.db.gz"
+        val oldBytes = ByteArray(4096) { i -> ((i * 31 + 7) and 0xFF).toByte() }
+        val newBytes = ByteArray(6144) { i -> ((i * 17 + 13) and 0xFF).toByte() }
+        val substituteDifferentSize = "other-18-byte-file".toByteArray(StandardCharsets.UTF_8)
+        val substituteSameSize = ByteArray(newBytes.size) { i -> ((i * 23 + 5) and 0xFF).toByte() }
+        assertEquals(18, substituteDifferentSize.size)
+        assertEquals(newBytes.size, substituteSameSize.size)
+        assertFalse(newBytes.contentEquals(substituteSameSize))
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val prefix = "primary:Documents/Raavu/"
+        val localFile = tempFolder.newFile("rename-p2-new.locked")
+        localFile.writeBytes(newBytes)
+
+        fun runCase(label: String, isFirstCopyOfDay: Boolean, substituteBytes: ByteArray) {
+            val files = LinkedHashMap<String, ByteArray>()
+            if (!isFirstCopyOfDay) {
+                files[todayName] = oldBytes.copyOf()
+            }
+            var inFinalRename = false
+            var inSetAsideRename = false
+            var substituted = false
+            val renames = mutableListOf<Pair<String, String>>()
+            val deletes = mutableListOf<String>()
+            val ops = object : SafDocumentOps {
+                private fun nameOf(handle: Any): String = (handle as String).removePrefix(prefix)
+                override fun queryChildren(): List<SafChildEntry> {
+                    // For first-copy-of-day, replace .tmp during the pre-rename listing of rename(tmp -> today)!
+                    if (isFirstCopyOfDay && inFinalRename && !substituted && files.containsKey(tmpName)) {
+                        substituted = true
+                        files[tmpName] = substituteBytes.copyOf()
+                    }
+                    return files.entries.map { (name, bytes) ->
+                        val id = prefix + name
+                        SafChildEntry(id, id, name, "application/octet-stream", bytes.size.toLong())
+                    }
+                }
+                override fun queryDisplayName(handle: Any): String? {
+                    val n = nameOf(handle)
+                    return if (files.containsKey(n)) n else null
+                }
+                override fun createDocument(mimeType: String, displayName: String): Any? {
+                    if (files.containsKey(displayName)) return null
+                    files[displayName] = ByteArray(0)
+                    return prefix + displayName
+                }
+                override fun renameDocument(handle: Any, displayName: String): Any? {
+                    val oldName = nameOf(handle)
+                    renames.add(oldName to displayName)
+                    val bytes = files[oldName] ?: return null
+                    if (files.containsKey(displayName)) return null
+                    files.remove(oldName)
+                    files[displayName] = bytes
+                    return prefix + displayName
+                }
+                override fun deleteDocument(handle: Any): Boolean {
+                    val n = nameOf(handle)
+                    deletes.add(n)
+                    return files.remove(n) != null
+                }
+                override fun openInputStream(handle: Any): java.io.InputStream? {
+                    val n = nameOf(handle)
+                    val bytes = files[n]?.copyOf() ?: return null
+                    // For set-aside path, replace .tmp while rename(today -> setAside1) reads today's file!
+                    if (!isFirstCopyOfDay && inSetAsideRename && n == todayName && !substituted) {
+                        substituted = true
+                        files[tmpName] = substituteBytes.copyOf()
+                    }
+                    return java.io.ByteArrayInputStream(bytes)
+                }
+                override fun openOutputStream(handle: Any, mode: String): java.io.OutputStream? {
+                    val n = nameOf(handle)
+                    if (!files.containsKey(n)) return null
+                    return object : java.io.ByteArrayOutputStream() {
+                        override fun close() {
+                            super.close()
+                            files[n] = toByteArray()
+                        }
+                    }
+                }
+                override fun queryAssetLength(handle: Any): Long? = files[nameOf(handle)]?.size?.toLong()
+            }
+
+            val bridge = SafBackupFolderBridge(ops)
+            if (!isFirstCopyOfDay) {
+                assertEquals(oldBytes.size.toLong(), bridge.sizeOf(todayName))
+                assertEquals(sha256(oldBytes), bridge.digestOf(todayName))
+            }
+            assertNull(bridge.copyLocalFile(localFile.absolutePath, tmpName))
+            assertEquals(newBytes.size.toLong(), bridge.sizeOf(tmpName))
+            assertEquals(sha256(newBytes), bridge.digestOf(tmpName))
+
+            if (!isFirstCopyOfDay) {
+                inSetAsideRename = true
+                assertNull(bridge.rename(todayName, setAside1))
+                inSetAsideRename = false
+            }
+
+            inFinalRename = true
+            val finalErr = bridge.rename(tmpName, todayName)
+            inFinalRename = false
+
+            assertTrue("$label: substitution must have fired", substituted)
+            assertEquals("$label: rename(tmp -> today) must detect mismatch BEFORE renaming", "new_file_mismatch", finalErr)
+            assertTrue(
+                "$label: substituted temp file must NEVER be renamed (renames=$renames)",
+                renames.none { it.first == tmpName || it.second.contains(".aborted-") }
+            )
+            assertTrue("$label: nothing may be deleted, deletes=$deletes", deletes.isEmpty())
+            assertArrayEquals("$label: substituted file must keep exact name and bytes", substituteBytes, files[tmpName])
+            if (isFirstCopyOfDay) {
+                assertFalse("$label: todayName must not exist on failed first copy", files.containsKey(todayName))
+            } else {
+                // Swift side then puts the old backup back from setAside1 -> todayName cleanly!
+                assertNull(bridge.rename(setAside1, todayName))
+                assertArrayEquals("$label: old backup must be restored under $todayName", oldBytes, files[todayName])
+                assertFalse("$label: no set-aside left after restore", files.containsKey(setAside1))
+            }
+            assertEquals("digest_mismatch", bridge.deleteOwnTemp(tmpName, sha256(newBytes)))
+            assertArrayEquals("$label: cleanup must leave substituted file untouched", substituteBytes, files[tmpName])
+        }
+
+        runCase("set-aside-18-bytes", isFirstCopyOfDay = false, substituteBytes = substituteDifferentSize)
+        runCase("set-aside-same-size", isFirstCopyOfDay = false, substituteBytes = substituteSameSize)
+        runCase("first-copy-18-bytes", isFirstCopyOfDay = true, substituteBytes = substituteDifferentSize)
+        runCase("first-copy-same-size", isFirstCopyOfDay = true, substituteBytes = substituteSameSize)
+    }
 }

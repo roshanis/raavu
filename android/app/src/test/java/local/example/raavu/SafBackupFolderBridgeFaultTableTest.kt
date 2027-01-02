@@ -618,7 +618,11 @@ class SafBackupFolderBridgeFaultTableTest {
 
         if (plannedSetAside != null) {
             attemptedOldMoveOrReplace = true
-            if (bridge.rename(todayName, plannedSetAside) != null) {
+            val saErr = bridge.rename(todayName, plannedSetAside)
+            if (saErr != null) {
+                if (saErr.startsWith(BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX)) {
+                    reportedKeptAs = saErr.removePrefix(BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX)
+                }
                 return finishFailure()
             }
             movedOldToSetAside = plannedSetAside
@@ -627,7 +631,8 @@ class SafBackupFolderBridgeFaultTableTest {
 
         // Final rename tempName -> todayName (Way 1 or Way 2), mirroring NoSpaceTrackingFolderAccess.rename.
         val renameErr = bridge.rename(tempName, todayName)
-        val verified = bridge.digestOf(todayName) == newDigest
+        val allowLostReplyRecovery = (renameErr == null || renameErr == "rename_failed")
+        val verified = allowLostReplyRecovery && bridge.digestOf(todayName) == newDigest
         if (!verified) {
             if (renameErr == null) {
                 bridge.moveOwnRenamedAside(todayName)

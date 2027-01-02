@@ -303,8 +303,14 @@ class SafBackupFolderBridge internal constructor(
         val handle: Any,
         val documentId: String?,
         val createdByThisRun: Boolean,
-        val previousName: String? = null
+        val previousName: String? = null,
+        val expectedBytesAndDigest: Pair<Long, String>? = null
     )
+
+    private sealed class StageSetAsideResult {
+        data class Confirmed(val handle: Any, val docId: String?) : StageSetAsideResult()
+        data class Failed(val error: String) : StageSetAsideResult()
+    }
 
     private val opLock = Any()
     private val runHandles = HashMap<String, TrackedDoc>()
@@ -578,10 +584,14 @@ class SafBackupFolderBridge internal constructor(
                 stream.write(contents)
                 stream.flush()
             }
+            val expectedDigest = MessageDigest.getInstance("SHA-256")
+                .digest(contents)
+                .joinToString("") { "%02x".format(it) }
             runHandles[name] = TrackedDoc(
                 handle = createdUri,
                 documentId = createdDocId,
-                createdByThisRun = true
+                createdByThisRun = true,
+                expectedBytesAndDigest = contents.size.toLong() to expectedDigest
             )
             null
         } catch (t: Throwable) {
@@ -622,21 +632,27 @@ class SafBackupFolderBridge internal constructor(
                 deleteQuietly(createdUri)
                 return "open_output_failed"
             }
+            val md = MessageDigest.getInstance("SHA-256")
+            var total = 0L
             FileInputStream(sourceFile).use { input ->
                 out.use { output ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
+                        total += n
+                        md.update(buf, 0, n)
                         output.write(buf, 0, n)
                     }
                     output.flush()
                 }
             }
+            val expectedDigest = md.digest().joinToString("") { "%02x".format(it) }
             runHandles[destName] = TrackedDoc(
                 handle = createdUri,
                 documentId = createdDocId,
-                createdByThisRun = true
+                createdByThisRun = true,
+                expectedBytesAndDigest = total to expectedDigest
             )
             null
         } catch (t: Throwable) {
@@ -677,6 +693,131 @@ class SafBackupFolderBridge internal constructor(
                 if (isNoSpaceThrowable(t)) BackupFolderCallbacks.ERROR_NO_SPACE else "copy_to_local_failed"
             }
         }
+
+    /**
+     * Shared Point 1 helper used by both `replace()` (R4) and `rename()` (when moving today's
+     * earlier backup to a set-aside slot).
+     *
+     * When `ops.renameDocument` returned a handle (`returnedHandle`), ONLY that returned document
+     * counts as ours — equal bytes alone never adopt another entry. If the provider gave our old
+     * backup another name than `setAsideName` (e.g. a conflict name because another file landed
+     * in the slot), verifies our returned handle's bytes, checks a fresh listing for `targetName`,
+     * and moves it back to `targetName` through the returned handle. If moving back fails, touches
+     * nothing else and returns `ERROR_KEPT_AS_PREFIX + realName`.
+     */
+    private fun confirmReturnedSetAsideMoveOrRestore(
+        returnedHandle: Any,
+        previousHandle: Any,
+        previousDocId: String?,
+        targetName: String,
+        setAsideName: String,
+        expectedOldBytes: Long,
+        expectedOldDigest: String,
+        failureCode: String,
+        requireConfirmedBytes: Boolean
+    ): StageSetAsideResult {
+        val returnedDocId = resolveDocIdAfterRename(returnedHandle, previousHandle, previousDocId)
+        val returnedHandles = setOf(returnedHandle)
+        val returnedDocIds = setOfNotNull(returnedDocId)
+        val stageDn = queryDisplayName(returnedHandle)
+        if (stageDn == setAsideName) {
+            return if (!requireConfirmedBytes ||
+                streamSizeAndDigest(returnedHandle) == (expectedOldBytes to expectedOldDigest)
+            ) {
+                StageSetAsideResult.Confirmed(returnedHandle, returnedDocId)
+            } else {
+                StageSetAsideResult.Failed(failureCode)
+            }
+        }
+        val afterStage = queryChildren()
+        val ownEntry = afterStage?.firstOrNull { entry ->
+            isKnownOwnEntry(entry, returnedHandles, returnedDocIds)
+        }
+        if (ownEntry != null && ownEntry.name == setAsideName) {
+            return if (!requireConfirmedBytes ||
+                streamSizeAndDigest(ownEntry.handle) == (expectedOldBytes to expectedOldDigest)
+            ) {
+                StageSetAsideResult.Confirmed(ownEntry.handle, ownEntry.documentId)
+            } else {
+                StageSetAsideResult.Failed(failureCode)
+            }
+        }
+        // Provider gave our old backup another name than the chosen slot (e.g., a conflict name).
+        // Move it back to targetName through the returned handle with the same byte and listing
+        // checks as now; if that can't be done, touch nothing else and report its real name.
+        val actualStageName = (ownEntry?.name ?: stageDn)?.takeIf { it.isNotEmpty() }
+        if (actualStageName == null || actualStageName == targetName) {
+            return StageSetAsideResult.Failed(failureCode)
+        }
+        val actualDocId = ownEntry?.documentId ?: returnedDocId
+        val actualOwnHandles = setOf(returnedHandle)
+        val actualOwnDocIds = setOfNotNull(actualDocId)
+        runHandles.remove(targetName)
+        runHandles[actualStageName] = TrackedDoc(
+            handle = returnedHandle,
+            documentId = actualDocId,
+            createdByThisRun = false,
+            previousName = targetName
+        )
+        val bytesOk = streamSizeAndDigest(returnedHandle) == (expectedOldBytes to expectedOldDigest)
+        if (!bytesOk) {
+            recordReservedIfSpecial(actualStageName)
+            return StageSetAsideResult.Failed(failureCode)
+        }
+        val preBack = queryChildren()
+        val occupiedByOther = preBack == null ||
+            hasOtherDocumentNamed(preBack, targetName, actualOwnHandles, actualOwnDocIds)
+        var movedBack = false
+        var reportedKeptName = actualStageName
+        if (!occupiedByOther) {
+            try {
+                val back = ops.renameDocument(returnedHandle, targetName)
+                val backCand = back ?: returnedHandle
+                val backDocId = resolveDocIdAfterRename(backCand, returnedHandle, actualDocId)
+                val backOwnHandles = if (back != null) setOf(back) else actualOwnHandles
+                val backOwnDocIds = if (back != null) setOfNotNull(backDocId) else actualOwnDocIds
+                val backDn = queryDisplayName(backCand)
+                val backListing = if (backDn == targetName) null else queryChildren()
+                val backMatched = backListing?.firstOrNull {
+                    it.name == targetName && isKnownOwnEntry(it, backOwnHandles, backOwnDocIds)
+                }
+                val backNameOk = backDn == targetName || backMatched != null
+                if (backNameOk && streamSizeAndDigest(backCand) == (expectedOldBytes to expectedOldDigest)) {
+                    movedBack = true
+                    runHandles.remove(actualStageName)
+                    runHandles[targetName] = TrackedDoc(
+                        handle = backMatched?.handle ?: backCand,
+                        documentId = backMatched?.documentId ?: backDocId,
+                        createdByThisRun = false,
+                        previousName = actualStageName
+                    )
+                } else if (back != null) {
+                    val backOwnEntry = backListing?.firstOrNull {
+                        isKnownOwnEntry(it, backOwnHandles, backOwnDocIds)
+                    }
+                    val newRealName = (backOwnEntry?.name ?: backDn)?.takeIf {
+                        it.isNotEmpty() && it != targetName
+                    }
+                    if (newRealName != null) {
+                        reportedKeptName = newRealName
+                        runHandles.remove(actualStageName)
+                        runHandles[newRealName] = TrackedDoc(
+                            handle = backOwnEntry?.handle ?: back,
+                            documentId = backOwnEntry?.documentId ?: backDocId,
+                            createdByThisRun = false,
+                            previousName = actualStageName
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (!movedBack) {
+            recordReservedIfSpecial(reportedKeptName)
+            return StageSetAsideResult.Failed("${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$reportedKeptName")
+        }
+        return StageSetAsideResult.Failed(failureCode)
+    }
 
     override fun rename(fromName: String, toName: String): String? = synchronized(opLock) {
         lastRenamedTargetName = null
@@ -733,15 +874,30 @@ class SafBackupFolderBridge internal constructor(
         if (hasOtherDocumentNamed(preChildren, toName, ownHandles = srcOwnHandles, ownDocIds = srcOwnDocIds)) {
             return "destination_exists"
         }
-        // Final check Point 1: In rename() to a set-aside name, read today's bytes LAST — right
-        // after the fresh listing and right before ops.renameDocument() with nothing in between.
-        // Never use the size from the listing to decide.
+        // Final check Point 1 & Follow-up (8312843695):
+        // - Moving today's file to a set-aside name: read today's bytes LAST right after the fresh
+        //   listing and right before ops.renameDocument() with nothing in between.
+        // - Moving this run's temporary copy to its destination (today's name or marker): read the
+        //   temporary copy right after the fresh listing and compare size & digest right before
+        //   ops.renameDocument() with nothing in between; on mismatch rename nothing & delete nothing.
+        var preMoveOldCheck: Pair<Long, String>? = null
         if (toName.contains(".set-aside-")) {
             val expectedBytesAndDigest = observedExistingSizeAndDigest[fromName]
             if (trackedSrc == null && expectedBytesAndDigest != null) {
                 val liveCheck = streamSizeAndDigest(srcHandle)
                 if (liveCheck == null || liveCheck != expectedBytesAndDigest) {
                     return "source_bytes_changed"
+                }
+                preMoveOldCheck = liveCheck
+            } else {
+                preMoveOldCheck = streamSizeAndDigest(srcHandle) ?: return "digest_failed"
+            }
+        } else if (trackedSrc != null && trackedSrc.createdByThisRun) {
+            val expectedNew = trackedSrc.expectedBytesAndDigest
+            if (expectedNew != null) {
+                val liveNewCheck = streamSizeAndDigest(srcHandle)
+                if (liveNewCheck == null || liveNewCheck != expectedNew) {
+                    return "new_file_mismatch"
                 }
             }
         }
@@ -752,33 +908,57 @@ class SafBackupFolderBridge internal constructor(
             } catch (_: Throwable) {
                 null
             }
-            // Round 4 A3: A rename worked when the returned handle has the wanted display name
-            // (a lagging listing showing the old name doesn't fail it). If the display name is
-            // late or the reply was dropped, one fresh listing showing our handle at `toName`
-            // is also enough.
-            val candidateHandle = renamed ?: srcHandle
-            val dn = queryDisplayName(candidateHandle)
             val confirmedHandle: Any
             val confirmedDocId: String?
-            if (dn == toName) {
-                confirmedHandle = candidateHandle
-                confirmedDocId = resolveDocIdAfterRename(candidateHandle, srcHandle, srcDocId)
+            if (toName.contains(".set-aside-") && renamed != null && preMoveOldCheck != null) {
+                // Shared Point 1 helper: if the provider gave our old backup a conflict name,
+                // move it back to today's name through the returned handle or return kept_as:<realName>.
+                when (
+                    val res = confirmReturnedSetAsideMoveOrRestore(
+                        returnedHandle = renamed,
+                        previousHandle = srcHandle,
+                        previousDocId = srcDocId,
+                        targetName = fromName,
+                        setAsideName = toName,
+                        expectedOldBytes = preMoveOldCheck.first,
+                        expectedOldDigest = preMoveOldCheck.second,
+                        failureCode = "rename_name_mismatch",
+                        requireConfirmedBytes = false
+                    )
+                ) {
+                    is StageSetAsideResult.Confirmed -> {
+                        confirmedHandle = res.handle
+                        confirmedDocId = res.docId
+                    }
+                    is StageSetAsideResult.Failed -> return res.error
+                }
             } else {
-                val after = queryChildren()
-                val renameOwnHandles = if (renamed != null) setOf(renamed) else setOf(srcHandle)
-                val renameOwnDocIds = if (renamed != null) {
-                    setOfNotNull(resolveDocIdAfterRename(renamed, srcHandle, srcDocId))
+                // Round 4 A3: A rename worked when the returned handle has the wanted display name
+                // (a lagging listing showing the old name doesn't fail it). If the display name is
+                // late or the reply was dropped, one fresh listing showing our handle at `toName`
+                // is also enough.
+                val candidateHandle = renamed ?: srcHandle
+                val dn = queryDisplayName(candidateHandle)
+                if (dn == toName) {
+                    confirmedHandle = candidateHandle
+                    confirmedDocId = resolveDocIdAfterRename(candidateHandle, srcHandle, srcDocId)
                 } else {
-                    srcOwnDocIds
+                    val after = queryChildren()
+                    val renameOwnHandles = if (renamed != null) setOf(renamed) else setOf(srcHandle)
+                    val renameOwnDocIds = if (renamed != null) {
+                        setOfNotNull(resolveDocIdAfterRename(renamed, srcHandle, srcDocId))
+                    } else {
+                        srcOwnDocIds
+                    }
+                    val matched = after?.firstOrNull {
+                        it.name == toName && isKnownOwnEntry(it, renameOwnHandles, renameOwnDocIds)
+                    }
+                    if (matched == null) {
+                        return if (renamed == null) "rename_failed" else "rename_name_mismatch"
+                    }
+                    confirmedHandle = matched.handle
+                    confirmedDocId = matched.documentId
                 }
-                val matched = after?.firstOrNull {
-                    it.name == toName && isKnownOwnEntry(it, renameOwnHandles, renameOwnDocIds)
-                }
-                if (matched == null) {
-                    return if (renamed == null) "rename_failed" else "rename_name_mismatch"
-                }
-                confirmedHandle = matched.handle
-                confirmedDocId = matched.documentId
             }
             runHandles.remove(fromName)
             recordReservedIfSpecial(toName)
@@ -786,7 +966,8 @@ class SafBackupFolderBridge internal constructor(
                 handle = confirmedHandle,
                 documentId = confirmedDocId,
                 createdByThisRun = srcCreatedByRun,
-                previousName = fromName
+                previousName = fromName,
+                expectedBytesAndDigest = trackedSrc?.expectedBytesAndDigest
             )
             runHandles[toName] = nextTracked
             if (srcCreatedByRun) {
@@ -988,109 +1169,26 @@ class SafBackupFolderBridge internal constructor(
             var confirmedOldHandle: Any? = null
             var confirmedOldDocId: String? = null
             if (stagedHandle != null) {
-                // Point 1 (8311893258): When renameDocument returned a handle, ONLY that returned
-                // document counts as ours. Equal bytes alone NEVER make another entry ours.
-                val returnedDocId = resolveDocIdAfterRename(stagedHandle, targetHandle, oldDocId)
-                val returnedHandles = setOf(stagedHandle)
-                val returnedDocIds = setOfNotNull(returnedDocId)
-                val stageDn = queryDisplayName(stagedHandle)
-                if (stageDn == setAsideName) {
-                    if (streamSizeAndDigest(stagedHandle) == (expectedOldBytes to expectedOldDigest)) {
-                        confirmedOldHandle = stagedHandle
-                        confirmedOldDocId = returnedDocId
-                    } else {
-                        return "stage_rename_failed"
+                // Shared Point 1 helper (8311893258 & 8312843695): ONLY stagedHandle counts as
+                // ours; on conflict name move back through stagedHandle or return kept_as:<realName>.
+                when (
+                    val res = confirmReturnedSetAsideMoveOrRestore(
+                        returnedHandle = stagedHandle,
+                        previousHandle = targetHandle,
+                        previousDocId = oldDocId,
+                        targetName = targetName,
+                        setAsideName = setAsideName,
+                        expectedOldBytes = expectedOldBytes,
+                        expectedOldDigest = expectedOldDigest,
+                        failureCode = "stage_rename_failed",
+                        requireConfirmedBytes = true
+                    )
+                ) {
+                    is StageSetAsideResult.Confirmed -> {
+                        confirmedOldHandle = res.handle
+                        confirmedOldDocId = res.docId
                     }
-                } else {
-                    val afterStage = queryChildren()
-                    val ownEntry = afterStage?.firstOrNull { entry ->
-                        isKnownOwnEntry(entry, returnedHandles, returnedDocIds)
-                    }
-                    if (ownEntry != null && ownEntry.name == setAsideName) {
-                        if (streamSizeAndDigest(ownEntry.handle) == (expectedOldBytes to expectedOldDigest)) {
-                            confirmedOldHandle = ownEntry.handle
-                            confirmedOldDocId = ownEntry.documentId
-                        } else {
-                            return "stage_rename_failed"
-                        }
-                    } else {
-                        // Android gave our old backup another name than the chosen slot (e.g., a
-                        // provider conflict name). Move it back to targetName through the returned
-                        // handle with the same byte and listing checks as now; if that can't be
-                        // done, touch nothing else and report the real name the file actually has.
-                        val actualStageName = (ownEntry?.name ?: stageDn)?.takeIf { it.isNotEmpty() }
-                        if (actualStageName == null || actualStageName == targetName) {
-                            return "stage_rename_failed"
-                        }
-                        val actualDocId = ownEntry?.documentId ?: returnedDocId
-                        val actualOwnHandles = setOf(stagedHandle)
-                        val actualOwnDocIds = setOfNotNull(actualDocId)
-                        runHandles.remove(targetName)
-                        runHandles[actualStageName] = TrackedDoc(
-                            handle = stagedHandle,
-                            documentId = actualDocId,
-                            createdByThisRun = false,
-                            previousName = targetName
-                        )
-                        val bytesOk = streamSizeAndDigest(stagedHandle) == (expectedOldBytes to expectedOldDigest)
-                        if (!bytesOk) {
-                            recordReservedIfSpecial(actualStageName)
-                            return "stage_rename_failed"
-                        }
-                        val preBack = queryChildren()
-                        val occupiedByOther = preBack == null ||
-                            hasOtherDocumentNamed(preBack, targetName, actualOwnHandles, actualOwnDocIds)
-                        var movedBack = false
-                        var reportedKeptName = actualStageName
-                        if (!occupiedByOther) {
-                            try {
-                                val back = ops.renameDocument(stagedHandle, targetName)
-                                val backCand = back ?: stagedHandle
-                                val backDocId = resolveDocIdAfterRename(backCand, stagedHandle, actualDocId)
-                                val backOwnHandles = if (back != null) setOf(back) else actualOwnHandles
-                                val backOwnDocIds = if (back != null) setOfNotNull(backDocId) else actualOwnDocIds
-                                val backDn = queryDisplayName(backCand)
-                                val backListing = if (backDn == targetName) null else queryChildren()
-                                val backMatched = backListing?.firstOrNull {
-                                    it.name == targetName && isKnownOwnEntry(it, backOwnHandles, backOwnDocIds)
-                                }
-                                val backNameOk = backDn == targetName || backMatched != null
-                                if (backNameOk && streamSizeAndDigest(backCand) == (expectedOldBytes to expectedOldDigest)) {
-                                    movedBack = true
-                                    runHandles.remove(actualStageName)
-                                    runHandles[targetName] = TrackedDoc(
-                                        handle = backMatched?.handle ?: backCand,
-                                        documentId = backMatched?.documentId ?: backDocId,
-                                        createdByThisRun = false,
-                                        previousName = actualStageName
-                                    )
-                                } else if (back != null) {
-                                    val backOwnEntry = backListing?.firstOrNull {
-                                        isKnownOwnEntry(it, backOwnHandles, backOwnDocIds)
-                                    }
-                                    val newRealName = (backOwnEntry?.name ?: backDn)?.takeIf {
-                                        it.isNotEmpty() && it != targetName
-                                    }
-                                    if (newRealName != null) {
-                                        reportedKeptName = newRealName
-                                        runHandles.remove(actualStageName)
-                                        runHandles[newRealName] = TrackedDoc(
-                                            handle = backOwnEntry?.handle ?: back,
-                                            documentId = backOwnEntry?.documentId ?: backDocId,
-                                            createdByThisRun = false,
-                                            previousName = actualStageName
-                                        )
-                                    }
-                                }
-                            } catch (_: Throwable) {
-                            }
-                        }
-                        if (!movedBack) {
-                            recordReservedIfSpecial(reportedKeptName)
-                            return "${BackupFolderCallbacks.ERROR_KEPT_AS_PREFIX}$reportedKeptName"
-                        }
-                        return "stage_rename_failed"
-                    }
+                    is StageSetAsideResult.Failed -> return res.error
                 }
             } else {
                 // Lost reply (renameDocument returned null or threw): keep the present lookup and
@@ -1535,7 +1633,8 @@ class SafBackupFolderBridge internal constructor(
 class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCallbacks {
     private data class TrackedLocalFile(
         val fileKey: Any,
-        val createdByThisRun: Boolean
+        val createdByThisRun: Boolean,
+        val expectedBytesAndDigest: Pair<Long, String>? = null
     )
 
     private val opLock = Any()
@@ -1624,7 +1723,16 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
                 it.write(contents)
                 it.fd.sync()
             }
-            fileKeyOf(f)?.let { runFileKeys[name] = TrackedLocalFile(it, createdByThisRun = true) }
+            val expectedDigest = MessageDigest.getInstance("SHA-256")
+                .digest(contents)
+                .joinToString("") { "%02x".format(it) }
+            fileKeyOf(f)?.let {
+                runFileKeys[name] = TrackedLocalFile(
+                    fileKey = it,
+                    createdByThisRun = true,
+                    expectedBytesAndDigest = contents.size.toLong() to expectedDigest
+                )
+            }
             null
         } catch (t: Throwable) {
             f.delete()
@@ -1639,18 +1747,29 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
         if (dst.exists() || destName in seenReservedNames) return "already_exists"
         return try {
             if (!dst.createNewFile()) return "already_exists"
+            val md = MessageDigest.getInstance("SHA-256")
+            var total = 0L
             FileInputStream(src).use { input ->
                 FileOutputStream(dst).use { output ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
+                        total += n
+                        md.update(buf, 0, n)
                         output.write(buf, 0, n)
                     }
                     output.fd.sync()
                 }
             }
-            fileKeyOf(dst)?.let { runFileKeys[destName] = TrackedLocalFile(it, createdByThisRun = true) }
+            val expectedDigest = md.digest().joinToString("") { "%02x".format(it) }
+            fileKeyOf(dst)?.let {
+                runFileKeys[destName] = TrackedLocalFile(
+                    fileKey = it,
+                    createdByThisRun = true,
+                    expectedBytesAndDigest = total to expectedDigest
+                )
+            }
             null
         } catch (t: Throwable) {
             dst.delete()
@@ -1716,6 +1835,14 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
                     return "source_bytes_changed"
                 }
             }
+        } else if (tracked != null && tracked.createdByThisRun) {
+            val expectedNew = tracked.expectedBytesAndDigest
+            if (expectedNew != null) {
+                val liveCheck = streamSizeAndDigest(src)
+                if (liveCheck == null || liveCheck != expectedNew) {
+                    return "new_file_mismatch"
+                }
+            }
         }
         return if (moveWithoutOverwrite(src, dst)) {
             runFileKeys.remove(fromName)
@@ -1723,7 +1850,11 @@ class LocalDirBackupFolderBridge(private val directory: File) : BackupFolderCall
             val newKey = fileKeyOf(dst) ?: tracked?.fileKey
             val createdByRun = tracked?.createdByThisRun == true
             if (newKey != null) {
-                runFileKeys[toName] = TrackedLocalFile(newKey, createdByThisRun = createdByRun)
+                runFileKeys[toName] = TrackedLocalFile(
+                    fileKey = newKey,
+                    createdByThisRun = createdByRun,
+                    expectedBytesAndDigest = tracked?.expectedBytesAndDigest
+                )
             }
             if (createdByRun) {
                 lastRenamedTargetName = toName

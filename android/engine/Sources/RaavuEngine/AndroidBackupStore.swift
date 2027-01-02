@@ -610,6 +610,16 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         }
     }
 
+    private func recordKeptAsIfReported(_ error: Error) {
+        if case AndroidBackupFolderError.failed(let code) = error,
+           code.hasPrefix("kept_as:") {
+            let keptName = String(code.dropFirst("kept_as:".count))
+            if !keptName.isEmpty {
+                lock.withLock { reportedKeptAsName = keptName }
+            }
+        }
+    }
+
     func list() throws -> [ListedBackup] {
         do {
             let items = try base.list()
@@ -729,25 +739,32 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
                 if case AndroidBackupFolderError.failed(let code) = error, code == "source_bytes_changed" {
                     lock.withLock { _todayChangedBeforeSetAside = true }
                 }
+                recordKeptAsIfReported(error)
                 recordIfNoSpace(error)
                 throw error
             }
         }
-        // Final rename into today's name on first-copy or set-aside path (Round 2 A3 + Round 3 Points 2–3):
+        // Final rename into today's name on first-copy or set-aside path (Round 2 A3 + Round 3 Points 2–3 + 8312843695 Point 2):
         if let target = cfg.targetName, to == target, let wantDigest = cfg.newDigest, cfg.newBytes > 0 {
             var renameSucceeded = false
+            var renameErrorCode: String? = nil
             do {
                 try base.rename(from, to: to)
                 renameSucceeded = true
             } catch {
                 recordIfNoSpace(error)
+                if case AndroidBackupFolderError.failed(let code) = error {
+                    renameErrorCode = code
+                }
             }
             // Round 3 Point 2: Let the SHA-256 of the bytes read back decide — do NOT also ask the
             // provider for size(of:), because a matching digest proves exact length and bytes while a
-            // late or failing size query would falsely fail a good save. Checking digest even after a
-            // thrown rename also recovers cleanly if the provider moved our unique-nonce copy and lost
-            // its reply or returned a stale display name.
-            let verified = (try? base.digest(of: to)) == wantDigest
+            // late or failing size query would falsely fail a good save. Checking digest after a
+            // lost reply (`rename_failed`) recovers cleanly when the provider moved our copy and
+            // dropped its reply, while an explicit pre-rename refusal (such as `new_file_mismatch`,
+            // `destination_exists`, or `rename_name_mismatch`) never adopts another file at `to`.
+            let allowLostReplyDigestRecovery = (renameErrorCode == "rename_failed")
+            let verified = (renameSucceeded || allowLostReplyDigestRecovery) && (try? base.digest(of: to)) == wantDigest
             if verified {
                 return
             }
@@ -769,7 +786,7 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
                     }
                 }
             }
-            throw AndroidBackupFolderError.failed("final_verify_failed")
+            throw AndroidBackupFolderError.failed(renameErrorCode == "new_file_mismatch" ? "new_file_mismatch" : "final_verify_failed")
         }
         // Round 4 table-test fix + Round 5 B4: Require an expected marker digest before renaming
         // into markerName, and verify marker bytes afterwards; if corrupted during rename, move our
@@ -805,14 +822,8 @@ private final class NoSpaceTrackingFolderAccess: AndroidVerifiedReplaceFolderAcc
         do {
             try base.replace(name, with: from, expecting: digest)
         } catch {
+            recordKeptAsIfReported(error)
             recordIfNoSpace(error)
-            if case AndroidBackupFolderError.failed(let code) = error,
-               code.hasPrefix("kept_as:") {
-                let keptName = String(code.dropFirst("kept_as:".count))
-                if !keptName.isEmpty {
-                    lock.withLock { reportedKeptAsName = keptName }
-                }
-            }
             throw error
         }
         // Round 3 Point 2: Nothing may fail the save after `base.replace` deletes the old copy; the
